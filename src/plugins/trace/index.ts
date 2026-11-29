@@ -33,9 +33,12 @@ export {
 export type {
   ArchChainId,
   ArchNodeLiveValue,
+  ArchPluginMountState,
+  ArchPluginSummary,
   ArchRuntimeBase,
   ArchSnapshotRecord,
   ArchSnapshotsPayload,
+  PluginContractSnapshot,
 } from './ArchSnapshot.ts';
 
 export {

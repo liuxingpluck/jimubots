@@ -11,10 +11,18 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type * as cordis from 'cordis';
 import type { JimuHttpServer } from '../../Server.ts';
+import type {
+  ArchPluginMountState,
+  ArchPluginSummary,
+  PluginContractSnapshot,
+} from '../../types/PluginContract.ts';
 import * as checks from '../../utils/Checks.ts';
+import * as pluginContractRegistry from '../../utils/PluginContractRegistry.ts';
 import * as security from '../../utils/Security.ts';
 import * as versionMod from '../../utils/Version.ts';
 import type { TraceEventItem, TraceStorageStats } from './index.ts';
+
+export type { ArchPluginMountState, ArchPluginSummary, PluginContractSnapshot };
 
 /** 持久化启动历史文件名（存放于 `<dataDir>/data/` 目录）。 */
 const BOOT_HISTORY_FILE_NAME = 'arch_boot_history.json';
@@ -163,16 +171,18 @@ export interface ArchSnapshotRecord {
 
 /** `GET /api/arch/snapshots` 四大链路聚合响应体。 */
 export interface ArchSnapshotsPayload {
-  readonly ok: boolean;                                        /** 请求成功标记 */
-  readonly generatedAt: number;                                /** 聚合快照生成毫秒时间戳 */
-  readonly version: string;                                    /** 当前服务端版本号 */
-  readonly recordMode: string;                                 /** 当前 trace 录制模式 */
-  readonly currentBootId: string;                              /** 当前进程启动 ID */
-  readonly runtimeBase: ArchRuntimeBase;                       /** 当前运行时基础参数 */
-  readonly boots: readonly ArchSnapshotRecord[];               /** 链路 1：历次启动与装配历史 */
-  readonly messages: readonly ArchSnapshotRecord[];            /** 链路 2：历次 #debug 消息收发回放 */
-  readonly patrols: readonly ArchSnapshotRecord[];             /** 链路 3：历次定时巡检与自动派单历史 */
-  readonly streams: readonly ArchSnapshotRecord[];             /** 链路 4：历次日志追踪与网页推流摘要 */
+  readonly ok: boolean;                                                          /** 请求成功标记 */
+  readonly generatedAt: number;                                                  /** 聚合快照生成毫秒时间戳 */
+  readonly version: string;                                                      /** 当前服务端版本号 */
+  readonly recordMode: string;                                                   /** 当前 trace 录制模式 */
+  readonly currentBootId: string;                                                /** 当前进程启动 ID */
+  readonly runtimeBase: ArchRuntimeBase;                                         /** 当前运行时基础参数 */
+  readonly plugins: readonly ArchPluginSummary[];                                /** 内置插件运行状态与静态契约汇总 */
+  readonly pluginContracts: Readonly<Record<string, PluginContractSnapshot>>;    /** 插件名 → 静态契约快速查表 */
+  readonly boots: readonly ArchSnapshotRecord[];                                 /** 链路 1：历次启动与装配历史 */
+  readonly messages: readonly ArchSnapshotRecord[];                              /** 链路 2：历次 #debug 消息收发回放 */
+  readonly patrols: readonly ArchSnapshotRecord[];                               /** 链路 3：历次定时巡检与自动派单历史 */
+  readonly streams: readonly ArchSnapshotRecord[];                               /** 链路 4：历次日志追踪与网页推流摘要 */
 }
 
 /** `WebApiService` 可选暴露的 SSE 运行态统计快照接口。 */
@@ -1058,7 +1068,8 @@ export class ArchSnapshotCollector {
       sessionMetaMap,
     });
 
-    return redactArchValue({
+    const pluginData = this.buildPluginContractSummaries();
+    const redactedRuntimePart = redactArchValue({
       ok: true,
       generatedAt: Date.now(),
       version: runtimeBase.version,
@@ -1070,6 +1081,83 @@ export class ArchSnapshotCollector {
       patrols,
       streams,
     });
+
+    //G 静态插件契约中 configKeys / sessionMetaKeys 为结构元信息键名而非运行时凭证值，逐字符串脱敏后直接装配防键名误杀。
+    return {
+      ...redactedRuntimePart,
+      plugins: pluginData.plugins,
+      pluginContracts: pluginData.pluginContracts,
+    };
+  }
+
+  /**
+   * 汇总全量内置插件的挂载状态与 10 秒静态契约快照（对失败错误文本与契约字符串执行文本脱敏，保留键名完整）。
+   * @returns 逐插件摘要数组与按名称索引的静态契约字典。
+   */
+  private buildPluginContractSummaries(): {
+    readonly plugins: readonly ArchPluginSummary[];                                /** 逐插件状态与静态契约摘要列表 */
+    readonly pluginContracts: Readonly<Record<string, PluginContractSnapshot>>;    /** 插件名 → 静态契约映射 */
+  } {
+    const statusByName = new Map<string, { readonly state: 'ok' | 'failed'; readonly error: string }>();
+    for (const item of this.ctx.resources.pluginStatus) {
+      statusByName.set(item.name, { state: item.state, error: item.error });
+    }
+
+    const plugins: ArchPluginSummary[] = [];
+    const pluginContracts: Record<string, PluginContractSnapshot> = {};
+    const seenNames = new Set<string>();
+
+    for (const entry of pluginContractRegistry.listPluginContractEntries()) {
+      seenNames.add(entry.name);
+      const status = statusByName.get(entry.name);
+      let state: ArchPluginMountState = 'unloaded';
+      if (status !== undefined) {
+        state = status.state;
+      }
+
+      let safeContract: PluginContractSnapshot | undefined;
+      if (entry.contract !== undefined) {
+        safeContract = sanitizePluginContractSnapshot(entry.contract);
+        pluginContracts[entry.name] = safeContract;
+      }
+
+      let safeError: string | undefined;
+      if (status !== undefined && status.error.length > 0) {
+        safeError = redactArchString(status.error);
+      }
+
+      const summaryItem: ArchPluginSummary = {
+        name: entry.name,
+        version: entry.version,
+        tier: entry.tier,
+        mounted: state === 'ok',
+        state,
+        error: safeError,
+        contract: safeContract,
+      };
+      plugins.push(summaryItem);
+    }
+
+    //M 补齐运行期出现但未登记于静态注册表的插件状态记录（防未知插件静默丢失）。
+    for (const item of this.ctx.resources.pluginStatus) {
+      if (seenNames.has(item.name)) {
+        continue;
+      }
+      let extraError: string | undefined;
+      if (item.error.length > 0) {
+        extraError = redactArchString(item.error);
+      }
+      plugins.push({
+        name: item.name,
+        version: '',
+        tier: 'extension',
+        mounted: item.state === 'ok',
+        state: item.state,
+        error: extraError,
+      });
+    }
+
+    return { plugins, pluginContracts };
   }
 
   /**
@@ -1771,6 +1859,46 @@ export class ArchSnapshotCollector {
     }
     return records.slice(0, params.limit);
   }
+}
+
+/**
+ * 对静态插件契约快照内的字符串字段做文本级凭证脱敏（保留 `configKeys`、`sessionMetaKeys` 等结构键名不被误伤）。
+ * @param contract 原始静态插件契约快照。
+ * @returns 深拷贝且所有字符串均过文本脱敏的契约快照。
+ */
+function sanitizePluginContractSnapshot(contract: PluginContractSnapshot): PluginContractSnapshot {
+  const scrubList = (items: readonly string[]): string[] => items.map((text) => redactArchString(text));
+
+  return {
+    name: redactArchString(contract.name),
+    version: redactArchString(contract.version),
+    layer: redactArchString(contract.layer),
+    summary: redactArchString(contract.summary),
+    entryFunction: contract.entryFunction,
+    inject: scrubList(contract.inject),
+    optionalInject: scrubList(contract.optionalInject),
+    coreServices: scrubList(contract.coreServices),
+    reads: {
+      configKeys: scrubList(contract.reads.configKeys),
+      envVars: scrubList(contract.reads.envVars),
+      tables: scrubList(contract.reads.tables),
+      events: scrubList(contract.reads.events),
+    },
+    writes: {
+      tables: scrubList(contract.writes.tables),
+      sessionMetaKeys: scrubList(contract.writes.sessionMetaKeys),
+      spawnsSessions: scrubList(contract.writes.spawnsSessions),
+      events: scrubList(contract.writes.events),
+      services: scrubList(contract.writes.services),
+    },
+    exits: {
+      routes: scrubList(contract.exits.routes),
+      tools: scrubList(contract.exits.tools),
+      gates: scrubList(contract.exits.gates),
+      lifecycle: contract.exits.lifecycle,
+    },
+    cleanup: redactArchString(contract.cleanup),
+  };
 }
 
 /**

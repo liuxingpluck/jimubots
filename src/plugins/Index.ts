@@ -4,9 +4,12 @@
  * 服务到正式插件数组的依赖反查表及支持 inject + optionalInject 的拓扑排序装配工具。
  */
 import type * as cordis from 'cordis';
+import type { ArchPluginTier, PluginContractSnapshot } from '../types/PluginContract.ts';
+import * as pluginContractRegistry from '../utils/PluginContractRegistry.ts';
 import * as agentCorePlugin from './agent-core/index.ts';
 import * as authPlugin from './auth/index.ts';
 import * as collabPlugin from './collab/index.ts';
+import type { PluginContract } from './Contract.ts';
 import * as ctlistPlugin from './ctlist/index.ts';
 import * as dbPlugin from './db/index.ts';
 import * as feishuPlugin from './feishu/index.ts';
@@ -27,6 +30,7 @@ export interface BuiltinPluginModule {
   readonly version: string;                                                           /** 插件语义化版本号 */
   readonly inject?: readonly string[];                                                /** 强依赖前置就绪的 Cordis 服务名列表 */
   readonly optionalInject?: readonly string[];                                        /** 可选协同前置就绪的 Cordis 服务名列表 */
+  readonly contract?: PluginContract;                                                 /** 可选 10 秒可读静态契约协议 */
   readonly apply: (ctx: cordis.Context, config?: unknown) => void | Promise<void>;    /** Cordis 插件挂载入口函数 */
 }
 
@@ -57,6 +61,33 @@ const EXTENSION_PLUGINS = new Map<string, BuiltinPluginModule>([
 const TEST_HELPER_PLUGINS = new Map<string, BuiltinPluginModule>([
   ['mock-echo', mockEchoPlugin],    /** 离线回声与四关口验证测试辅助插件 */
 ]);
+
+/**
+ * 将指定层级内置插件注册表中的静态契约同步至共享只读契约注册表（供架构画布零跨插件导入消费）。
+ * @param pluginMap 插件注册表。
+ * @param tier 插件注册层级标识。
+ */
+function registerTierContracts(
+  pluginMap: ReadonlyMap<string, BuiltinPluginModule>,
+  tier: ArchPluginTier,
+): void {
+  for (const [pluginKey, pluginModule] of pluginMap.entries()) {
+    let contractSnapshot: PluginContractSnapshot | undefined;
+    if (pluginModule.contract !== undefined) {
+      contractSnapshot = pluginContractRegistry.toPluginContractSnapshot(pluginModule.contract);
+    }
+    pluginContractRegistry.registerPluginContractEntry({
+      name: pluginKey,
+      version: pluginModule.version,
+      tier,
+      contract: contractSnapshot,
+    });
+  }
+}
+
+registerTierContracts(CANONICAL_PLUGINS, 'canonical');
+registerTierContracts(EXTENSION_PLUGINS, 'extension');
+registerTierContracts(TEST_HELPER_PLUGINS, 'test');
 
 /** Cordis 服务名到所属正式插件名数组的依赖反查表。 */
 const SERVICE_TO_PLUGINS = new Map<string, readonly string[]>([
@@ -162,4 +193,21 @@ export function listBuiltinPlugins(): Array<{ name: string; version: string }> {
     });
   }
   return canonicalSummaries;
+}
+
+/**
+ * 按名称查询内置插件的静态契约快照（覆盖正式生产、扩展与测试辅助三层全部插件）。
+ * @param pluginName 插件唯一标识名称。
+ * @returns 静态契约快照；未找到或未声明时返回 undefined。
+ */
+export function getPluginContract(pluginName: string): PluginContractSnapshot | undefined {
+  return pluginContractRegistry.getPluginContract(pluginName);
+}
+
+/**
+ * 列出全量内置插件的静态契约字典（pluginName -> PluginContractSnapshot）。
+ * @returns 只读静态契约映射表。
+ */
+export function listPluginContracts(): Readonly<Record<string, PluginContractSnapshot>> {
+  return pluginContractRegistry.getPluginContractsMap();
 }

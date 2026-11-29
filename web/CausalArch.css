@@ -2757,6 +2757,163 @@
   flex-wrap: wrap;
 }
 
+/* ---- 插件静态契约（10秒速读）检查器卡片 ---- */
+.jb-causal-contract-card {
+  border-color: color-mix(in srgb, var(--accent, #2563eb) 34%, var(--border-subtle));
+  background: color-mix(in srgb, var(--bg-surface) 94%, var(--accent, #2563eb) 6%);
+  font-size: var(--jb-arch-inspector-fs, 13px);
+}
+
+.jb-causal-contract-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.jb-causal-contract-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: calc(var(--jb-arch-inspector-fs, 13px) - 1px);
+  line-height: 1.45;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.jb-causal-contract-pill:hover {
+  border-color: var(--accent, #2563eb);
+  color: var(--text-primary);
+}
+
+.jb-causal-contract-pill--active {
+  border-color: var(--accent, #2563eb);
+  background: color-mix(in srgb, var(--accent, #2563eb) 14%, var(--bg-elevated));
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.jb-causal-contract-pill__layer {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: calc(var(--jb-arch-inspector-fs, 13px) - 2px);
+  font-weight: 700;
+  opacity: 0.78;
+}
+
+.jb-causal-contract-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.jb-causal-contract-identity__head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.jb-causal-contract-identity__name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: calc(var(--jb-arch-inspector-fs, 13px) + 1px);
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.jb-causal-contract-identity__ver {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: calc(var(--jb-arch-inspector-fs, 13px) - 1px);
+  color: var(--text-tertiary);
+}
+
+.jb-causal-contract-identity__summary {
+  font-size: var(--jb-arch-inspector-fs, 13px);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.jb-causal-contract-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.jb-causal-contract-row {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  align-items: start;
+  gap: 6px;
+}
+
+.jb-causal-contract-row__label {
+  font-size: calc(var(--jb-arch-inspector-fs, 13px) - 1px);
+  line-height: 1.6;
+  color: var(--text-tertiary);
+  font-weight: 600;
+}
+
+.jb-causal-contract-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.jb-causal-contract-chip {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code, var(--bg-elevated));
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: calc(var(--jb-arch-inspector-fs, 13px) - 1px);
+  line-height: 1.45;
+  word-break: break-all;
+}
+
+.jb-causal-contract-chip--service {
+  border-color: rgba(16, 185, 129, 0.36);
+  background: color-mix(in srgb, var(--bg-code, var(--bg-elevated)) 88%, #10b981 12%);
+}
+
+.jb-causal-contract-chip--route {
+  border-color: rgba(59, 130, 246, 0.34);
+  background: color-mix(in srgb, var(--bg-code, var(--bg-elevated)) 90%, #3b82f6 10%);
+}
+
+.jb-causal-contract-chip--gate {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: color-mix(in srgb, var(--bg-code, var(--bg-elevated)) 86%, #f59e0b 14%);
+}
+
+.jb-causal-contract-empty {
+  font-size: calc(var(--jb-arch-inspector-fs, 13px) - 1px);
+  line-height: 1.6;
+  color: var(--text-tertiary);
+  font-style: italic;
+}
+
+.jb-causal-contract-cleanup {
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: var(--jb-arch-inspector-fs, 13px);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
 /* ============================================================================
  * 窄屏移动端适配
  * ============================================================================ */

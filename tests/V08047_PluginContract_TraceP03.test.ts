@@ -15,6 +15,7 @@ import * as guardMod from '../scripts/Guard_Plugin_Contracts.ts';
 import * as mainMod from '../src/Main.ts';
 import * as pluginsIndex from '../src/plugins/Index.ts';
 import * as securityGatePlugin from '../src/plugins/security-gate/index.ts';
+import type * as traceMod from '../src/plugins/trace/index.ts';
 import * as webApiPlugin from '../src/plugins/web-api/index.ts';
 import * as testTmp from './TestTmp.ts';
 
@@ -330,6 +331,46 @@ void test.describe('V08047 全量插件契约 (14+1)、P0-1/P0-2 清零、src/ty
           headers: { authorization: `Bearer ${bossToken}` },
         });
         assert.equal(bossUnknownOk.statusCode, 200);
+
+        //M 3e. 架构画布 GET /api/arch/snapshots 必须返回全量 16/16 插件的实时静态契约快照（零键名误脱敏）。
+        const archRes = await app.inject({
+          method: 'GET',
+          url: '/api/arch/snapshots?limit=5',
+          remoteAddress: '203.0.113.88',
+          headers: { authorization: `Bearer ${bossToken}` },
+        });
+        assert.equal(archRes.statusCode, 200);
+        const archBody = archRes.json<traceMod.ArchSnapshotsPayload>();
+        assert.equal(archBody.ok, true);
+        assert.equal(archBody.plugins.length >= 16, true);
+        assert.equal(Object.keys(archBody.pluginContracts).length >= 16, true);
+
+        for (const expectedName of ['db', 'auth', 'security-gate', 'trace', 'web-api', 'feishu', 'agent-core']) {
+          const entry = archBody.plugins.find((p) => p.name === expectedName);
+          assert.notEqual(entry, undefined, `snapshots.plugins 应包含 ${expectedName}`);
+          assert.notEqual(entry?.contract, undefined, `snapshots.plugins[${expectedName}] 应附带 contract`);
+          assert.equal(entry?.contract?.entryFunction, 'apply');
+          assert.equal(Array.isArray(entry?.contract?.reads.configKeys), true);
+          assert.equal(Array.isArray(entry?.contract?.writes.sessionMetaKeys), true);
+          assert.equal(typeof entry?.contract?.cleanup, 'string');
+          assert.equal((entry?.contract?.cleanup.length ?? 0) > 0, true);
+        }
+
+        const sgContract = archBody.pluginContracts['security-gate'];
+        assert.equal(sgContract?.layer, 'L1');
+        assert.deepEqual([...(sgContract?.writes.services ?? [])], ['decision', 'approval']);
+        assert.equal(sgContract?.exits.lifecycle, 'restart-only');
+
+        const waContract = archBody.pluginContracts['web-api'];
+        assert.equal(waContract?.layer, 'L4');
+        assert.equal((waContract?.exits.routes.length ?? 0) > 0, true);
+        assert.equal(waContract?.reads.configKeys.length > 0, true);
+
+        const dbEntry = archBody.plugins.find((p) => p.name === 'db');
+        assert.equal(dbEntry?.mounted, true);
+        assert.equal(dbEntry?.state, 'ok');
+        assert.equal(dbEntry?.contract?.layer, 'L0');
+        assert.equal(dbEntry?.contract?.exits.lifecycle, 'hot-reloadable');
       } finally {
         await jimu.close();
         testTmp.removeTestTempDir(tmpDir);

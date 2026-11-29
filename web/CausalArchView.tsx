@@ -1396,6 +1396,276 @@ function LiveNodeValuesCard(props: {
   );
 }
 
+/** 插件契约架构分层 Tag 颜色查表（遵循 JM003 禁 switch）。 */
+const CONTRACT_LAYER_TAG_COLOR: Readonly<Record<string, string>> = {
+  L0: 'geekblue',
+  L1: 'gold',
+  L2: 'cyan',
+  L3: 'purple',
+  L4: 'blue',
+  ext: 'magenta',
+  test: 'default',
+  lib: 'default',
+};
+
+/** 8 大架构分区与后端内置插件名的默认映射表（供无单一源码前缀时匹配契约）。 */
+const ZONE_DEFAULT_PLUGIN_NAMES: Readonly<Record<causalData.ArchZoneId, readonly string[]>> = {
+  core: ['db', 'auth', 'security-gate', 'programs', 'jev-decision', 'peer-node', 'playground', 'mock-echo'],
+  feishu: ['feishu'],
+  'agent-core': ['agent-core'],
+  collab: ['collab'],
+  ctlist: ['ctlist'],
+  'memory-kb': ['memory'],
+  'runtime-tools': ['runtime-tools'],
+  'trace-web': ['trace', 'web-api'],
+};
+
+/** 从源码路径提取 `src/plugins/<name>/` 插件标识正则。 */
+const PLUGIN_PATH_EXTRACT_RE = /^src\/plugins\/([^/]+)\//u;
+
+/**
+ * 解析当前画布节点或分区关联的后端插件名称列表（优先精准匹配源码目录，再回落分区映射）。
+ * @param input 节点 ID、源码路径、分区 ID 与后端全量契约映射。
+ * @returns 命中有契约的插件名称列表（去重保序）。
+ */
+function resolveTargetPluginNames(input: {
+  readonly nodeId?: string;
+  readonly filePath?: string;
+  readonly zoneId?: causalData.ArchZoneId;
+  readonly pluginContracts: Readonly<Record<string, types.PluginContractSnapshot>>;
+  readonly plugins: readonly types.ArchPluginSummary[];
+}): readonly string[] {
+  const result: string[] = [];
+  const pushIfContracted = (pluginName: string): void => {
+    if (pluginName.length === 0 || result.includes(pluginName)) return;
+    if (!Object.hasOwn(input.pluginContracts, pluginName)) return;
+
+    result.push(pluginName);
+  };
+
+  if (input.nodeId === 'boot-load-plugins') {
+    for (const item of input.plugins) {
+      pushIfContracted(item.name);
+    }
+    for (const nameKey of Object.keys(input.pluginContracts)) {
+      pushIfContracted(nameKey);
+    }
+    return result;
+  }
+
+  if (input.filePath !== undefined && input.filePath.length > 0) {
+    const matched = PLUGIN_PATH_EXTRACT_RE.exec(input.filePath);
+    if (matched !== null && matched[1] !== undefined) {
+      pushIfContracted(matched[1]);
+    }
+  }
+
+  if (result.length === 0 && input.zoneId !== undefined) {
+    const fallbackNames = ZONE_DEFAULT_PLUGIN_NAMES[input.zoneId] ?? [];
+    for (const name of fallbackNames) {
+      pushIfContracted(name);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * 渲染插件契约内的单行标签芯片组（空数组时显示柔和占位文本）。
+ */
+function ContractChipGroup(props: {
+  readonly label: string;
+  readonly items: readonly string[];
+  readonly emptyText?: string;
+  readonly accent?: 'default' | 'gate' | 'service' | 'route';
+}): react.ReactElement {
+  let chipClass = 'jb-causal-contract-chip';
+  if (props.accent === 'gate') {
+    chipClass = 'jb-causal-contract-chip jb-causal-contract-chip--gate';
+  }
+  if (props.accent === 'service') {
+    chipClass = 'jb-causal-contract-chip jb-causal-contract-chip--service';
+  }
+  if (props.accent === 'route') {
+    chipClass = 'jb-causal-contract-chip jb-causal-contract-chip--route';
+  }
+
+  return (
+    <div className="jb-causal-contract-row">
+      <span className="jb-causal-contract-row__label">{props.label}</span>
+      <div className="jb-causal-contract-chips jb-causal-inspector-selectable">
+        {props.items.length === 0 && (
+          <span className="jb-causal-contract-empty">{props.emptyText ?? '无'}</span>
+        )}
+        {props.items.map((item) => (
+          <span key={item} className={chipClass}>
+            {item}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 架构检查器「插件静态契约（10秒速读）」卡片（直连后端 16/16 PluginContract 实时快照）。
+ */
+function PluginContractCard(props: {
+  readonly pluginNames: readonly string[];
+  readonly pluginContracts: Readonly<Record<string, types.PluginContractSnapshot>>;
+  readonly plugins: readonly types.ArchPluginSummary[];
+}): react.ReactElement | null {
+  const [selectedPluginName, setSelectedPluginName] = react.useState<string>('');
+  const namesKey = props.pluginNames.join(',');
+
+  react.useEffect(() => {
+    setSelectedPluginName(props.pluginNames[0] ?? '');
+  }, [namesKey]);
+
+  if (props.pluginNames.length === 0) return null;
+
+  let activeName = selectedPluginName;
+  if (activeName.length === 0 || !props.pluginNames.includes(activeName)) {
+    activeName = props.pluginNames[0] ?? '';
+  }
+
+  const contract = props.pluginContracts[activeName];
+  if (contract === undefined) return null;
+
+  const pluginRuntime = props.plugins.find((item) => item.name === activeName);
+  const layerColor = CONTRACT_LAYER_TAG_COLOR[contract.layer] ?? 'default';
+
+  let lifecycleColor = 'warning';
+  if (contract.exits.lifecycle === 'hot-reloadable') {
+    lifecycleColor = 'success';
+  }
+
+  let mountTagText = '';
+  let mountTagColor = 'default';
+  if (pluginRuntime !== undefined) {
+    if (pluginRuntime.state === 'ok') {
+      mountTagText = '已挂载';
+      mountTagColor = 'green';
+    }
+    if (pluginRuntime.state === 'failed') {
+      mountTagText = '挂载失败';
+      mountTagColor = 'error';
+    }
+    if (pluginRuntime.state === 'unloaded') {
+      mountTagText = '未启用';
+      mountTagColor = 'default';
+    }
+  }
+
+  const totalRoutes = contract.exits.routes.length;
+  const totalTools = contract.exits.tools.length;
+  const totalGates = contract.exits.gates.length;
+
+  return (
+    <div className="jb-causal-inspector-card jb-causal-contract-card" data-contract-plugin={contract.name}>
+      <div className="jb-causal-panel-head">
+        <span className="jb-causal-panel-head__title">📋 插件静态契约（10秒速读）</span>
+        <div className="jb-causal-inspector-badges">
+          <antd.Tag color={layerColor} style={{ marginInlineEnd: 0 }}>
+            {contract.layer}
+          </antd.Tag>
+          <antd.Tag color={lifecycleColor} style={{ marginInlineEnd: 0 }}>
+            {contract.exits.lifecycle}
+          </antd.Tag>
+          {mountTagText.length > 0 && (
+            <antd.Tag color={mountTagColor} style={{ marginInlineEnd: 0 }}>
+              {mountTagText}
+            </antd.Tag>
+          )}
+        </div>
+      </div>
+
+      {props.pluginNames.length > 1 && (
+        <div className="jb-causal-contract-switcher" role="tablist" aria-label="切换查看插件静态契约">
+          {props.pluginNames.map((pName) => {
+            const itemContract = props.pluginContracts[pName];
+            let pillClass = 'jb-causal-contract-pill';
+            if (pName === activeName) {
+              pillClass = 'jb-causal-contract-pill jb-causal-contract-pill--active';
+            }
+            return (
+              <button
+                key={pName}
+                type="button"
+                role="tab"
+                aria-selected={pName === activeName}
+                className={pillClass}
+                onClick={() => setSelectedPluginName(pName)}
+              >
+                <span className="jb-causal-contract-pill__layer">{itemContract?.layer ?? ''}</span>
+                <span>{pName}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="jb-causal-contract-identity jb-causal-inspector-selectable">
+        <div className="jb-causal-contract-identity__head">
+          <span className="jb-causal-contract-identity__name">{contract.name}</span>
+          <span className="jb-causal-contract-identity__ver">v{contract.version}</span>
+        </div>
+        <div className="jb-causal-contract-identity__summary">{contract.summary}</div>
+      </div>
+
+      <div className="jb-causal-contract-block">
+        <span className="jb-causal-inspector-label">① 唯一入口（Entry & DI）</span>
+        <ContractChipGroup label="入口函数" items={[`${contract.entryFunction}(ctx, config)`]} accent="service" />
+        <ContractChipGroup label="强依赖 inject" items={contract.inject} emptyText="无前置强依赖" />
+        {contract.optionalInject.length > 0 && (
+          <ContractChipGroup label="可选协同" items={contract.optionalInject} />
+        )}
+        <ContractChipGroup label="核心骨架" items={contract.coreServices} emptyText="不直接触达骨架" />
+      </div>
+
+      <div className="jb-causal-contract-block">
+        <span className="jb-causal-inspector-label">② 读入触点（Reads）</span>
+        <ContractChipGroup label="配置键" items={contract.reads.configKeys} emptyText="无配置键读取" />
+        <ContractChipGroup label="环境变量" items={contract.reads.envVars} emptyText="零环境变量依赖" />
+        <ContractChipGroup label="读数据表" items={contract.reads.tables} emptyText="无只读表" />
+        <ContractChipGroup label="监听事件" items={contract.reads.events} emptyText="无事件监听" />
+      </div>
+
+      <div className="jb-causal-contract-block">
+        <span className="jb-causal-inspector-label">③ 写入与暴露（Writes）</span>
+        <ContractChipGroup label="暴露服务" items={contract.writes.services} emptyText="无对外服务" accent="service" />
+        <ContractChipGroup label="写数据表" items={contract.writes.tables} emptyText="无写表" />
+        {contract.writes.sessionMetaKeys.length > 0 && (
+          <ContractChipGroup label="会话元键" items={contract.writes.sessionMetaKeys} />
+        )}
+        {contract.writes.spawnsSessions.length > 0 && (
+          <ContractChipGroup label="派生会话" items={contract.writes.spawnsSessions} />
+        )}
+        <ContractChipGroup label="发射事件" items={contract.writes.events} emptyText="无主动发事件" />
+      </div>
+
+      <div className="jb-causal-contract-block">
+        <span className="jb-causal-inspector-label">
+          ④ 出口清单（Exits · 路由 {String(totalRoutes)} / 工具 {String(totalTools)} / 关口 {String(totalGates)}）
+        </span>
+        <ContractChipGroup label="HTTP 路由" items={contract.exits.routes} emptyText="无 HTTP 路由" accent="route" />
+        <ContractChipGroup label="AI 工具" items={contract.exits.tools} emptyText="无 AI 工具" />
+        <ContractChipGroup
+          label="拦截关口"
+          items={contract.exits.gates}
+          emptyText="无四关口拦截（拉式/纯服务）"
+          accent="gate"
+        />
+      </div>
+
+      <div className="jb-causal-contract-block">
+        <span className="jb-causal-inspector-label">⑤ 卸载清理说明（Cleanup）</span>
+        <div className="jb-causal-contract-cleanup jb-causal-inspector-selectable">{contract.cleanup}</div>
+      </div>
+    </div>
+  );
+}
+
 /**
  * 需求备忘录与精准改造指令工作区（嵌于插件详单总览、一级节点检查器与二级函数/表/类型/端口检查器）。
  */
@@ -1705,6 +1975,8 @@ function ZoneBlueprintInspector(props: {
   readonly zoneId: causalData.ArchZoneId;
   readonly activeTab: ZoneBlueprintTab;
   readonly activeSnapshot: types.ArchSnapshotRecord | undefined;
+  readonly plugins: readonly types.ArchPluginSummary[];
+  readonly pluginContracts: Readonly<Record<string, types.PluginContractSnapshot>>;
   readonly allNotes: readonly causalData.ArchRequirementNote[];
   readonly onChangeTab: (tab: ZoneBlueprintTab) => void;
   readonly onJumpToNode: (nodeId: string) => void;
@@ -1832,6 +2104,16 @@ function ZoneBlueprintInspector(props: {
 
       {props.activeTab === 'overview' && (
         <>
+          <PluginContractCard
+            pluginNames={resolveTargetPluginNames({
+              zoneId: props.zoneId,
+              pluginContracts: props.pluginContracts,
+              plugins: props.plugins,
+            })}
+            pluginContracts={props.pluginContracts}
+            plugins={props.plugins}
+          />
+
           <div className="jb-causal-inspector-card">
             <span className="jb-causal-inspector-label">关联源码模块路径（{String(blueprint.entryFiles.length)}）</span>
             <div className="jb-causal-file-chips jb-causal-inspector-selectable">
@@ -2163,6 +2445,8 @@ function InternalCardInspector(props: {
   readonly internalGraph: causalData.PluginInternalGraph;
   readonly zoneSpec: causalData.ArchZoneSpec;
   readonly activeSnapshot: types.ArchSnapshotRecord | undefined;
+  readonly plugins: readonly types.ArchPluginSummary[];
+  readonly pluginContracts: Readonly<Record<string, types.PluginContractSnapshot>>;
   readonly allNotes: readonly causalData.ArchRequirementNote[];
   readonly onSelectInternalCard: (cardId: string) => void;
   readonly onSelectInternalEdge: (edgeId: string) => void;
@@ -2368,6 +2652,17 @@ function InternalCardInspector(props: {
           </div>
         )}
       </div>
+
+      <PluginContractCard
+        pluginNames={resolveTargetPluginNames({
+          filePath: card.filePath,
+          zoneId: zoneSpec.id,
+          pluginContracts: props.pluginContracts,
+          plugins: props.plugins,
+        })}
+        pluginContracts={props.pluginContracts}
+        plugins={props.plugins}
+      />
 
       <div className="jb-causal-inspector-card">
         <div className="jb-causal-inspector-section">
@@ -2830,6 +3125,8 @@ function FloatingRightInspector(props: {
   readonly selectedNode: causalData.CausalArchNode | undefined;
   readonly selectedEdge: causalData.CausalArchEdge | undefined;
   readonly activeSnapshot: types.ArchSnapshotRecord | undefined;
+  readonly plugins: readonly types.ArchPluginSummary[];
+  readonly pluginContracts: Readonly<Record<string, types.PluginContractSnapshot>>;
   readonly isolateNodeLineage: boolean;
   readonly activeWalkthroughStep?: walkthrough.WalkthroughStepSpec;
   readonly allNotes: readonly causalData.ArchRequirementNote[];
@@ -2994,6 +3291,8 @@ function FloatingRightInspector(props: {
             internalGraph={internalGraph}
             zoneSpec={causalData.getZoneSpec(selectedInternalCard.zoneId)}
             activeSnapshot={activeSnapshot}
+            plugins={props.plugins}
+            pluginContracts={props.pluginContracts}
             allNotes={props.allNotes}
             onSelectInternalCard={props.onJumpToInternalCard}
             onSelectInternalEdge={props.onSelectInternalEdge}
@@ -3127,6 +3426,18 @@ function FloatingRightInspector(props: {
                   liveValue={nodeLiveValue}
                 />
               )}
+
+              <PluginContractCard
+                pluginNames={resolveTargetPluginNames({
+                  nodeId: selectedNode.id,
+                  filePath: selectedNode.filePath,
+                  zoneId: selectedNode.zoneId,
+                  pluginContracts: props.pluginContracts,
+                  plugins: props.plugins,
+                })}
+                pluginContracts={props.pluginContracts}
+                plugins={props.plugins}
+              />
 
               <div className="jb-causal-inspector-card">
                 <div className="jb-causal-panel-head">
@@ -3386,6 +3697,8 @@ function FloatingRightInspector(props: {
             zoneId={focusedZoneId}
             activeTab={props.zoneTab}
             activeSnapshot={activeSnapshot}
+            plugins={props.plugins}
+            pluginContracts={props.pluginContracts}
             allNotes={props.allNotes}
             onChangeTab={props.onChangeZoneTab}
             onJumpToNode={props.onJumpToNode}
@@ -4966,6 +5279,8 @@ export function CausalArchView(props: CausalArchViewProps = {}): react.ReactElem
           selectedNode={selectedNode}
           selectedEdge={selectedEdge}
           activeSnapshot={activeSnapshot}
+          plugins={snapshotsData?.plugins ?? []}
+          pluginContracts={snapshotsData?.pluginContracts ?? {}}
           isolateNodeLineage={isolateNodeLineage}
           activeWalkthroughStep={currentWalkthroughStep}
           allNotes={requirementNotes}

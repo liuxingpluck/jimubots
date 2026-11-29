@@ -4773,6 +4773,8 @@ export async function fetchArchSnapshots(
     version: '',
     recordMode: 'on_demand',
     currentBootId: '',
+    plugins: [],
+    pluginContracts: {},
     boots: [],
     messages: [],
     patrols: [],
@@ -4795,6 +4797,8 @@ export async function fetchArchSnapshots(
       readonly recordMode?: string;
       readonly currentBootId?: string;
       readonly runtimeBase?: types.ArchRuntimeBase;
+      readonly plugins?: readonly types.ArchPluginSummary[];
+      readonly pluginContracts?: Readonly<Record<string, types.PluginContractSnapshot>>;
       readonly boots?: readonly types.ArchSnapshotRecord[];
       readonly messages?: readonly types.ArchSnapshotRecord[];
       readonly patrols?: readonly types.ArchSnapshotRecord[];
@@ -4809,6 +4813,11 @@ export async function fetchArchSnapshots(
       recordMode: typeof raw.recordMode === 'string' ? raw.recordMode : 'on_demand',
       currentBootId: typeof raw.currentBootId === 'string' ? raw.currentBootId : '',
       runtimeBase: raw.runtimeBase,
+      plugins: Array.isArray(raw.plugins) ? raw.plugins : [],
+      pluginContracts:
+        raw.pluginContracts !== undefined && raw.pluginContracts !== null && typeof raw.pluginContracts === 'object'
+          ? raw.pluginContracts
+          : {},
       boots: Array.isArray(raw.boots) ? raw.boots : [],
       messages: Array.isArray(raw.messages) ? raw.messages : [],
       patrols: Array.isArray(raw.patrols) ? raw.patrols : [],
