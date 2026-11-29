@@ -2394,32 +2394,32 @@
 
 .jb-causal-walkthrough-head__title {
   margin: 0;
-  font-size: 14px;
+  font-size: calc(var(--jb-arch-story-fs, 14px) + 2px);
   font-weight: 700;
   color: var(--text-primary);
 }
 
 .jb-causal-walkthrough-head__src {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10.5px;
+  font-size: calc(var(--jb-arch-story-fs, 14px) - 2px);
   color: var(--accent);
 }
 
 .jb-causal-walkthrough-explain {
   margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: var(--jb-arch-story-fs, 14px);
+  line-height: 1.55;
   color: var(--text-secondary);
 }
 
 .jb-causal-walkthrough-diffs {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .jb-causal-walkthrough-diffs__label {
-  font-size: 11px;
+  font-size: calc(var(--jb-arch-story-fs, 14px) - 1px);
   font-weight: 700;
   color: #38bdf8;
 }
@@ -2431,13 +2431,13 @@
 }
 
 .jb-causal-diff-chip {
-  padding: 6px 8px;
+  padding: 7px 9px;
   border-radius: 9px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .jb-causal-diff-chip--live {
@@ -2454,7 +2454,7 @@
 
 .jb-causal-diff-chip__key {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10.5px;
+  font-size: calc(var(--jb-arch-story-fs, 14px) - 1.5px);
   font-weight: 700;
   color: var(--accent);
   overflow: hidden;
@@ -2463,7 +2463,7 @@
 }
 
 .jb-causal-diff-chip__tag {
-  font-size: 9.5px;
+  font-size: calc(var(--jb-arch-story-fs, 14px) - 3px);
   font-weight: 700;
   padding: 0 5px;
   border-radius: 999px;
@@ -2485,8 +2485,8 @@
   gap: 4px;
   flex-wrap: wrap;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10.5px;
-  line-height: 1.35;
+  font-size: calc(var(--jb-arch-story-fs, 14px) - 1.5px);
+  line-height: 1.45;
 }
 
 .jb-causal-diff-chip__before {
@@ -2558,15 +2558,76 @@
   flex-wrap: wrap;
 }
 
+.jb-causal-walkthrough-panel-explain {
+  font-size: var(--jb-arch-inspector-fs, 13px);
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.jb-causal-font-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 4px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.jb-causal-font-ctrl__btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 5px;
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.jb-causal-font-ctrl__btn:hover:not(:disabled) {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.jb-causal-font-ctrl__btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.jb-causal-font-ctrl__val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  min-width: 28px;
+  text-align: center;
+}
+
+.jb-causal-right-drawer .jb-causal-panel-head__title {
+  font-size: calc(var(--jb-arch-inspector-fs, 13px) + 0.5px);
+}
+
+.jb-causal-right-drawer .jb-causal-live-kv-row,
+.jb-causal-right-drawer .jb-causal-live-kv-row__key,
+.jb-causal-right-drawer .jb-causal-live-kv-row__val,
+.jb-causal-right-drawer .jb-causal-field-row__name,
+.jb-causal-right-drawer .jb-causal-field-row__type,
+.jb-causal-right-drawer .jb-causal-field-row__desc,
+.jb-causal-right-drawer .jb-causal-field-row__live {
+  font-size: var(--jb-arch-inspector-fs, 13px);
+  line-height: 1.5;
+}
+
 .jb-causal-diff-row__key {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11.5px;
+  font-size: var(--jb-arch-inspector-fs, 13px);
   font-weight: 700;
   color: var(--text-primary);
 }
 
 .jb-causal-diff-row__label {
-  font-size: 11px;
+  font-size: calc(var(--jb-arch-inspector-fs, 13px) - 0.5px);
   color: var(--text-tertiary);
 }
 
@@ -2578,13 +2639,13 @@
 }
 
 .jb-causal-diff-row__box {
-  padding: 4px 7px;
+  padding: 5px 8px;
   border-radius: 6px;
   background: var(--bg-code);
   border: 1px solid var(--border-subtle);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10.5px;
-  line-height: 1.4;
+  font-size: calc(var(--jb-arch-inspector-fs, 13px) - 0.5px);
+  line-height: 1.45;
   word-break: break-word;
 }
 
@@ -2603,8 +2664,8 @@
 }
 
 .jb-causal-diff-row__impact {
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: var(--jb-arch-inspector-fs, 13px);
+  line-height: 1.5;
   color: var(--text-secondary);
 }
 

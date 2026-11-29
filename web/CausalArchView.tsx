@@ -2472,7 +2472,7 @@ function WalkthroughStepDiffSection(props: {
           </antd.Tag>
         </div>
 
-        <span className="jb-causal-inspector-selectable" style={{ fontSize: 12, lineHeight: 1.5 }}>
+        <span className="jb-causal-inspector-selectable jb-causal-walkthrough-panel-explain">
           {props.step.plainExplain}
         </span>
 
@@ -2484,7 +2484,7 @@ function WalkthroughStepDiffSection(props: {
             if (item.isLiveMeasured) {
               rowClass = 'jb-causal-diff-row jb-causal-diff-row--live jb-causal-inspector-selectable';
               statusColor = 'success';
-              statusText = '实测脱敏值';
+              statusText = '实测值';
             }
             return (
               <div key={item.key} className={rowClass}>
@@ -2518,7 +2518,7 @@ function WalkthroughStepDiffSection(props: {
       <div className="jb-causal-inspector-card">
         <div className="jb-causal-panel-head">
           <span className="jb-causal-panel-head__title">
-            全部相关变量（ER 字段 + 真实脱敏运行值）
+            全部相关变量（ER 字段 + 真实运行值）
           </span>
           <span className="jb-causal-panel-head__count">共 {String(allVariables.length)} 项</span>
         </div>
@@ -2819,6 +2819,8 @@ function OnboardingTourCard(props: {
 function FloatingRightInspector(props: {
   readonly open: boolean;
   readonly wide: boolean;
+  readonly inspectorFontSize: number;
+  readonly onStepFontSize: (delta: number) => void;
   readonly drilledZoneId?: causalData.ArchZoneId;
   readonly internalGraph?: causalData.PluginInternalGraph;
   readonly selectedInternalCard?: causalData.InternalGraphNode;
@@ -2922,6 +2924,27 @@ function FloatingRightInspector(props: {
           <span className="jb-causal-drawer-topbar__tag">{drawerBadge}</span>
         </div>
         <div className="jb-causal-drawer-topbar__actions">
+          <div className="jb-causal-font-ctrl" title="调节右侧检查器与导览卡片字体大小（12px–18px）">
+            <button
+              type="button"
+              className="jb-causal-font-ctrl__btn"
+              disabled={props.inspectorFontSize <= 12}
+              onClick={() => props.onStepFontSize(-1)}
+              aria-label="减小字号"
+            >
+              A-
+            </button>
+            <span className="jb-causal-font-ctrl__val">{String(props.inspectorFontSize)}px</span>
+            <button
+              type="button"
+              className="jb-causal-font-ctrl__btn"
+              disabled={props.inspectorFontSize >= 18}
+              onClick={() => props.onStepFontSize(1)}
+              aria-label="增大字号"
+            >
+              A+
+            </button>
+          </div>
           {drilledZoneId === undefined && selectedNode !== undefined && (
             <antd.Tooltip title="打开所属插件分区的全部函数/数据表/类型/需求">
               <antd.Button
@@ -3602,6 +3625,30 @@ export function CausalArchView(props: CausalArchViewProps = {}): react.ReactElem
   const [zoneBlueprintTab, setZoneBlueprintTab] = react.useState<ZoneBlueprintTab>('overview');
   const [showMiniMap, setShowMiniMap] = react.useState<boolean>(false);
   const [overlaysHidden, setOverlaysHidden] = react.useState<boolean>(false);
+  const [inspectorFontSize, setInspectorFontSize] = react.useState<number>(() => {
+    try {
+      const raw = window.localStorage.getItem('jb_arch_inspector_fs');
+      if (raw !== null) {
+        const parsed = Number.parseInt(raw, 10);
+        if (Number.isFinite(parsed) && parsed >= 12 && parsed <= 18) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 13;
+  });
+
+  const handleStepFontSize = react.useCallback((delta: number): void => {
+    setInspectorFontSize((prev) => {
+      const next = Math.max(12, Math.min(18, prev + delta));
+      try {
+        window.localStorage.setItem('jb_arch_inspector_fs', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   //M 需求备注持久化状态（localStorage）。
   const [requirementNotes, setRequirementNotes] = react.useState<readonly causalData.ArchRequirementNote[]>(() =>
@@ -4532,7 +4579,13 @@ export function CausalArchView(props: CausalArchViewProps = {}): react.ReactElem
       data-right-open={rightDrawerOpen}
       data-view-level={drilledZoneId ?? 'overview'}
       aria-label="JimuBots 架构画布"
-      style={{ '--drawer-offset': `${String(rightDrawerOffsetPx)}px` } as react.CSSProperties}
+      style={
+        {
+          '--drawer-offset': `${String(rightDrawerOffsetPx)}px`,
+          '--jb-arch-inspector-fs': `${String(inspectorFontSize)}px`,
+          '--jb-arch-story-fs': `${String(inspectorFontSize + 1)}px`,
+        } as react.CSSProperties
+      }
       onPointerDownCapture={(ev) => clearStrayCanvasSelection(ev.target)}
     >
       <main className="jb-causal-canvas-stage" aria-label="架构互动画布">
@@ -4918,6 +4971,8 @@ export function CausalArchView(props: CausalArchViewProps = {}): react.ReactElem
           allNotes={requirementNotes}
           onChangeZoneTab={setZoneBlueprintTab}
           onToggleWide={() => setRightDrawerWide((prev) => !prev)}
+          inspectorFontSize={inspectorFontSize}
+          onStepFontSize={handleStepFontSize}
           onClose={() => setRightDrawerOpen(false)}
           onFocusCurrentOnCanvas={handleFocusCurrentOnCanvas}
           onToggleIsolateLineage={() => {
