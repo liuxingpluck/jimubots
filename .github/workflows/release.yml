@@ -66,12 +66,18 @@ jobs:
         shell: bash
         run: bun scripts/Export_Clean_Release.ts --check-only
 
-      - name: 5. Install dependencies & run rules / typecheck / tests
+      - name: 5. Install dependencies, build frontends & run rules / typecheck / tests
         shell: bash
         run: |
+          set -euo pipefail
           bun install --frozen-lockfile
           npm run check:rules
           npm run typecheck
+          bun web/Build_Web.ts
+          bun apps/checklist/Build_Checklist.ts
+          bun apps/knowledge/web/Build_Kb.ts
+          bun apps/playground/Build_Playground.ts
+          bun apps/workbench/Build_Web.ts
           bun test
 
   build-macos:

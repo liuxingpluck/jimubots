@@ -81,12 +81,18 @@ jobs:
           path: ~/.cargo/bin/cargo-tauri
           key: ${{ runner.os }}-${{ runner.arch }}-cargo-tauri-v2
 
-      - name: 6. Install JS dependencies & run full quality gates
+      - name: 6. Install JS dependencies, build frontends & run full quality gates
         shell: bash
         run: |
+          set -euo pipefail
           bun install --frozen-lockfile
           npm run check:rules
           npm run typecheck
+          bun web/Build_Web.ts
+          bun apps/checklist/Build_Checklist.ts
+          bun apps/knowledge/web/Build_Kb.ts
+          bun apps/playground/Build_Playground.ts
+          bun apps/workbench/Build_Web.ts
           bun test
 
       - name: 7. Build all frontends & compile macOS jimubots-server
