@@ -569,13 +569,26 @@ function countEnabledFeishuChannels(cfg: checks.JimuConfig): number {
 
   let rawFeishuCfg: unknown = feishuPlugin.config;
   if (rawFeishuCfg === undefined && checks.isRecord(cfg.raw)) {
-    rawFeishuCfg = cfg.raw.feishu;
+    const rawChannels = cfg.raw.channels;
+    if (checks.isRecord(rawChannels) && checks.isRecord(rawChannels.feishu)) {
+      rawFeishuCfg = rawChannels.feishu;
+    }
+    if (rawFeishuCfg === undefined) {
+      rawFeishuCfg = cfg.raw.feishu;
+    }
   }
   if (!checks.isRecord(rawFeishuCfg)) return 1;
 
   if (Array.isArray(rawFeishuCfg.apps) && rawFeishuCfg.apps.length > 0) {
-    return rawFeishuCfg.apps.length;
+    const enabledCount = rawFeishuCfg.apps.filter(
+      (app) => checks.isRecord(app) && app.enabled !== false,
+    ).length;
+    if (enabledCount > 0) return enabledCount;
+
+    return 0;
   }
+  if (rawFeishuCfg.enabled === false) return 0;
+
   return 1;
 }
 
