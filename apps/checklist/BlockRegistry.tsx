@@ -367,7 +367,7 @@ export function createInitialArchData(): Record<string, unknown> {
         plainText: '每次勾选或编辑即时落盘，刷新页面状态丝毫不丢。',
         status: 'todo',
         statusLabel: '待办',
-        files: ['src/plugins/checklist/Store.ts'],
+        files: ['src/plugins/ctlist/Checklist.ts'],
         points: [
           '结构化 JSON 载荷自动兼容后续新增字段',
           '人机共写同一套数据契约，随时互读互改',

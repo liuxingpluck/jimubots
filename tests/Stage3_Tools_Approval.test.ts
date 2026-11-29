@@ -16,15 +16,17 @@ import * as resourcesMod from '../src/Resources.ts';
 import * as serverMod from '../src/Server.ts';
 import * as sessionsMod from '../src/Sessions.ts';
 import * as toolsMod from '../src/Tools.ts';
-import * as approvalPlugin from '../src/plugins/approval/index.ts';
-import * as decisionPlugin from '../src/plugins/decision/index.ts';
-import * as execPlugin from '../src/plugins/exec/index.ts';
-import * as fileToolsPlugin from '../src/plugins/file-tools/index.ts';
-import * as workspacesPlugin from '../src/plugins/workspaces/index.ts';
+import * as pluginsIndex from '../src/plugins/Index.ts';
 import * as checks from '../src/utils/Checks.ts';
 import * as security from '../src/utils/Security.ts';
 import * as testTmp from './TestTmp.ts';
 import type { Session } from '../src/Sessions.ts';
+
+const approvalPlugin = pluginsIndex.getPlugin('approval')!;
+const decisionPlugin = pluginsIndex.getPlugin('decision')!;
+const execPlugin = pluginsIndex.getPlugin('exec')!;
+const fileToolsPlugin = pluginsIndex.getPlugin('file-tools')!;
+const workspacesPlugin = pluginsIndex.getPlugin('workspaces')!;
 
 /** 构造用于测试的独立 Cordis 容器与核心服务（不依赖修改 src/plugins/Index.ts）。 */
 async function createToolsSandbox(options: {

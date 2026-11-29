@@ -447,7 +447,16 @@ async function fetchPinnedHttpsInvitePost(input: {
         headers: {
           Host: input.url.host,
         },
-        lookup: (_host, _opts, cb) => {
+        lookup: (_host, opts, cb) => {
+          //G Node 20+ / Bun 1.4+ 默认启用 autoSelectFamily，会以 `{ all: true }` 调用 lookup，必须兼容数组回调格式。
+          if (typeof opts === 'object' && opts !== null && opts.all === true) {
+            const allCb = cb as unknown as (
+              err: NodeJS.ErrnoException | null,
+              addresses: ReadonlyArray<{ readonly address: string; readonly family: number }>,
+            ) => void;
+            allCb(null, [{ address: input.pinnedIp, family: ipFamily }]);
+            return;
+          }
           cb(null, input.pinnedIp, ipFamily);
         },
       },

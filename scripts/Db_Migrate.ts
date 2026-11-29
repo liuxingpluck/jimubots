@@ -11,7 +11,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as cordis from 'cordis';
-import * as botsSchema from '../src/plugins/bots/Schema.ts';
+import * as botsSchema from '../src/plugins/agent-core/BotsSchema.ts';
 import * as dbPlugin from '../src/plugins/db/index.ts';
 import type { DbDialect, DialectSql } from '../src/plugins/db/index.ts';
 import * as resourcesMod from '../src/Resources.ts';

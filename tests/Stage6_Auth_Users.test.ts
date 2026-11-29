@@ -15,7 +15,7 @@ import * as test from 'node:test';
 import * as drizzle from 'drizzle-orm';
 import * as mainMod from '../src/Main.ts';
 import * as authPlugin from '../src/plugins/auth/index.ts';
-import * as tasksPlugin from '../src/plugins/tasks/index.ts';
+import * as pluginsIndex from '../src/plugins/Index.ts';
 import * as webApiPlugin from '../src/plugins/web-api/index.ts';
 import * as serverMod from '../src/Server.ts';
 import * as checks from '../src/utils/Checks.ts';
@@ -767,7 +767,7 @@ void test.describe('Stage 6 多账号认证、会话隔离与用户管理 API', 
         assert.equal(fakeTokenMe.json<{ code: string }>().code, 'SEC-01');
 
         //M 6e. 确保 tasksPlugin / webApiPlugin 类型引用与注册完整可用。
-        assert.equal(tasksPlugin.name, 'tasks');
+        assert.equal(pluginsIndex.getPlugin('tasks')?.name, 'tasks');
         assert.equal(webApiPlugin.name, 'web-api');
       } finally {
         await env.close();

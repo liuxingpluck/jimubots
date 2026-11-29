@@ -11,8 +11,8 @@ import * as assert from 'node:assert/strict';
 import * as test from 'node:test';
 import * as piAi from '@earendil-works/pi-ai';
 import * as mainMod from '../src/Main.ts';
-import * as botsPlugin from '../src/plugins/bots/index.ts';
-import * as fileToolsPlugin from '../src/plugins/file-tools/index.ts';
+import * as botsPlugin from '../src/plugins/agent-core/index.ts';
+import * as pluginsIndex from '../src/plugins/Index.ts';
 import * as testTmp from './TestTmp.ts';
 
 /** 构建包含多 Bot（Bot A / Bot B / Bot C）、多工作区与 model-pi 的 Stage 3 分叉测试 YAML 配置。 */
@@ -302,7 +302,7 @@ void test.describe('Stage 3 Track 4：会话节点分叉（Session Fork）与前
         configYaml: buildForkTestYaml(),
         startHttp: false,
       });
-      await app.ctx.plugin(fileToolsPlugin);
+      await app.ctx.plugin(pluginsIndex.getPlugin('file-tools')!);
 
       let parentId = '';
       let parentNodeId = '';
@@ -373,7 +373,7 @@ void test.describe('Stage 3 Track 4：会话节点分叉（Session Fork）与前
         configYaml: buildForkTestYaml(),
         startHttp: false,
       });
-      await app2.ctx.plugin(fileToolsPlugin);
+      await app2.ctx.plugin(pluginsIndex.getPlugin('file-tools')!);
       try {
         const storedBg = await app2.ctx.bots.getSession(bgSessionId);
         assert.equal(storedBg?.kind, 'background');

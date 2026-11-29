@@ -22,7 +22,7 @@ import type { Tools, ToolSpec } from '../../Tools.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
-import type { ChatAttachment, ReceiveMessageResult } from '../bots/index.ts';
+import type { ChatAttachment, ReceiveMessageResult } from '../agent-core/index.ts';
 import * as transportMod from './Transport.ts';
 import type {
   FeishuFetchedMessageItem,

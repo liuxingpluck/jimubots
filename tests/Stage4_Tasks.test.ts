@@ -17,7 +17,8 @@ import * as mainMod from '../src/Main.ts';
 import * as dbDriver from '../src/plugins/db/drivers/DbDriver.ts';
 import * as sqliteDriverMod from '../src/plugins/db/drivers/SqliteDriver.ts';
 import * as dbSchema from '../src/plugins/db/Schema.ts';
-import * as tasksPlugin from '../src/plugins/tasks/index.ts';
+import * as tasksPlugin from '../src/plugins/ctlist/index.ts';
+import * as pluginsIndex from '../src/plugins/Index.ts';
 import * as serverMod from '../src/Server.ts';
 import * as checks from '../src/utils/Checks.ts';
 import * as testTmp from './TestTmp.ts';
@@ -66,7 +67,7 @@ async function createTasksTestApp(options: {
   });
 
   try {
-    await jimu.ctx.plugin(tasksPlugin);
+    await jimu.ctx.plugin(pluginsIndex.getPlugin('tasks')!);
     let httpServer: serverMod.JimuHttpServer | undefined;
     if (options.startHttp === true) {
       const serveOptions = checks.resolveServeStartupOptions({ host: '127.0.0.1', port: 0 }, jimu.ctx.resources.config);
@@ -242,7 +243,7 @@ void test.describe('Stage 4 Phase 2：统一任务底座（tasks 插件）', () 
 
         let missingErrMsg = '';
         try {
-          await missingApp.ctx.plugin(tasksPlugin);
+          await missingApp.ctx.plugin(pluginsIndex.getPlugin('tasks')!);
           assert.fail('预期缺少 tasks schema_version 时必须 Fail-Fast 抛错');
         } catch (err: unknown) {
           missingErrMsg = (err as Error).message;
@@ -280,7 +281,7 @@ void test.describe('Stage 4 Phase 2：统一任务底座（tasks 插件）', () 
 
         let mismatchErrMsg = '';
         try {
-          await mismatchApp.ctx.plugin(tasksPlugin);
+          await mismatchApp.ctx.plugin(pluginsIndex.getPlugin('tasks')!);
           assert.fail('预期 tasks schema_version 版本不匹配时必须 Fail-Fast 抛错');
         } catch (err: unknown) {
           mismatchErrMsg = (err as Error).message;

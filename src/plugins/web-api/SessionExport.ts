@@ -8,7 +8,7 @@
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import type { SessionMeta } from '../../utils/SessionHelpers.ts';
-import type { BotSessionKind } from '../bots/index.ts';
+import type { BotSessionKind } from '../agent-core/index.ts';
 
 /** 支持的会话导出格式枚举。 */
 export type SessionExportFormat = 'md' | 'json';

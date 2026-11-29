@@ -20,7 +20,7 @@ import * as serverMod from '../src/Server.ts';
 import * as checks from '../src/utils/Checks.ts';
 import * as security from '../src/utils/Security.ts';
 import * as testTmp from './TestTmp.ts';
-import type { ModelPiTransport } from '../src/plugins/model-pi/index.ts';
+import type { ModelPiTransport } from '../src/plugins/agent-core/index.ts';
 import type { TraceEventItem } from '../src/plugins/trace/index.ts';
 
 /** 单个解析后的 SSE 事件帧。 */

@@ -1,5 +1,5 @@
 /**
- * 积木AI工作台与 JimuBots 主服务（`src/plugins/tasks`）双向同步桥接模块：
+ * 积木AI工作台与 JimuBots 主服务（`src/plugins/ctlist/Tasks.ts`）双向同步桥接模块：
  * 支持启动探测与 `POST /api/workbench/sync-main-tasks` 一键双向同步，
  * 完整映射 `executor`、`patrol`、`humanOnly`、`lockTags`、`sessionId` 与 `originSessionId`，
  * 主服务离线时平滑工作在本地 JSON 存储且零报错。

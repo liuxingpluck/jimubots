@@ -17,7 +17,7 @@ import * as configIO from '../../utils/ConfigIO.ts';
 import * as netProxy from '../../utils/NetProxy.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
-import * as botsPlugin from '../bots/index.ts';
+import * as agentCorePlugin from '../agent-core/index.ts';
 import type {
   BotSessionKind,
   ChatAttachment,
@@ -28,10 +28,8 @@ import type {
   SessionOwnerMeta,
   StoredSessionRecord,
   ThinkingEffort,
-} from '../bots/index.ts';
-import type { RelayMessageRecord } from '../collab/index.ts';
-import type {} from '../model-pi/index.ts';
-import type { SwarmService } from '../swarm/index.ts';
+} from '../agent-core/index.ts';
+import type { RelayMessageRecord, SwarmService } from '../collab/index.ts';
 import type { TraceEventItem, TraceRecordPayload, TraceService } from '../trace/index.ts';
 import * as compressionMod from './Compression.ts';
 import * as notifyMod from './Notify.ts';
@@ -236,7 +234,7 @@ function parsePeerMessageBody(
   let model: string | undefined;
   if (rawBody.model !== undefined && rawBody.model !== null && rawBody.model !== '') {
     try {
-      model = botsPlugin.normalizeModelOverride(rawBody.model);
+      model = agentCorePlugin.normalizeModelOverride(rawBody.model);
     } catch (error: unknown) {
       return { ok: false, error: getErrorMessage(error) };
     }
@@ -882,7 +880,7 @@ function parseMessageBody(
   let attachments: readonly ChatAttachment[] | undefined;
   if (rawBody.attachments !== undefined && rawBody.attachments !== null) {
     try {
-      const normalizedAttachments = botsPlugin.normalizeChatAttachments(rawBody.attachments);
+      const normalizedAttachments = agentCorePlugin.normalizeChatAttachments(rawBody.attachments);
       if (normalizedAttachments.length > 0) {
         attachments = normalizedAttachments;
       }
@@ -925,7 +923,7 @@ function parseMessageBody(
   let model: string | undefined;
   if (rawBody.model !== undefined && rawBody.model !== null && rawBody.model !== '') {
     try {
-      model = botsPlugin.normalizeModelOverride(rawBody.model);
+      model = agentCorePlugin.normalizeModelOverride(rawBody.model);
     } catch (error: unknown) {
       return { ok: false, error: getErrorMessage(error) };
     }
@@ -1787,7 +1785,7 @@ export class WebApiService extends cordis.Service {
         if (error instanceof security.SecurityError) {
           throw error;
         }
-        const safeErr = botsPlugin.sanitizeGuestPeerText(getErrorMessage(error));
+        const safeErr = agentCorePlugin.sanitizeGuestPeerText(getErrorMessage(error));
         await reply.code(400).send({ ok: false, error: safeErr });
       }
     });
@@ -1913,8 +1911,8 @@ export class WebApiService extends cordis.Service {
       }
 
       const effectiveKind: BotSessionKind = payload.kind ?? existingKind ?? 'front';
-      let effectiveChannel: MessageChannel = botsPlugin.resolveChannelFromSender(payload.from ?? '');
-      if (botsPlugin.isFeishuSessionId(targetSessionId)) {
+      let effectiveChannel: MessageChannel = agentCorePlugin.resolveChannelFromSender(payload.from ?? '');
+      if (agentCorePlugin.isFeishuSessionId(targetSessionId)) {
         effectiveChannel = 'feishu';
       }
       const runState = this.markAsyncRunStarted({
@@ -2282,7 +2280,7 @@ export class WebApiService extends cordis.Service {
       }
 
       let sessionChannel: MessageChannel = 'http';
-      if (botsPlugin.isFeishuSessionId(sessionId)) {
+      if (agentCorePlugin.isFeishuSessionId(sessionId)) {
         sessionChannel = 'feishu';
       }
       if (storedSession !== undefined) {

@@ -5,40 +5,63 @@
  */
 import type * as cordis from 'cordis';
 import * as agentCorePlugin from './agent-core/index.ts';
-import * as approvalPlugin from './approval/index.ts';
 import * as authPlugin from './auth/index.ts';
-import * as botsPlugin from './bots/index.ts';
-import * as checklistPlugin from './checklist/index.ts';
 import * as collabPlugin from './collab/index.ts';
-import * as contextFitPlugin from './context-fit/index.ts';
 import * as ctlistPlugin from './ctlist/index.ts';
 import * as dbPlugin from './db/index.ts';
-import * as decisionPlugin from './decision/index.ts';
-import * as execPlugin from './exec/index.ts';
 import * as feishuPlugin from './feishu/index.ts';
-import * as fileToolsPlugin from './file-tools/index.ts';
 import * as jevDecisionPlugin from './jev-decision/index.ts';
 import * as memoryPlugin from './memory/index.ts';
 import * as mockEchoPlugin from './mock-echo/index.ts';
-import * as modelPiPlugin from './model-pi/index.ts';
 import * as peerNodePlugin from './peer-node/index.ts';
 import * as programsPlugin from './programs/index.ts';
-import * as relayPlugin from './relay/index.ts';
 import * as runtimeToolsPlugin from './runtime-tools/index.ts';
 import * as securityGatePlugin from './security-gate/index.ts';
-import * as swarmPlugin from './swarm/index.ts';
-import * as tasksPlugin from './tasks/index.ts';
 import * as tracePlugin from './trace/index.ts';
 import * as webApiPlugin from './web-api/index.ts';
-import * as workspacesPlugin from './workspaces/index.ts';
 
 /** 单个可挂载的 Cordis 插件模块约定（必须导出 name、version 与 apply）。 */
 export interface BuiltinPluginModule {
-  readonly name: string;                                              /** 插件唯一标识名称 */
-  readonly version: string;                                           /** 插件语义化版本号 */
-  readonly inject?: readonly string[];                                /** 强依赖前置就绪的 Cordis 服务名列表 */
-  readonly optionalInject?: readonly string[];                        /** 可选协同前置就绪的 Cordis 服务名列表 */
-  readonly apply: (ctx: cordis.Context, config?: unknown) => void;    /** Cordis 插件挂载入口函数 */
+  readonly name: string;                                                              /** 插件唯一标识名称 */
+  readonly version: string;                                                           /** 插件语义化版本号 */
+  readonly inject?: readonly string[];                                                /** 强依赖前置就绪的 Cordis 服务名列表 */
+  readonly optionalInject?: readonly string[];                                        /** 可选协同前置就绪的 Cordis 服务名列表 */
+  readonly apply: (ctx: cordis.Context, config?: unknown) => void | Promise<void>;    /** Cordis 插件挂载入口函数 */
+}
+
+/** 合并主插件各独立子能力挂载函数的统一单对象入参契约。 */
+interface LegacyMountInput {
+  readonly ctx: cordis.Context;    /** Cordis 插件上下文句柄 */
+  readonly rawConfig?: unknown;    /** 可选旧版插件局部配置对象 */
+}
+
+/** 旧版细粒度插件兼容别名构造描述符（全部内联委托至 5 组合并主插件）。 */
+interface LegacyAliasSpec {
+  readonly name: string;                                                 /** 旧版兼容插件唯一标识名称 */
+  readonly version: string;                                              /** 旧版兼容语义化版本号 */
+  readonly inject: readonly string[];                                    /** 强依赖前置就绪的 Cordis 服务名列表 */
+  readonly mount: (input: LegacyMountInput) => void | Promise<void>;     /** 对应合并主插件的子能力幂等挂载入口 */
+}
+
+/**
+ * 构造内联旧版细粒度插件兼容别名模块，幂等委托至对应合并主插件导出的挂载函数。
+ * @param spec 旧版别名元信息与目标挂载函数描述符。
+ * @returns 可直接传入 `ctx.plugin(...)` 的插件模块对象。
+ */
+function createLegacyAliasPlugin(spec: LegacyAliasSpec): BuiltinPluginModule {
+  return {
+    name: spec.name,
+    version: spec.version,
+    inject: spec.inject,
+    /**
+     * 挂载旧版兼容插件别名并幂等委托至合并主插件子能力入口。
+     * @param ctx Cordis 插件上下文句柄。
+     * @param rawConfig 可选插件配置对象。
+     */
+    apply(ctx: cordis.Context, rawConfig?: unknown): void | Promise<void> {
+      return spec.mount({ ctx, rawConfig });
+    },
+  };
 }
 
 /** 第一层：JimuBots 正式内置生产插件注册表（使用 Map 防止原型链污染，严格收敛为 12 项生产插件）。 */
@@ -57,20 +80,116 @@ const CANONICAL_PLUGINS = new Map<string, BuiltinPluginModule>([
   ['web-api', webApiPlugin],                /** L4 纯后端管理与对话 JSON API 插件 */
 ]);
 
-/** 第二层：向后兼容的旧版细粒度插件别名注册表（共 12 项，不计入生产默认清单，保持 100% 零回归）。 */
+/** 第二层：向后兼容的旧版细粒度插件别名注册表（内联委托至 5 组合并主插件，保持 100% 零回归）。 */
 const LEGACY_PLUGIN_ALIASES = new Map<string, BuiltinPluginModule>([
-  ['checklist', checklistPlugin],       /** CTList 向后兼容别名（仅挂载 checklist，严守零建表契约） */
-  ['decision', decisionPlugin],         /** 低思考风险预审旧版细粒度兼容垫片（委托 security-gate） */
-  ['approval', approvalPlugin],         /** SEC-01 人工审批旧版细粒度兼容垫片（委托 security-gate） */
-  ['workspaces', workspacesPlugin],     /** 安全工作区旧版细粒度兼容垫片（委托 runtime-tools） */
-  ['file-tools', fileToolsPlugin],      /** SEC-03 工作区文件工具旧版细粒度兼容垫片（委托 runtime-tools） */
-  ['exec', execPlugin],                 /** SEC-04 白名单命令执行旧版细粒度兼容垫片（委托 runtime-tools） */
-  ['bots', botsPlugin],                 /** 动态机器人路由旧版细粒度兼容垫片（委托 agent-core） */
-  ['model-pi', modelPiPlugin],          /** 多供应商 pi-ai 模型旧版细粒度兼容垫片（委托 agent-core） */
-  ['context-fit', contextFitPlugin],    /** MD5 缓存裁剪旧版细粒度兼容垫片（委托 agent-core） */
-  ['tasks', tasksPlugin],               /** 统一任务底座旧版细粒度兼容垫片（委托 ctlist） */
-  ['relay', relayPlugin],               /** 远端协同适配器旧版细粒度兼容垫片（委托 collab） */
-  ['swarm', swarmPlugin],               /** 后台蜂群巡检旧版细粒度兼容垫片（委托 collab） */
+  [
+    'checklist',
+    createLegacyAliasPlugin({
+      name: 'checklist',                   /** CTList 向后兼容别名（仅挂载 checklist，严守零建表契约） */
+      version: '0.8.18',
+      inject: ['resources'],
+      mount: ctlistPlugin.mountChecklist,
+    }),
+  ],
+  [
+    'decision',
+    createLegacyAliasPlugin({
+      name: 'decision',                    /** 低思考风险预审旧版细粒度兼容别名（委托 security-gate） */
+      version: '0.8.0',
+      inject: [],
+      mount: securityGatePlugin.mountDecision,
+    }),
+  ],
+  [
+    'approval',
+    createLegacyAliasPlugin({
+      name: 'approval',                    /** SEC-01 人工审批旧版细粒度兼容别名（委托 security-gate） */
+      version: '0.8.0',
+      inject: [],
+      mount: securityGatePlugin.mountApproval,
+    }),
+  ],
+  [
+    'workspaces',
+    createLegacyAliasPlugin({
+      name: 'workspaces',                  /** 安全工作区旧版细粒度兼容别名（委托 runtime-tools） */
+      version: '0.2.0',
+      inject: ['resources'],
+      mount: runtimeToolsPlugin.mountWorkspaces,
+    }),
+  ],
+  [
+    'file-tools',
+    createLegacyAliasPlugin({
+      name: 'file-tools',                  /** SEC-03 工作区文件工具旧版细粒度兼容别名（委托 runtime-tools） */
+      version: '0.8.0',
+      inject: ['tools', 'workspaces'],
+      mount: runtimeToolsPlugin.mountFileTools,
+    }),
+  ],
+  [
+    'exec',
+    createLegacyAliasPlugin({
+      name: 'exec',                        /** SEC-04 白名单命令执行旧版细粒度兼容别名（委托 runtime-tools） */
+      version: '0.8.0',
+      inject: ['tools', 'workspaces'],
+      mount: runtimeToolsPlugin.mountExec,
+    }),
+  ],
+  [
+    'bots',
+    createLegacyAliasPlugin({
+      name: 'bots',                        /** 动态机器人路由旧版细粒度兼容别名（委托 agent-core） */
+      version: '0.4.0',
+      inject: ['resources', 'sessions', 'workspaces', 'db'],
+      mount: agentCorePlugin.mountBots,
+    }),
+  ],
+  [
+    'model-pi',
+    createLegacyAliasPlugin({
+      name: 'model-pi',                    /** 多供应商 pi-ai 模型旧版细粒度兼容别名（委托 agent-core） */
+      version: '0.2.0',
+      inject: ['resources', 'sessions'],
+      mount: agentCorePlugin.mountModelPi,
+    }),
+  ],
+  [
+    'context-fit',
+    createLegacyAliasPlugin({
+      name: 'context-fit',                 /** MD5 缓存裁剪旧版细粒度兼容别名（委托 agent-core） */
+      version: '0.8.0',
+      inject: ['resources'],
+      mount: agentCorePlugin.mountContextFit,
+    }),
+  ],
+  [
+    'tasks',
+    createLegacyAliasPlugin({
+      name: 'tasks',                       /** 统一任务底座旧版细粒度兼容别名（委托 ctlist） */
+      version: '0.8.0',
+      inject: ['resources', 'db'],
+      mount: ctlistPlugin.mountTasks,
+    }),
+  ],
+  [
+    'relay',
+    createLegacyAliasPlugin({
+      name: 'relay',                       /** 远端协同适配器旧版细粒度兼容别名（委托 collab） */
+      version: '0.8.0',
+      inject: ['resources', 'db'],
+      mount: collabPlugin.mountRelay,
+    }),
+  ],
+  [
+    'swarm',
+    createLegacyAliasPlugin({
+      name: 'swarm',                       /** 后台蜂群巡检旧版细粒度兼容别名（委托 collab） */
+      version: '0.8.0',
+      inject: ['resources', 'db'],
+      mount: collabPlugin.mountSwarm,
+    }),
+  ],
 ]);
 
 /** 第三层：可选按需启用的扩展能力插件注册表（保持核心 12 生产插件基线纯净）。 */

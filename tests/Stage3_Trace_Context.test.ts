@@ -13,7 +13,8 @@ import * as test from 'node:test';
 import * as mainMod from '../src/Main.ts';
 import * as dbDriver from '../src/plugins/db/drivers/DbDriver.ts';
 import * as sqliteDriverMod from '../src/plugins/db/drivers/SqliteDriver.ts';
-import * as contextFitPlugin from '../src/plugins/context-fit/index.ts';
+import * as contextFitPlugin from '../src/plugins/agent-core/index.ts';
+import * as pluginsIndex from '../src/plugins/Index.ts';
 import * as mockEcho from '../src/plugins/mock-echo/index.ts';
 import * as tracePlugin from '../src/plugins/trace/index.ts';
 import * as serverMod from '../src/Server.ts';
@@ -66,7 +67,7 @@ async function createStage3App(options?: {
     startHttp: false,
   });
   await jimu.ctx.plugin(tracePlugin, { recordMode: 'all' });
-  await jimu.ctx.plugin(contextFitPlugin, options?.contextFitConfig);
+  await jimu.ctx.plugin(pluginsIndex.getPlugin('context-fit')!, options?.contextFitConfig);
 
   let httpServer: serverMod.JimuHttpServer | undefined;
   if (options?.startHttp === true) {

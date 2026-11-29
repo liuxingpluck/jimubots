@@ -11,7 +11,6 @@ import * as path from 'node:path';
 import * as test from 'node:test';
 import * as buildChecklistMod from '../apps/checklist/Build_Checklist.ts';
 import * as mainMod from '../src/Main.ts';
-import * as checklistPlugin from '../src/plugins/checklist/index.ts';
 import * as ctlistPlugin from '../src/plugins/ctlist/index.ts';
 import * as pluginsIndex from '../src/plugins/Index.ts';
 import * as testTmp from './TestTmp.ts';
@@ -20,13 +19,13 @@ import * as testTmp from './TestTmp.ts';
 interface ChecklistListResponse {
   readonly ok: boolean;                             /** 接口成功标志 */
   readonly count: number;                           /** 条目总数 */
-  readonly items: checklistPlugin.ChecklistItem[];  /** 排序后的条目列表 */
+  readonly items: ctlistPlugin.ChecklistItem[];  /** 排序后的条目列表 */
 }
 
 /** 单条清单创建或更新响应结构。 */
 interface ChecklistItemResponse {
   readonly ok: boolean;                           /** 接口成功标志 */
-  readonly item: checklistPlugin.ChecklistItem;   /** 目标清单项 */
+  readonly item: ctlistPlugin.ChecklistItem;   /** 目标清单项 */
 }
 
 /** 清单删除响应结构。 */
@@ -39,14 +38,14 @@ interface ChecklistDeleteResponse {
 /** 原子块新增/更新响应结构。 */
 interface ChecklistBlockMutationResponse {
   readonly ok: boolean;                             /** 接口成功标志 */
-  readonly item: checklistPlugin.ChecklistItem;     /** 更新后的完整清单项 */
-  readonly block: checklistPlugin.ChecklistBlock;   /** 目标块记录 */
+  readonly item: ctlistPlugin.ChecklistItem;     /** 更新后的完整清单项 */
+  readonly block: ctlistPlugin.ChecklistBlock;   /** 目标块记录 */
 }
 
 /** 原子块删除响应结构。 */
 interface ChecklistBlockDeleteResponse {
   readonly ok: boolean;                           /** 接口成功标志 */
-  readonly item: checklistPlugin.ChecklistItem;   /** 删除块后的完整清单项 */
+  readonly item: ctlistPlugin.ChecklistItem;   /** 删除块后的完整清单项 */
   readonly deletedBlockId: string;                /** 被删除块 ID */
 }
 
@@ -65,8 +64,8 @@ interface ChecklistErrorResponse {
   readonly ok: boolean;                                       /** 接口失败标志 */
   readonly code?: string;                                     /** 业务错误编码 */
   readonly error: string;                                     /** 错误信息文本 */
-  readonly claim?: checklistPlugin.ChecklistItemClaim;        /** 可选冲突占坑锁详情 */
-  readonly auction?: checklistPlugin.ChecklistAuctionState;   /** 可选冲突竞标状态详情 */
+  readonly claim?: ctlistPlugin.ChecklistItemClaim;        /** 可选冲突占坑锁详情 */
+  readonly auction?: ctlistPlugin.ChecklistAuctionState;   /** 可选冲突竞标状态详情 */
 }
 
 /** 清单轻量数据变更探针响应结构。 */
@@ -81,14 +80,14 @@ interface ChecklistMetaResponse {
 interface ChecklistTokenIssueResponse {
   readonly ok: boolean;                                          /** 接口成功标志 */
   readonly token: string;                                        /** 仅此次返回的明文 chk_tok_ 令牌 */
-  readonly record: checklistPlugin.PublicChecklistWorkerToken;   /** 公开令牌元数据（不含 tokenHash） */
+  readonly record: ctlistPlugin.PublicChecklistWorkerToken;   /** 公开令牌元数据（不含 tokenHash） */
 }
 
 /** 独立 Worker 令牌列表响应结构。 */
 interface ChecklistTokenListResponse {
   readonly ok: boolean;                                            /** 接口成功标志 */
   readonly count: number;                                          /** 令牌总数 */
-  readonly tokens: checklistPlugin.PublicChecklistWorkerToken[];   /** 公开令牌列表 */
+  readonly tokens: ctlistPlugin.PublicChecklistWorkerToken[];   /** 公开令牌列表 */
 }
 
 /** 独立 Worker 令牌吊销响应结构。 */
@@ -101,8 +100,8 @@ interface ChecklistTokenRevokeResponse {
 /** 多 AI 抢标/票选仲裁响应结构。 */
 interface ChecklistAuctionResponse {
   readonly ok: boolean;                                             /** 接口成功标志 */
-  readonly item: checklistPlugin.ChecklistItem;                     /** 更新或结算后的清单项 */
-  readonly auction: checklistPlugin.ChecklistAuctionState | null;   /** 当前竞标仲裁状态 */
+  readonly item: ctlistPlugin.ChecklistItem;                     /** 更新或结算后的清单项 */
+  readonly auction: ctlistPlugin.ChecklistAuctionState | null;   /** 当前竞标仲裁状态 */
 }
 
 /** 合法 1x1 透明 PNG 原始字节的 Base64 编码。 */
@@ -1490,7 +1489,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
     '11. v0.8.013 精确 20 位毫秒数字 ID + 一信息多视角块（views 创建/增量合并/删视角/双向同步/重启持久化/400 校验）',
     { timeout: 30_000 },
     async () => {
-      assert.match(checklistPlugin.version, /^0\.8\.\d+$/u);
+      assert.match(pluginsIndex.getPlugin('checklist')?.version ?? '', /^0\.8\.\d+$/u);
       const tmpDir = testTmp.createTestTempDir('jimu-s6-chk-views-');
       const jimuFirst = await mainMod.createApp({
         dataDir: tmpDir,
@@ -1760,7 +1759,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
     '12. v0.8.014 块级标题（title 创建/修改/清空/重启持久化/400 校验）与轻量变更探针 GET /api/checklist/meta',
     { timeout: 30_000 },
     async () => {
-      assert.match(checklistPlugin.version, /^0\.8\.\d+$/u);
+      assert.match(pluginsIndex.getPlugin('checklist')?.version ?? '', /^0\.8\.\d+$/u);
       const tmpDir = testTmp.createTestTempDir('jimu-s6-chk-v0814-');
       const bossToken = 'jimu-checklist-v0814-token-2026';
       const jimuFirst = await mainMod.createApp({
@@ -2122,7 +2121,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
     '13. v0.8.016 多 AI 原子占坑租约锁：鉴权 401、人工硬锁 403、互斥 409、续租、释放切 review、短租约过期接管与重启持久化',
     { timeout: 30_000 },
     async () => {
-      assert.match(checklistPlugin.version, /^0\.8\.\d+$/u);
+      assert.match(pluginsIndex.getPlugin('checklist')?.version ?? '', /^0\.8\.\d+$/u);
       const tmpDir = testTmp.createTestTempDir('jimu-s6-chk-v0816-claim-');
       const bossToken = 'jimu-checklist-v0816-claim-token';
       const jimuFirst = await mainMod.createApp({
@@ -2398,7 +2397,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
     '14. v0.8.017 独立 Worker Token 最小权限隔离 + 5 秒抢标与公平票选破冰 + 公开 Skill 页与块级审核唤醒',
     { timeout: 30_000 },
     async () => {
-      assert.match(checklistPlugin.version, /^0\.8\.\d+$/u);
+      assert.match(pluginsIndex.getPlugin('checklist')?.version ?? '', /^0\.8\.\d+$/u);
       const tmpDir = testTmp.createTestTempDir('jimu-s6-chk-v0817-auction-');
       const bossToken = 'jimu-checklist-v0817-boss-secret';
       const jimuFirst = await mainMod.createApp({
@@ -3037,8 +3036,8 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
     async () => {
       assert.equal(ctlistPlugin.name, 'ctlist');
       assert.match(ctlistPlugin.version, /^0\.8\.\d+$/u);
-      assert.match(checklistPlugin.version, /^0\.8\.\d+$/u);
-      assert.equal(ctlistPlugin.ChecklistService, checklistPlugin.ChecklistService);
+      assert.match(pluginsIndex.getPlugin('checklist')?.version ?? '', /^0\.8\.\d+$/u);
+      assert.equal(pluginsIndex.getPlugin('checklist')?.name, 'checklist');
 
       //M 15a. listBuiltinPlugins() 自动去重，保留主入口 ctlist，不因向后兼容别名 checklist 重复输出。
       const builtinSummaries = pluginsIndex.listBuiltinPlugins();

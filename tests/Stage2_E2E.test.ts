@@ -9,9 +9,9 @@ import * as path from 'node:path';
 import * as test from 'node:test';
 import * as piAi from '@earendil-works/pi-ai';
 import * as mainMod from '../src/Main.ts';
-import * as modelPiMod from '../src/plugins/model-pi/index.ts';
+import * as modelPiMod from '../src/plugins/agent-core/index.ts';
 import * as testTmp from './TestTmp.ts';
-import type { ModelPiTransport } from '../src/plugins/model-pi/index.ts';
+import type { ModelPiTransport } from '../src/plugins/agent-core/index.ts';
 
 function buildInitialConfigYaml(token: string): string {
   return [

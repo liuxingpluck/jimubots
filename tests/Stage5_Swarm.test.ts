@@ -16,8 +16,8 @@ import * as mainMod from '../src/Main.ts';
 import * as dbDriver from '../src/plugins/db/drivers/DbDriver.ts';
 import * as sqliteDriverMod from '../src/plugins/db/drivers/SqliteDriver.ts';
 import * as dbSchema from '../src/plugins/db/Schema.ts';
-import * as swarmPlugin from '../src/plugins/swarm/index.ts';
-import * as tasksPlugin from '../src/plugins/tasks/index.ts';
+import * as swarmPlugin from '../src/plugins/collab/index.ts';
+import * as pluginsIndex from '../src/plugins/Index.ts';
 import * as serverMod from '../src/Server.ts';
 import * as checks from '../src/utils/Checks.ts';
 import * as testTmp from './TestTmp.ts';
@@ -82,9 +82,9 @@ async function createSwarmTestApp(options: {
   let httpServer: serverMod.JimuHttpServer | undefined;
   try {
     if (options.withTasks === true) {
-      await jimu.ctx.plugin(tasksPlugin);
+      await jimu.ctx.plugin(pluginsIndex.getPlugin('tasks')!);
     }
-    await jimu.ctx.plugin(swarmPlugin, options.swarmConfig);
+    await jimu.ctx.plugin(pluginsIndex.getPlugin('swarm')!, options.swarmConfig);
 
     if (options.startHttp === true) {
       const serveOptions = checks.resolveServeStartupOptions({ host: '127.0.0.1', port: 0 }, jimu.ctx.resources.config);
@@ -303,7 +303,7 @@ void test.describe('Stage 5 Phase 3：后台蜂群协同与零 Token 巡检（sw
 
           let missingErrMsg = '';
           try {
-            await missingApp.ctx.plugin(swarmPlugin);
+            await missingApp.ctx.plugin(pluginsIndex.getPlugin('swarm')!);
             assert.fail('预期缺少 swarm schema_version 时必须 Fail-Fast 抛错');
           } catch (err: unknown) {
             missingErrMsg = (err as Error).message;
@@ -339,7 +339,7 @@ void test.describe('Stage 5 Phase 3：后台蜂群协同与零 Token 巡检（sw
 
           let mismatchErrMsg = '';
           try {
-            await mismatchApp.ctx.plugin(swarmPlugin);
+            await mismatchApp.ctx.plugin(pluginsIndex.getPlugin('swarm')!);
             assert.fail('预期 swarm 版本不匹配时必须 Fail-Fast 抛错');
           } catch (err: unknown) {
             mismatchErrMsg = (err as Error).message;

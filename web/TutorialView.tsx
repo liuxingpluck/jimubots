@@ -118,7 +118,7 @@ const ATOMIC_CONCEPTS: readonly AtomicConceptItem[] = [
     key: 'Task',
     title: '任务',
     summary: '管理员与协作 AI 接力推进的一等对象，支持常驻置顶、占坑互斥锁与原子跟帖。',
-    anchor: 'src/plugins/tasks/',
+    anchor: 'src/plugins/ctlist/',
   },
   {
     key: 'Memory',
@@ -164,7 +164,7 @@ const ARCH_CHUNK_CARDS: readonly ArchitectureChunkCard[] = [
     plainText: '前台聊天控在 medium 思考上限不卡顿；重活按 turnNodeId 节点分叉进后台蜂群并行干活。',
     statusLabel: '✅ 已落盘',
     statusColor: 'success',
-    coreFiles: ['src/Sessions.ts', 'src/plugins/swarm/', 'src/plugins/context-fit/'],
+    coreFiles: ['src/Sessions.ts', 'src/plugins/collab/', 'src/plugins/agent-core/'],
     contractText: 'POST ./api/message/async 返回 202 + sessionId，GET ./api/sessions/:id/events 经 fetch SSE 推流并支持停止。',
     redlines: [
       '同工作区写锁互斥（readonly 可并发，write 独占防撞车）',
@@ -194,7 +194,7 @@ const ARCH_CHUNK_CARDS: readonly ArchitectureChunkCard[] = [
     plainText: '主控与协作节点置顶入口一键派活，节点网址直达、单事务原子跟帖、一键本地 JSON 备份留底。',
     statusLabel: '✅ 已落盘',
     statusColor: 'success',
-    coreFiles: ['src/plugins/tasks/', 'src/plugins/memory/', 'web/TasksView.tsx', 'web/WorkspaceView.tsx'],
+    coreFiles: ['src/plugins/ctlist/', 'src/plugins/memory/', 'web/TasksView.tsx', 'web/WorkspaceView.tsx'],
     contractText: 'POST ./api/tasks/:id/replies 单事务原子追加；GET ./api/tasks/export 导出快照；pinnedEntry/targetAgent/links 一等化。',
     redlines: [
       'humanOnly 硬锁开启后严禁 AI 认领、巡检或代点完成',
@@ -209,7 +209,7 @@ const ARCH_CHUNK_CARDS: readonly ArchitectureChunkCard[] = [
     plainText: '五大安全防线从第 0 天内建在网关与工具层，低思考预审只打分绝不越权，内核热更新一键无感刷新。',
     statusLabel: '✅ 已落盘',
     statusColor: 'success',
-    coreFiles: ['src/utils/Security.ts', 'src/plugins/approval/', 'src/plugins/trace/', 'src/plugins/programs/'],
+    coreFiles: ['src/utils/Security.ts', 'src/plugins/security-gate/', 'src/plugins/trace/', 'src/plugins/programs/'],
     contractText: 'requireVerified 拦截未核验远端请求；配置输出统一脱敏 ***；健康探针每 15s 感知版本号热更新。',
     redlines: [
       '审批防线：杜绝自审批越权；凭证脱敏：改 base_url 禁自动还原复用旧 api_key',

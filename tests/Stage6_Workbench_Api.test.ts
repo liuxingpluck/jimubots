@@ -12,8 +12,8 @@ import * as path from 'node:path';
 import * as test from 'node:test';
 import * as mainMod from '../src/Main.ts';
 import type { ChatRequest } from '../src/Sessions.ts';
-import * as swarmPlugin from '../src/plugins/swarm/index.ts';
-import * as tasksPlugin from '../src/plugins/tasks/index.ts';
+import * as tasksPlugin from '../src/plugins/ctlist/index.ts';
+import * as pluginsIndex from '../src/plugins/Index.ts';
 import * as tracePlugin from '../src/plugins/trace/index.ts';
 import * as webApiPlugin from '../src/plugins/web-api/index.ts';
 import * as serverMod from '../src/Server.ts';
@@ -85,8 +85,8 @@ async function createStage6Env(options: {
 
   try {
     await jimu.ctx.plugin(tracePlugin);
-    await jimu.ctx.plugin(tasksPlugin);
-    await jimu.ctx.plugin(swarmPlugin);
+    await jimu.ctx.plugin(pluginsIndex.getPlugin('tasks')!);
+    await jimu.ctx.plugin(pluginsIndex.getPlugin('swarm')!);
     await jimu.ctx.plugin(webApiPlugin, { sseHeartbeatMs: 120 });
 
     const serveOptions = checks.resolveServeStartupOptions({ host: '127.0.0.1', port: 0 }, jimu.ctx.resources.config);

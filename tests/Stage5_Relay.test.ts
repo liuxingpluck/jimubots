@@ -16,11 +16,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as test from 'node:test';
 import * as mainMod from '../src/Main.ts';
-import * as approvalPlugin from '../src/plugins/approval/index.ts';
+import * as relayPlugin from '../src/plugins/collab/index.ts';
 import * as dbDriver from '../src/plugins/db/drivers/DbDriver.ts';
 import * as sqliteDriverMod from '../src/plugins/db/drivers/SqliteDriver.ts';
 import * as dbSchema from '../src/plugins/db/Schema.ts';
-import * as relayPlugin from '../src/plugins/relay/index.ts';
+import * as pluginsIndex from '../src/plugins/Index.ts';
 import * as serverMod from '../src/Server.ts';
 import * as checks from '../src/utils/Checks.ts';
 import * as testTmp from './TestTmp.ts';
@@ -104,9 +104,9 @@ async function createRelayTestApp(options: {
   let httpServer: serverMod.JimuHttpServer | undefined;
   try {
     if (options.withApproval === true) {
-      await jimu.ctx.plugin(approvalPlugin);
+      await jimu.ctx.plugin(pluginsIndex.getPlugin('approval')!);
     }
-    await jimu.ctx.plugin(relayPlugin, options.relayConfig);
+    await jimu.ctx.plugin(pluginsIndex.getPlugin('relay')!, options.relayConfig);
 
     if (options.startHttp === true) {
       const serveOptions = checks.resolveServeStartupOptions({ host: '127.0.0.1', port: 0 }, jimu.ctx.resources.config);
@@ -321,7 +321,7 @@ void test.describe('Stage 5 Phase 3：远端机器人适配器与 130⇄132 双�
 
           let missingErrMsg = '';
           try {
-            await missingApp.ctx.plugin(relayPlugin);
+            await missingApp.ctx.plugin(pluginsIndex.getPlugin('relay')!);
             assert.fail('预期缺少 relay schema_version 时必须 Fail-Fast 抛错');
           } catch (err: unknown) {
             missingErrMsg = (err as Error).message;
@@ -357,7 +357,7 @@ void test.describe('Stage 5 Phase 3：远端机器人适配器与 130⇄132 双�
 
           let mismatchErrMsg = '';
           try {
-            await mismatchApp.ctx.plugin(relayPlugin);
+            await mismatchApp.ctx.plugin(pluginsIndex.getPlugin('relay')!);
             assert.fail('预期 relay 版本不匹配时必须 Fail-Fast 抛错');
           } catch (err: unknown) {
             mismatchErrMsg = (err as Error).message;
