@@ -31,6 +31,7 @@ import type {
 } from '../agent-core/index.ts';
 import type { RelayMessageRecord, SwarmService } from '../collab/index.ts';
 import type { TraceEventItem, TraceRecordPayload, TraceService } from '../trace/index.ts';
+import type { PluginContract } from '../Contract.ts';
 import * as compressionMod from './Compression.ts';
 import * as notifyMod from './Notify.ts';
 import * as replyAckMod from './ReplyAck.ts';
@@ -49,6 +50,80 @@ export const version = '0.3.0';
 
 /** Cordis 注入依赖（需等待 resources、bots、sessions 与 workspaces 就绪）。 */
 export const inject = ['resources', 'bots', 'sessions', 'workspaces'] as const;
+
+/** 10 秒可读静态插件契约（纯编译期校验对象字面量，零运行时开销）。 */
+export const contract = {
+  identity: {
+    name,
+    version,
+    layer: 'L4',
+    summary: '纯后端管理与对话 JSON API、SSE 实时推流、待阅回复确认与桌面通知路由插件',
+  },
+  entry: {
+    function: 'apply',
+    inject,
+    optionalInject: ['db', 'modelPi', 'trace', 'swarm', 'relay'],
+    coreServices: ['resources', 'sessions', 'tools'],
+  },
+  reads: {
+    configKeys: [
+      'config.server.token',
+      'config.server.workerToken',
+      'config.providers',
+      'config.raw',
+      'config.raw.ui.require_reply_ack',
+      'config.raw.ports.shell',
+      'plugins[web-api].sseHeartbeatMs',
+    ],
+    envVars: [],
+    tables: ['reply_acks', 'reply_ack_settings', 'messages', 'sessions', 'relay_messages'],
+    events: [
+      'http/register',
+      'config/reloaded',
+      'ready',
+      'internal/dispatch',
+      'trace/record',
+      'session/change',
+      'relay/message-replied',
+    ],
+  },
+  writes: {
+    tables: ['reply_acks', 'reply_ack_settings'],
+    sessionMetaKeys: ['traceEnabled', 'ownerUserId', 'ownerUsername', 'ownerRole', 'workspace', 'botId', 'botName'],
+    spawnsSessions: [],
+    events: [],
+    services: ['webApi', 'notifyDesktop'],
+  },
+  exits: {
+    routes: [
+      '/api/bots',
+      '/api/models/health',
+      '/api/peer/message',
+      '/api/message',
+      '/api/message/async',
+      '/api/messages/:id',
+      '/api/sessions/*',
+      '/api/settings/*',
+      '/api/media/inbox',
+      '/api/audio/transcribe',
+      '/api/system/notify',
+      '/api/ui/reply-ack/settings',
+      '/api/replies/*',
+    ],
+    tools: ['send_desktop_notify'],
+    gates: [],
+    lifecycle: 'restart-only',
+  },
+  cleanup: 'ctx.effect 调用 webApi.dispose() 关闭全部活跃 SSE 流并清心跳定时器，同时挂接 Fastify preClose 兜底；HTTP 路由与 gzip 钩子需重启生效。',
+  knownExceptions: [
+    {
+      rule: 'no-cross-plugin-value-import',
+      target: '../agent-core/index.ts',
+      reason: 'P0-1 已知历史债务：web-api 入口值导入 agent-core 辅助函数（normalizeModelOverride / sanitizeGuestPeerText 等）',
+      todo: '将 5 个纯函数下沉至 src/utils/ 或经 ctx.bots 服务方法暴露后移除该豁免',
+    },
+  ],
+} as const satisfies PluginContract;
 
 declare module 'cordis' {
   interface Context {

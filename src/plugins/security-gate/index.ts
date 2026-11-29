@@ -5,6 +5,7 @@
  */
 import type * as cordis from 'cordis';
 import * as checks from '../../utils/Checks.ts';
+import type { PluginContract } from '../Contract.ts';
 import * as approvalMod from './Approval.ts';
 import * as decisionMod from './Decision.ts';
 
@@ -19,6 +20,47 @@ export const version = '0.8.19';
 
 /** Cordis 前置依赖注入声明（无强依赖，按需协同 resources / sessions / http/register）。 */
 export const inject = [] as const;
+
+/** 10 秒可读静态插件契约（纯编译期校验对象字面量，零运行时开销）。 */
+export const contract = {
+  identity: {
+    name,
+    version,
+    layer: 'L1',
+    summary: '拉式安全审批统一闸门：decision 低思考预审 + approval SEC-01 人工审批',
+  },
+  entry: {
+    function: 'apply',
+    inject,
+    optionalInject: [],
+    coreServices: ['resources', 'sessions'],
+  },
+  reads: {
+    configKeys: [
+      'config.raw.decision.model',
+      'config.raw.decision.timeoutMs',
+      'plugins[security-gate].decision',
+      'plugins[security-gate].approval.timeoutMs',
+    ],
+    envVars: [],
+    tables: [],
+    events: ['http/register'],
+  },
+  writes: {
+    tables: [],
+    sessionMetaKeys: [],
+    spawnsSessions: ['decision'],
+    events: ['decision/judged', 'approval/requested', 'approval/decided'],
+    services: ['decision', 'approval'],
+  },
+  exits: {
+    routes: ['GET /api/approvals', 'POST /api/approvals/:id/decide'],
+    tools: [],
+    gates: [],
+    lifecycle: 'restart-only',
+  },
+  cleanup: 'ctx.effect 分别调用 decision.dispose() 中止在途预审与 approval.dispose() 取消挂起等待器并清定时器；Fastify 路由需重启生效。',
+} as const satisfies PluginContract;
 
 /**
  * 挂载 security-gate 安全审批统一闸门插件：依次幂等挂载 decision 预审服务与 approval 审批服务。

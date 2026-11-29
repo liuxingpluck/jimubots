@@ -1961,10 +1961,17 @@ export class TraceService extends cordis.Service {
   private async isBlobAccessibleToMember(hash: string, explicitSessionId?: string): Promise<boolean> {
     await this.flush();
     if (explicitSessionId !== undefined) {
+      const cleanExplicitId = explicitSessionId.trim();
+      if (cleanExplicitId.length === 0 || cleanExplicitId.startsWith('peer_')) return false;
+
+      const explicitKind = await this.resolveSessionKindAsync(cleanExplicitId);
+      //G P0-3 fail-closed：无法正向核验非访客会话类型时一律拒绝，严禁未知或被淘汰会话越权读取快照。
+      if (explicitKind === undefined || explicitKind === 'guest') return false;
+
       const matchedRows = await this.ctx.db.query<{ session_id?: unknown }>(
         'SELECT `session_id` AS session_id FROM `trace_events`'
           + ' WHERE `blob_hash` = ? AND `session_id` = ? LIMIT 1',
-        [hash, explicitSessionId],
+        [hash, cleanExplicitId],
       );
       return matchedRows.length > 0;
     }
@@ -1983,7 +1990,8 @@ export class TraceService extends cordis.Service {
       }
 
       const sessionKind = await this.resolveSessionKindAsync(cleanSid);
-      if (sessionKind !== 'guest') return true;
+      //G P0-3 fail-closed：仅当会话类型被正向证实为非访客时放行，sessionKind 缺失一律拒绝。
+      if (sessionKind !== undefined && sessionKind !== 'guest') return true;
     }
     return false;
   }
