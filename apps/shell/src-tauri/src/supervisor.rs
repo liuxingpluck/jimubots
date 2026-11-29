@@ -1,0 +1,3418 @@
+//! JimuBots 极简系统监督器（壳子版本号由仓根 `version.json` 唯一真相源注入）：
+//! 1. 解析命令行与同级 `jimubotsData/config.yaml`（`--data` / `--port` / `--tray`）；
+//! 2. 锁定零 C 盘 WebView2 与临时缓存目录；
+//! 3. 优先拉起同级 `jimubots-server.exe`（开发态回退 `bun src/Main.ts serve --data ...`），绑定 Windows Job Object；
+//! 4. 仅通过 `127.0.0.1` 回环检查 `/api/health` 与 `/api/programs`，支持 `:30189` 安全试跑热换版与标题/界面同步。
+
+use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::job::{apply_no_window_flag, JobChild};
+
+/// 未提供有效 `version.json` 时的默认壳子展示版本号。
+pub const DEFAULT_SHELL_VERSION: &str = "0.8.001";
+
+/// 当前 JimuBots 壳子对外展示版本号（编译期由 `build.rs` 从仓根 `version.json` 读取 `shellVersion` 注入）。
+pub const SHELL_VERSION: &str = env!("JIMUBOTS_SHELL_VERSION");
+
+/// 从仓根 `version.json` 文本中解析 `shellVersion`（缺失、空串或格式非法时回退 `DEFAULT_SHELL_VERSION`）。
+pub fn parse_shell_version_from_json(raw_json: &str) -> String {
+    let clean = raw_json.trim_start_matches('\u{feff}');
+    let Ok(root) = serde_json::from_str::<Value>(clean) else {
+        return DEFAULT_SHELL_VERSION.to_string();
+    };
+    let Some(raw_ver) = root.get("shellVersion").and_then(Value::as_str) else {
+        return DEFAULT_SHELL_VERSION.to_string();
+    };
+    let normalized = raw_ver.trim().trim_start_matches(['v', 'V']).trim();
+    if normalized.is_empty() || normalized.chars().any(char::is_control) {
+        return DEFAULT_SHELL_VERSION.to_string();
+    }
+    normalized.to_string()
+}
+
+/// 统一格式化桌面原生窗口与托盘标题文本（`积木AI v<version>`）。
+pub fn format_window_title(version: &str) -> String {
+    let normalized = version.trim().trim_start_matches(['v', 'V']).trim();
+    let effective = if normalized.is_empty() {
+        SHELL_VERSION
+    } else {
+        normalized
+    };
+    format!("积木AI v{effective}")
+}
+
+/// JimuBots 桌面壳子本机回环控制 API 默认端口（独立端口段 30185~30189）。
+pub const DEFAULT_SHELL_CONTROL_PORT: u16 = 30185;
+
+/// JimuBots 主服务默认端口（独立端口段 30185~30189）。
+pub const DEFAULT_SERVER_PORT: u16 = 30186;
+
+/// JimuBots 热更新试跑专属端口（`shell_trial`，绝不碰撞 30186）。
+pub const DEFAULT_TRIAL_PORT: u16 = 30189;
+
+/// 默认同级数据目录名。
+pub const DEFAULT_DATA_DIR_NAME: &str = "jimubotsData";
+
+/// 唯一允许访问的本机回环地址，避免触发 Windows 防火墙弹窗。
+pub const LOOPBACK_HOST: &str = "127.0.0.1";
+
+const CONFIG_FILE_NAME: &str = "config.yaml";
+const HEALTH_PATH: &str = "/api/health";
+const PROGRAMS_PATH: &str = "/api/programs";
+const BACKEND_EXE_STEM: &str = "jimubots-server";
+const UPDATES_DIR_NAME: &str = "updates";
+const PENDING_MANIFEST_FILE: &str = "pending.json";
+const FAILED_MANIFEST_FILE: &str = "failed.json";
+const LAST_ERROR_FILE: &str = "last-error.txt";
+const HOT_UPDATE_SCAN_INTERVAL: Duration = Duration::from_millis(2500);
+const HOT_UPDATE_TRIAL_TIMEOUT: Duration = Duration::from_secs(10);
+const HOT_UPDATE_READY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 解析后的命令行开关。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CliArgs {
+    pub data_dir: Option<PathBuf>,
+    pub port: Option<u16>,
+    pub tray_only: bool,
+    pub show_version: bool,
+    pub show_help: bool,
+}
+
+/// 托管外部服务在壳子中的窗口展示模式（由 `/api/programs` 的 `window_mode` 配置驱动）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowMode {
+    Detachable,
+    Embedded,
+    External,
+}
+
+/// 根据 `window_mode` 决定的打开动作分派结果（全面改用 Tauri 原生独立窗口，不再跳转系统默认浏览器）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramDispatchAction {
+    OpenDetachedWindow,
+    FocusMainEmbedded,
+    OpenStandaloneWindow,
+}
+
+/// 来自 `GET /api/programs` 的单个受托管外部服务条目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramItem {
+    pub name: String,
+    pub title: String,
+    pub state: String,
+    pub window_mode: WindowMode,
+    pub mode: String,
+    pub controllable: bool,
+    pub url: Option<String>,
+    pub port: Option<u16>,
+    pub note: Option<String>,
+}
+
+/// 零 C 盘便携运行路径布局（所有缓存锁死在 `<dataDir>\cache\`）。
+#[derive(Debug, Clone, Serialize)]
+pub struct PortablePaths {
+    pub exe_dir: String,
+    pub data_dir: String,
+    pub updates_dir: String,
+    pub config_path: String,
+    pub webview2_dir: String,
+    pub tmp_dir: String,
+    pub xdg_cache_dir: String,
+    pub xdg_data_dir: String,
+    pub xdg_config_dir: String,
+    pub log_file: String,
+    pub zero_c_drive_verified: bool,
+    pub zero_c_drive_warnings: Vec<String>,
+}
+
+/// 热更新 `<dataDir>/updates/pending.json` 描述清单。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingUpdateManifest {
+    pub binary_name: String,
+    pub sha256: String,
+    pub version: String,
+    pub build_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+}
+
+/// 后端启动目标定位结果：优先同级编译产物，开发态自动回退 Bun 源码入口。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackendTarget {
+    Binary(PathBuf),
+    DevBun {
+        bun_bin: String,
+        repo_root: PathBuf,
+        entry_ts: PathBuf,
+    },
+    Missing(String),
+}
+
+impl BackendTarget {
+    /// 用于界面与状态 JSON 展示的启动方式标签。
+    pub fn launch_mode(&self) -> &'static str {
+        match self {
+            Self::Binary(_) => "binary",
+            Self::DevBun { .. } => "bun-dev",
+            Self::Missing(_) => "missing",
+        }
+    }
+
+    /// 返回可读的目标路径描述。
+    pub fn display_path(&self) -> String {
+        match self {
+            Self::Binary(path) => clean_path_string(path),
+            Self::DevBun { entry_ts, .. } => clean_path_string(entry_ts),
+            Self::Missing(reason) => reason.clone(),
+        }
+    }
+}
+
+/// 完成入口校验与环境变量锁定后的壳子配置快照。
+#[derive(Debug, Clone)]
+pub struct ShellConfig {
+    pub paths: PortablePaths,
+    pub data_dir_path: PathBuf,
+    pub updates_dir_path: PathBuf,
+    pub config_file_path: PathBuf,
+    pub webview2_dir_path: PathBuf,
+    pub log_file_path: PathBuf,
+    pub cli_port: Option<u16>,
+    pub port: u16,
+    pub control_port: u16,
+    pub trial_port: u16,
+    pub tray_only: bool,
+    pub backend_target: BackendTarget,
+}
+
+/// 返回给壳子前端展示的系统状态快照（零业务逻辑）。
+#[derive(Debug, Clone, Serialize)]
+pub struct SupervisorStatus {
+    pub shell_version: String,
+    pub state: String,
+    pub port: u16,
+    pub base_url: String,
+    pub launch_mode: String,
+    pub backend_path: String,
+    pub backend_pid: Option<u32>,
+    pub managed_by_shell: bool,
+    pub health_ok: bool,
+    pub backend_version: Option<String>,
+    pub backend_engine: Option<String>,
+    pub programs_available: bool,
+    pub programs: Vec<ProgramItem>,
+    pub hot_update_state: String,
+    pub hot_update_message: Option<String>,
+    pub hot_update_version: Option<String>,
+    pub hot_update_build_id: Option<String>,
+    pub hot_update_applied_seq: u64,
+    pub last_error: Option<String>,
+    pub paths: PortablePaths,
+}
+
+/// 去掉 Windows `\\?\` 前缀以便于显示与传递给常规 CLI。
+pub fn clean_path_string(path: &Path) -> String {
+    let raw = path.to_string_lossy().to_string();
+    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        stripped.to_string()
+    } else {
+        raw
+    }
+}
+
+/// 判断路径是否落在系统 `C:` 盘（零 C 盘守卫）。
+pub fn is_c_drive_path(path_str: &str) -> bool {
+    let normalized = path_str.replace('\\', "/").to_ascii_lowercase();
+    normalized == "c:" || normalized.starts_with("c:/")
+}
+
+/// 校验并解析 CLI 参数（支持 `--data`、`--port`、`--tray`、`--version`、`--help`）。
+pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
+    let mut parsed = CliArgs::default();
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--tray" {
+            parsed.tray_only = true;
+            i += 1;
+            continue;
+        }
+        if arg == "--version" || arg == "-v" {
+            parsed.show_version = true;
+            i += 1;
+            continue;
+        }
+        if arg == "--help" || arg == "-h" {
+            parsed.show_help = true;
+            i += 1;
+            continue;
+        }
+        if arg == "--data" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "参数 --data 缺少目录取值".to_string())?;
+            parsed.data_dir = Some(validate_data_dir_arg(val)?);
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--data=") {
+            parsed.data_dir = Some(validate_data_dir_arg(val)?);
+            i += 1;
+            continue;
+        }
+        if arg == "--port" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "参数 --port 缺少端口号取值".to_string())?;
+            parsed.port = Some(parse_valid_port(val)?);
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--port=") {
+            parsed.port = Some(parse_valid_port(val)?);
+            i += 1;
+            continue;
+        }
+        return Err(format!("不支持的命令行参数：{arg}"));
+    }
+    Ok(parsed)
+}
+
+fn validate_data_dir_arg(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("--data 不能为空字符串".to_string());
+    }
+    if has_parent_traversal(trimmed) {
+        return Err(format!("--data 禁止包含目录穿越段 `..`：{trimmed}"));
+    }
+    Ok(PathBuf::from(trimmed))
+}
+
+fn has_parent_traversal(raw: &str) -> bool {
+    raw.split(['/', '\\']).any(|seg| seg == "..")
+        || Path::new(raw)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+}
+
+fn parse_valid_port(raw: &str) -> Result<u16, String> {
+    let trimmed = raw.trim();
+    let port = trimmed
+        .parse::<u16>()
+        .map_err(|_| format!("无效端口号：{raw}"))?;
+    if port == 0 {
+        return Err("端口号必须在 1~65535 之间".to_string());
+    }
+    Ok(port)
+}
+
+/// 解析数据目录绝对路径：CLI `--data` > `JIMUBOTS_DATA_DIR` > 同级 `jimubotsData`。
+pub fn resolve_data_dir(
+    cli_data: Option<&Path>,
+    env_data: Option<&str>,
+    exe_dir: &Path,
+    cwd: &Path,
+) -> Result<PathBuf, String> {
+    if let Some(path) = cli_data {
+        let text = path.to_string_lossy();
+        if has_parent_traversal(&text) {
+            return Err(format!("数据目录禁止包含 `..`：{text}"));
+        }
+        return Ok(if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            cwd.join(path)
+        });
+    }
+
+    if let Some(raw_env) = env_data {
+        let trimmed = raw_env.trim();
+        if !trimmed.is_empty() {
+            if has_parent_traversal(trimmed) {
+                return Err(format!("JIMUBOTS_DATA_DIR 禁止包含 `..`：{trimmed}"));
+            }
+            let p = PathBuf::from(trimmed);
+            return Ok(if p.is_absolute() { p } else { cwd.join(p) });
+        }
+    }
+
+    let sibling_default = exe_dir.join(DEFAULT_DATA_DIR_NAME);
+    if sibling_default.join(CONFIG_FILE_NAME).is_file() {
+        return Ok(sibling_default);
+    }
+
+    // macOS `.app/Contents/MacOS/` 打包态：优先探测与 `*.app` 同级的便携 `jimubotsData`，
+    // 避免向签名应用包内部写数据（Windows 路径绝不命中此分支，保持 100% 行为不变）。
+    if let Some(bundle_dirs) = macos_app_bundle_dirs(exe_dir) {
+        let beside_app_data = bundle_dirs.bundle_parent.join(DEFAULT_DATA_DIR_NAME);
+        if beside_app_data.join(CONFIG_FILE_NAME).is_file() || beside_app_data.is_dir() {
+            return Ok(beside_app_data);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if bundle_dirs.bundle_parent == Path::new("/Applications") {
+                if let Some(home_dir) = std::env::var_os("HOME").map(PathBuf::from) {
+                    return Ok(home_dir
+                        .join("Library")
+                        .join("Application Support")
+                        .join("JimuBots")
+                        .join(DEFAULT_DATA_DIR_NAME));
+                }
+            }
+            return Ok(beside_app_data);
+        }
+    }
+
+    // 若从仓库开发产物目录（如 <aidata>/source/jimubots/dist/）直接双击启动且同级无 config.yaml，
+    // 自动向上探测同级数据目录（<repo>/jimubotsData 或 <aidata>/AIJMBots/jimubotsData），避免误建空数据目录。
+    let mut probe_candidates: Vec<PathBuf> = Vec::new();
+    if let Some(parent1) = exe_dir.parent() {
+        probe_candidates.push(parent1.join(DEFAULT_DATA_DIR_NAME));
+        probe_candidates.push(parent1.join("AIJMBots").join(DEFAULT_DATA_DIR_NAME));
+        if let Some(parent2) = parent1.parent() {
+            probe_candidates.push(parent2.join("AIJMBots").join(DEFAULT_DATA_DIR_NAME));
+            if let Some(parent3) = parent2.parent() {
+                probe_candidates.push(parent3.join("AIJMBots").join(DEFAULT_DATA_DIR_NAME));
+            }
+        }
+    }
+    for candidate in probe_candidates {
+        if candidate.join(CONFIG_FILE_NAME).is_file() {
+            return Ok(candidate);
+        }
+    }
+
+    Ok(sibling_default)
+}
+
+/// 剥离 YAML 行内 `#` 注释（保留引号内字符）。
+fn strip_yaml_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    for (idx, ch) in line.char_indices() {
+        match ch {
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '#' if !in_single && !in_double => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn unquote_scalar(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 {
+        if (trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\''))
+        {
+            return &trimmed[1..trimmed.len() - 1];
+        }
+    }
+    trimmed
+}
+
+/// 从 `config.yaml` 指定顶层段（如 `server.port` 或 `ports.shell`）读取非零端口号。
+fn parse_section_port_from_config_yaml(
+    yaml_text: &str,
+    section_name: &str,
+    key_name: &str,
+) -> Option<u16> {
+    let clean_text = yaml_text.trim_start_matches('\u{feff}');
+    let section_prefix = format!("{section_name}:");
+    let mut in_section = false;
+    let mut section_indent: usize = 0;
+
+    for raw_line in clean_text.lines() {
+        let no_comment = strip_yaml_comment(raw_line);
+        let trimmed_end = no_comment.trim_end();
+        if trimmed_end.trim().is_empty() {
+            continue;
+        }
+        let indent = trimmed_end.len() - trimmed_end.trim_start().len();
+        let content = trimmed_end.trim();
+
+        if in_section && indent <= section_indent {
+            in_section = false;
+        }
+
+        if !in_section && indent == 0 {
+            if let Some(rest) = content.strip_prefix(&section_prefix) {
+                let inline = rest.trim();
+                if inline.starts_with('{') && inline.ends_with('}') {
+                    let inner = &inline[1..inline.len() - 1];
+                    for pair in inner.split(',') {
+                        if let Some((k, v)) = pair.split_once(':') {
+                            if k.trim() == key_name {
+                                if let Ok(port) = unquote_scalar(v).parse::<u16>() {
+                                    if port > 0 {
+                                        return Some(port);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if inline.is_empty() {
+                    in_section = true;
+                    section_indent = indent;
+                }
+                continue;
+            }
+        }
+
+        if in_section {
+            if let Some((key, val)) = content.split_once(':') {
+                if key.trim() == key_name {
+                    if let Ok(port) = unquote_scalar(val).parse::<u16>() {
+                        if port > 0 {
+                            return Some(port);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 从 `config.yaml` 文本中读取 `server.port`（轻量零依赖解析，兼容注释、引号、CRLF 与单行 `{ port: ... }`）。
+pub fn parse_port_from_config_yaml(yaml_text: &str) -> Option<u16> {
+    parse_section_port_from_config_yaml(yaml_text, "server", "port")
+}
+
+/// 从 `config.yaml` 文本中读取 `ports.shell`（轻量零依赖解析，兼容注释、引号、CRLF 与单行 `{ shell: ... }`）。
+pub fn parse_shell_control_port_from_config_yaml(yaml_text: &str) -> Option<u16> {
+    parse_section_port_from_config_yaml(yaml_text, "ports", "shell")
+}
+
+/// 解析最终生效端口：CLI `--port` > `<dataDir>/config.yaml` `server.port` > 默认 `30186`。
+pub fn resolve_effective_port(cli_port: Option<u16>, config_yaml_path: &Path) -> u16 {
+    if let Some(port) = cli_port {
+        return port;
+    }
+    if let Ok(text) = fs::read_to_string(config_yaml_path) {
+        if let Some(port) = parse_port_from_config_yaml(&text) {
+            return port;
+        }
+    }
+    DEFAULT_SERVER_PORT
+}
+
+/// 解析壳子本机回环控制 API 端口：`<dataDir>/config.yaml` `ports.shell` > 默认 `30185`。
+pub fn resolve_shell_control_port(config_yaml_path: &Path) -> u16 {
+    if let Ok(text) = fs::read_to_string(config_yaml_path) {
+        if let Some(port) = parse_shell_control_port_from_config_yaml(&text) {
+            return port;
+        }
+    }
+    DEFAULT_SHELL_CONTROL_PORT
+}
+
+/// 按目标平台标志返回主服务二进制文件名（Windows 为 `jimubots-server.exe`，非 Windows 为 `jimubots-server`）。
+pub fn expected_backend_binary_name_for_windows(is_windows: bool) -> String {
+    if is_windows {
+        format!("{BACKEND_EXE_STEM}.exe")
+    } else {
+        BACKEND_EXE_STEM.to_string()
+    }
+}
+
+/// 返回当前平台的主服务二进制文件名（`#[cfg(windows)]` 为 `jimubots-server.exe`，`#[cfg(not(windows))]` 为 `jimubots-server`）。
+pub fn expected_backend_binary_name() -> String {
+    #[cfg(windows)]
+    {
+        expected_backend_binary_name_for_windows(true)
+    }
+    #[cfg(not(windows))]
+    {
+        expected_backend_binary_name_for_windows(false)
+    }
+}
+
+/// macOS `.app` 应用包目录布局解析结果（`*.app/Contents/MacOS/` -> `Contents/Resources/` 与 `.app` 上级目录）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MacOsBundleDirs {
+    pub contents_dir: PathBuf,
+    pub resources_dir: PathBuf,
+    pub bundle_parent: PathBuf,
+}
+
+/// 若 `exe_dir` 位于 macOS `*.app/Contents/MacOS` 内，返回其 `Contents/Resources` 与 `.app` 所在上级目录。
+pub fn macos_app_bundle_dirs(exe_dir: &Path) -> Option<MacOsBundleDirs> {
+    let macos_name = exe_dir.file_name()?.to_str()?;
+    if macos_name != "MacOS" {
+        return None;
+    }
+    let contents_dir = exe_dir.parent()?;
+    if contents_dir.file_name()?.to_str()? != "Contents" {
+        return None;
+    }
+    let app_dir = contents_dir.parent()?;
+    let app_name = app_dir.file_name()?.to_str()?;
+    if !app_name.to_ascii_lowercase().ends_with(".app") {
+        return None;
+    }
+    let bundle_parent = app_dir.parent()?.to_path_buf();
+    Some(MacOsBundleDirs {
+        contents_dir: contents_dir.to_path_buf(),
+        resources_dir: contents_dir.join("Resources"),
+        bundle_parent,
+    })
+}
+
+/// 定位后端启动目标：
+/// 1. 优先同级 `runtime/jimubots-server(.exe)`；
+/// 2. 其次兼容回退同级 `jimubots-server(.exe)`（含 macOS `Contents/MacOS/jimubots-server`）；
+/// 3. macOS `.app` 应用包内依次探测 `Contents/Resources/runtime/`、`Contents/Resources/` 与 `.app` 同级 `runtime/`；
+/// 4. 开发态无编译产物时回退 `bun src/Main.ts`。
+pub fn discover_backend_target(exe_dir: &Path, cwd: &Path) -> BackendTarget {
+    let exe_name = expected_backend_binary_name();
+    let runtime_bin = exe_dir.join("runtime").join(&exe_name);
+    if runtime_bin.is_file() {
+        return BackendTarget::Binary(runtime_bin);
+    }
+
+    let sibling_bin = exe_dir.join(&exe_name);
+    if sibling_bin.is_file() {
+        eprintln!(
+            "[jimubots-shell] WARN: legacy layout detected, server at root ({})",
+            clean_path_string(&sibling_bin)
+        );
+        return BackendTarget::Binary(sibling_bin);
+    }
+
+    if let Some(bundle_dirs) = macos_app_bundle_dirs(exe_dir) {
+        let mac_candidates = [
+            bundle_dirs.resources_dir.join("runtime").join(&exe_name),
+            bundle_dirs.resources_dir.join(&exe_name),
+            bundle_dirs.bundle_parent.join("runtime").join(&exe_name),
+            bundle_dirs.bundle_parent.join(&exe_name),
+        ];
+        for candidate in mac_candidates {
+            if candidate.is_file() {
+                return BackendTarget::Binary(candidate);
+            }
+        }
+    }
+
+    for start_dir in [cwd, exe_dir] {
+        let mut cursor = Some(start_dir);
+        for _ in 0..7 {
+            let Some(dir) = cursor else { break };
+            let entry = dir.join("src").join("Main.ts");
+            if entry.is_file() {
+                let extra_dirs = [dir.to_path_buf(), exe_dir.to_path_buf(), cwd.to_path_buf()];
+                let bun_install = std::env::var_os("BUN_INSTALL").map(PathBuf::from);
+                let bun_bin = discover_bun_executable_from_paths(
+                    std::env::var_os("PATH").as_deref(),
+                    &extra_dirs,
+                    bun_install.as_deref(),
+                );
+                return BackendTarget::DevBun {
+                    bun_bin,
+                    repo_root: dir.to_path_buf(),
+                    entry_ts: entry,
+                };
+            }
+            cursor = dir.parent();
+        }
+    }
+
+    BackendTarget::Missing(format!(
+        "未找到 {exe_name}（已探测 {} 与 {}），也未找到开发态 src/Main.ts",
+        clean_path_string(&runtime_bin),
+        clean_path_string(&sibling_bin)
+    ))
+}
+
+/// 解析真实可直接执行的 Bun 二进制路径，绕开 Windows 下无法被 `shell:false` 拉起的 `bun.cmd`。
+pub fn discover_bun_executable_from_paths(
+    path_var: Option<&OsStr>,
+    extra_dirs: &[PathBuf],
+    bun_install_dir: Option<&Path>,
+) -> String {
+    let bin_name = format!("bun{}", std::env::consts::EXE_SUFFIX);
+
+    if let Some(raw_path) = path_var {
+        for dir in std::env::split_paths(raw_path) {
+            let direct_exe = dir.join(&bin_name);
+            if direct_exe.is_file() {
+                return clean_path_string(&direct_exe);
+            }
+        }
+        // Windows npm 全局安装仅暴露 bun.cmd，真实二进制位于同目录下的 node_modules/bun/bin/bun.exe。
+        for dir in std::env::split_paths(raw_path) {
+            let npm_shim_bin = dir
+                .join("node_modules")
+                .join("bun")
+                .join("bin")
+                .join(&bin_name);
+            if npm_shim_bin.is_file() {
+                return clean_path_string(&npm_shim_bin);
+            }
+        }
+    }
+
+    for dir in extra_dirs {
+        let local_npm_bin = dir
+            .join("node_modules")
+            .join("bun")
+            .join("bin")
+            .join(&bin_name);
+        if local_npm_bin.is_file() {
+            return clean_path_string(&local_npm_bin);
+        }
+    }
+
+    if let Some(install_root) = bun_install_dir {
+        let install_bin = install_root.join("bin").join(&bin_name);
+        if install_bin.is_file() {
+            return clean_path_string(&install_bin);
+        }
+    }
+
+    bin_name
+}
+
+#[allow(dead_code)]
+fn discover_bun_executable() -> String {
+    let bun_install = std::env::var_os("BUN_INSTALL").map(PathBuf::from);
+    discover_bun_executable_from_paths(
+        std::env::var_os("PATH").as_deref(),
+        &[],
+        bun_install.as_deref(),
+    )
+}
+
+/// 在 Tauri/WebView2 初始化之前完成便携目录创建与环境变量锁定，确保 100% 零写 `C:\`。
+pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .or_else(| | std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let cwd = std::env::current_dir().unwrap_or_else(|_| exe_dir.clone());
+    let env_data = std::env::var("JIMUBOTS_DATA_DIR").ok();
+
+    let data_dir = resolve_data_dir(cli.data_dir.as_deref(), env_data.as_deref(), &exe_dir, &cwd)?;
+    let updates_dir = data_dir.join(UPDATES_DIR_NAME);
+    let config_path = data_dir.join(CONFIG_FILE_NAME);
+    let cache_dir = data_dir.join("cache");
+    let webview2_dir = cache_dir.join("webview2");
+    let tmp_dir = cache_dir.join("tmp");
+    let xdg_base = cache_dir.join("xdg");
+    let xdg_cache_dir = xdg_base.join("cache");
+    let xdg_data_dir = xdg_base.join("data");
+    let xdg_config_dir = xdg_base.join("config");
+    let logs_dir = data_dir.join("logs");
+    let log_file = logs_dir.join("shell-backend.log");
+
+    for dir in [
+        &data_dir,
+        &updates_dir,
+        &cache_dir,
+        &webview2_dir,
+        &tmp_dir,
+        &xdg_cache_dir,
+        &xdg_data_dir,
+        &xdg_config_dir,
+        &logs_dir,
+    ] {
+        let _ = fs::create_dir_all(dir);
+    }
+
+    let exe_dir_str = clean_path_string(&exe_dir);
+    let data_dir_str = clean_path_string(&data_dir);
+    let updates_dir_str = clean_path_string(&updates_dir);
+    let config_path_str = clean_path_string(&config_path);
+    let webview2_str = clean_path_string(&webview2_dir);
+    let tmp_str = clean_path_string(&tmp_dir);
+    let xdg_cache_str = clean_path_string(&xdg_cache_dir);
+    let xdg_data_str = clean_path_string(&xdg_data_dir);
+    let xdg_config_str = clean_path_string(&xdg_config_dir);
+    let log_file_str = clean_path_string(&log_file);
+
+    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &webview2_str);
+    std::env::set_var("TEMP", &tmp_str);
+    std::env::set_var("TMP", &tmp_str);
+    std::env::set_var("XDG_CACHE_HOME", &xdg_cache_str);
+    std::env::set_var("XDG_DATA_HOME", &xdg_data_str);
+    std::env::set_var("XDG_CONFIG_HOME", &xdg_config_str);
+    std::env::set_var("CARGO_BUILD_JOBS", "2");
+
+    let mut warnings = Vec::new();
+    for (label, val) in [
+        ("dataDir", &data_dir_str),
+        ("updatesDir", &updates_dir_str),
+        ("WEBVIEW2_USER_DATA_FOLDER", &webview2_str),
+        ("TEMP/TMP", &tmp_str),
+    ] {
+        if is_c_drive_path(val) {
+            warnings.push(format!("{label} 位于 C 盘路径（{val}），建议移至非 C 盘目录"));
+        }
+    }
+
+    let port = resolve_effective_port(cli.port, &config_path);
+    let control_port = resolve_shell_control_port(&config_path);
+    let backend_target = discover_backend_target(&exe_dir, &cwd);
+
+    let paths = PortablePaths {
+        exe_dir: exe_dir_str,
+        data_dir: data_dir_str,
+        updates_dir: updates_dir_str,
+        config_path: config_path_str,
+        webview2_dir: webview2_str,
+        tmp_dir: tmp_str,
+        xdg_cache_dir: xdg_cache_str,
+        xdg_data_dir: xdg_data_str,
+        xdg_config_dir: xdg_config_str,
+        log_file: log_file_str,
+        zero_c_drive_verified: warnings.is_empty(),
+        zero_c_drive_warnings: warnings,
+    };
+
+    Ok(ShellConfig {
+        paths,
+        data_dir_path: data_dir,
+        updates_dir_path: updates_dir,
+        config_file_path: config_path,
+        webview2_dir_path: webview2_dir,
+        log_file_path: log_file,
+        cli_port: cli.port,
+        port,
+        control_port,
+        trial_port: DEFAULT_TRIAL_PORT,
+        tray_only: cli.tray_only,
+        backend_target,
+    })
+}
+
+/// 解析 `/api/programs` 项目的 `window_mode` 配置字符串。
+pub fn resolve_window_mode(raw: Option<&str>) -> WindowMode {
+    let Some(text) = raw else {
+        return WindowMode::Detachable;
+    };
+    match text.trim().to_ascii_lowercase().as_str() {
+        "detachable" | "" => WindowMode::Detachable,
+        "embedded" => WindowMode::Embedded,
+        "external" | "browser" => WindowMode::External,
+        _ => WindowMode::Detachable,
+    }
+}
+
+/// 将 `WindowMode` 分派到具体壳子动作（可单测验证分派逻辑）。
+pub fn dispatch_window_mode(mode: WindowMode) -> ProgramDispatchAction {
+    match mode {
+        WindowMode::Detachable => ProgramDispatchAction::OpenDetachedWindow,
+        WindowMode::Embedded => ProgramDispatchAction::FocusMainEmbedded,
+        WindowMode::External => ProgramDispatchAction::OpenStandaloneWindow,
+    }
+}
+
+/// 为可拆出独立窗口生成唯一、合法且防碰撞的 Tauri 窗口标签（固定前缀 `prog-` + ASCII 别名 + FNV-1a 指纹）。
+/// 保证同一 `name` 始终映射到同一标签（已开则聚焦前置，绝不重复乱开），且不同中文/符号名不会碰撞。
+pub fn build_program_window_label(name: &str) -> String {
+    let trimmed = name.trim();
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in trimmed.as_bytes() {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !slug.is_empty() && !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+        if slug.len() >= 24 {
+            break;
+        }
+    }
+    let clean_slug = slug.trim_matches('-');
+    if clean_slug.is_empty() {
+        format!("prog-{hash:08x}")
+    } else {
+        format!("prog-{clean_slug}-{hash:08x}")
+    }
+}
+
+/// 严格校验目标地址只能为本机回环 HTTP 地址（`127.0.0.1` / `localhost` / `[::1]`），拒绝外网与脚本协议。
+pub fn validate_loopback_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("程序地址不能为空或包含空白/控制字符".to_string());
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("http://")
+        .ok_or_else(|| format!("仅允许本机 http:// 回环地址，已拒绝：{trimmed}"))?;
+
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.contains('@') {
+        return Err(format!("非法回环地址权限段：{trimmed}"));
+    }
+
+    let host_valid = if let Some(after_bracket) = authority.strip_prefix("[::1]") {
+        after_bracket.is_empty() || is_valid_port_suffix(after_bracket)
+    } else if let Some((host, port_str)) = authority.split_once(':') {
+        (host == "127.0.0.1" || host == "localhost")
+            && port_str.parse::<u16>().map(|p| p > 0).unwrap_or(false)
+    } else {
+        authority == "127.0.0.1" || authority == "localhost"
+    };
+
+    if !host_valid {
+        return Err(format!("仅允许访问 127.0.0.1 / localhost / [::1] 回环地址：{trimmed}"));
+    }
+
+    Ok(trimmed.to_string())
+}
+
+fn is_valid_port_suffix(suffix: &str) -> bool {
+    suffix
+        .strip_prefix(':')
+        .and_then(|p| p.parse::<u16>().ok())
+        .map(|p| p > 0)
+        .unwrap_or(false)
+}
+
+/// 解析 `GET /api/programs` JSON，兼容 `{ "programs": [...] }` 与顶层数组 `[...]`。
+pub fn parse_programs_json(body: &str, main_base_url: &str) -> Result<Vec<ProgramItem>, String> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|err| format!("解析 /api/programs JSON 失败：{err}"))?;
+
+    let items = if let Some(arr) = root.as_array() {
+        arr
+    } else if let Some(arr) = root.get("programs").and_then(Value::as_array) {
+        arr
+    } else {
+        return Err("/api/programs 响应缺少 programs 数组".to_string());
+    };
+
+    let base_clean = main_base_url.trim_end_matches('/');
+    let mut parsed = Vec::with_capacity(items.len());
+
+    for entry in items {
+        let Some(obj) = entry.as_object() else { continue };
+        let name = obj
+            .get("name")
+            .or_else(|| obj.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(name) = name else { continue };
+
+        let title = obj
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(name)
+            .to_string();
+
+        let state = obj
+            .get("status")
+            .or_else(|| obj.get("state"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unknown")
+            .to_string();
+
+        let mode = obj
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("managed")
+            .to_string();
+
+        let controllable = obj
+            .get("controllable")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| mode != "external_probe");
+
+        let raw_mode = obj
+            .get("window_mode")
+            .or_else(|| obj.get("windowMode"))
+            .and_then(Value::as_str);
+        let window_mode = resolve_window_mode(raw_mode);
+
+        let port = obj
+            .get("port")
+            .and_then(Value::as_u64)
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|p| *p > 0);
+
+        let note = obj
+            .get("note")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let candidate_url = obj
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                obj.get("ui")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|ui| {
+                        if ui.starts_with('/') {
+                            format!("{base_clean}{ui}")
+                        } else {
+                            ui.to_string()
+                        }
+                    })
+            })
+            .or_else(|| port.map(|p| format!("http://{LOOPBACK_HOST}:{p}/")));
+
+        let url = candidate_url.and_then(|cand| validate_loopback_url(&cand).ok());
+
+        parsed.push(ProgramItem {
+            name: name.to_string(),
+            title,
+            state,
+            window_mode,
+            mode,
+            controllable,
+            url,
+            port,
+            note,
+        });
+    }
+
+    Ok(parsed)
+}
+
+/// 极简纯标准库 HTTP/1.1 回环客户端：直连 `127.0.0.1:<port>`，完全绕过系统/环境变量代理，零新 crate 依赖。
+fn http_loopback_request(
+    method: &str,
+    port: u16,
+    path: &str,
+    timeout: Duration,
+) -> Result<(u16, String), String> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|err| format!("连接 {addr} 失败：{err}"))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+
+    let extra_headers = if method == "POST" {
+        "Content-Length: 0\r\n"
+    } else {
+        ""
+    };
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {LOOPBACK_HOST}:{port}\r\nConnection: close\r\nAccept: application/json\r\n{extra_headers}\r\n"
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|err| format!("发送回环请求失败：{err}"))?;
+
+    let mut raw_bytes = Vec::new();
+    stream
+        .read_to_end(&mut raw_bytes)
+        .map_err(|err| format!("读取回环响应失败：{err}"))?;
+
+    parse_http_response(&raw_bytes)
+}
+
+fn parse_http_response(raw_bytes: &[u8]) -> Result<(u16, String), String> {
+    let split_pos = raw_bytes
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "无效 HTTP 响应头".to_string())?;
+
+    let header_text = String::from_utf8_lossy(&raw_bytes[..split_pos]);
+    let body_bytes = &raw_bytes[split_pos + 4..];
+
+    let mut lines = header_text.lines();
+    let status_line = lines.next().ok_or_else(|| "缺少 HTTP 状态行".to_string())?;
+    let status_code = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| format!("无效 HTTP 状态行：{status_line}"))?;
+
+    let mut is_chunked = false;
+    for line in lines {
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("transfer-encoding")
+                && val.to_ascii_lowercase().contains("chunked")
+            {
+                is_chunked = true;
+            }
+        }
+    }
+
+    let decoded = if is_chunked {
+        decode_chunked_body(body_bytes)?
+    } else {
+        body_bytes.to_vec()
+    };
+
+    Ok((status_code, String::from_utf8_lossy(&decoded).to_string()))
+}
+
+fn decode_chunked_body(mut input: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    loop {
+        let Some(crlf) = input.windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let size_line = String::from_utf8_lossy(&input[..crlf]);
+        let hex_part = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(hex_part, 16)
+            .map_err(|_| format!("无效 chunked 长度：{hex_part}"))?;
+        input = &input[crlf + 2..];
+        if size == 0 {
+            break;
+        }
+        if input.len() < size {
+            out.extend_from_slice(input);
+            break;
+        }
+        out.extend_from_slice(&input[..size]);
+        input = &input[size..];
+        if input.starts_with(b"\r\n") {
+            input = &input[2..];
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HealthSnapshot {
+    pub status_code: u16,
+    pub ok: bool,
+    pub explicit_ok_true: bool,
+    pub version: Option<String>,
+    pub engine: Option<String>,
+}
+
+/// 解析 `/api/health` HTTP 响应，提取 `ok`、`version` 与 `engine` 字段。
+pub fn parse_health_json(status_code: u16, body: &str) -> Result<HealthSnapshot, String> {
+    if !(200..300).contains(&status_code) {
+        return Err(format!("/api/health 返回状态码 {status_code}"));
+    }
+    let json: Value = serde_json::from_str(body)
+        .map_err(|err| format!("/api/health JSON 解析失败：{err}"))?;
+    let explicit_ok_true =
+        status_code == 200 && json.get("ok").and_then(Value::as_bool) == Some(true);
+    let ok = json.get("ok").and_then(Value::as_bool).unwrap_or(true);
+    let version = json
+        .get("version")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let engine = json
+        .get("engine")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Ok(HealthSnapshot {
+        status_code,
+        ok,
+        explicit_ok_true,
+        version,
+        engine,
+    })
+}
+
+fn probe_health(port: u16) -> Result<HealthSnapshot, String> {
+    let (status, body) = http_loopback_request("GET", port, HEALTH_PATH, Duration::from_millis(1200))?;
+    parse_health_json(status, &body)
+}
+
+fn probe_strict_health(port: u16) -> Result<HealthSnapshot, String> {
+    let snapshot = probe_health(port)?;
+    if snapshot.status_code != 200 || !snapshot.explicit_ok_true {
+        return Err(format!(
+            "/api/health 未满足 HTTP 200 且 ok=true（status={}）",
+            snapshot.status_code
+        ));
+    }
+    Ok(snapshot)
+}
+
+/// 计算指定文件的流式 SHA-256 十六进制摘要（小写 64 位）。
+pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
+    let mut file = fs::File::open(path)
+        .map_err(|err| format!("打开待校验文件失败：{} ({err})", clean_path_string(path)))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let read_bytes = file
+            .read(&mut buf)
+            .map_err(|err| format!("读取待校验文件失败：{} ({err})", clean_path_string(path)))?;
+        if read_bytes == 0 {
+            break;
+        }
+        hasher.update(&buf[..read_bytes]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+/// 校验热更新清单与目标二进制文件完整性（禁止路径穿越、校验 SHA-256 与文件大小）。
+pub fn validate_pending_manifest(
+    manifest: &PendingUpdateManifest,
+    candidate_path: &Path,
+) -> Result<String, String> {
+    let expected_bin = expected_backend_binary_name();
+    let clean_bin = manifest.binary_name.trim();
+    if clean_bin.is_empty()
+        || clean_bin.contains(['/', '\\', '\0'])
+        || clean_bin == ".."
+        || clean_bin != expected_bin
+    {
+        return Err(format!(
+            "热更新清单 binaryName 非法或与当前平台不匹配：{}（期望 {expected_bin}）",
+            manifest.binary_name
+        ));
+    }
+
+    if manifest.version.trim().is_empty() {
+        return Err("热更新清单缺少有效 version 字段".to_string());
+    }
+    if manifest.build_id.trim().is_empty() {
+        return Err("热更新清单缺少有效 buildId 字段".to_string());
+    }
+
+    let expected_sha = manifest.sha256.trim().to_ascii_lowercase();
+    if expected_sha.len() != 64 || !expected_sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("热更新清单 sha256 格式无效：{}", manifest.sha256));
+    }
+
+    let meta = fs::metadata(candidate_path).map_err(|err| {
+        format!(
+            "待换版二进制不存在或不可读取：{} ({err})",
+            clean_path_string(candidate_path)
+        )
+    })?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err(format!(
+            "待换版二进制不是有效非空文件：{}",
+            clean_path_string(candidate_path)
+        ));
+    }
+    if let Some(expected_size) = manifest.size_bytes {
+        if meta.len() != expected_size {
+            return Err(format!(
+                "待换版二进制文件大小不匹配：期望 {expected_size} bytes，实际 {} bytes",
+                meta.len()
+            ));
+        }
+    }
+
+    let actual_sha = compute_file_sha256(candidate_path)?;
+    if actual_sha != expected_sha {
+        return Err(format!(
+            "待换版二进制 SHA-256 校验失败（可能已被篡改或写入未完成）：期望 {expected_sha}，实际 {actual_sha}"
+        ));
+    }
+
+    Ok(actual_sha)
+}
+
+fn append_file_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = OsString::from(path.as_os_str());
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn is_retryable_fs_error(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        if matches!(err.raw_os_error(), Some(5 | 32 | 33)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn remove_file_with_retry(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    for attempt in 0..12 {
+        match fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) if is_retryable_fs_error(&err) && attempt < 11 => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(err) => {
+                return Err(format!(
+                    "删除文件失败：{} ({err})",
+                    clean_path_string(path)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn rename_file_with_retry(from: &Path, to: &Path) -> Result<(), String> {
+    for attempt in 0..12 {
+        if to.exists() {
+            let _ = remove_file_with_retry(to);
+        }
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(err) if is_retryable_fs_error(&err) && attempt < 11 => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(err) => {
+                return Err(format!(
+                    "原子重命名失败：{} -> {} ({err})",
+                    clean_path_string(from),
+                    clean_path_string(to)
+                ));
+            }
+        }
+    }
+    Err(format!(
+        "原子重命名重试耗尽：{} -> {}",
+        clean_path_string(from),
+        clean_path_string(to)
+    ))
+}
+
+fn is_port_listening(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok()
+}
+
+fn ensure_port_free(port: u16) -> Result<(), String> {
+    if is_port_listening(port) || TcpListener::bind((LOOPBACK_HOST, port)).is_err() {
+        return Err(format!("端口 {LOOPBACK_HOST}:{port} 已被占用"));
+    }
+    Ok(())
+}
+
+fn wait_port_released(port: u16, timeout: Duration, had_owned_child: bool) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let not_listening = !is_port_listening(port);
+        let bind_ok = TcpListener::bind((LOOPBACK_HOST, port)).is_ok();
+        if not_listening && (bind_ok || had_owned_child) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "旧版主服务端口 {LOOPBACK_HOST}:{port} 在 {} 秒内未释放",
+                timeout.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn read_log_tail(log_path: &Path, max_chars: usize) -> String {
+    let Ok(text) = fs::read_to_string(log_path) else {
+        return String::new();
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let char_count = trimmed.chars().count();
+    if char_count <= max_chars {
+        return trimmed.to_string();
+    }
+    trimmed
+        .chars()
+        .skip(char_count.saturating_sub(max_chars))
+        .collect()
+}
+
+fn terminate_and_drain_child(mut child: JobChild) {
+    let _ = child.terminate();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        if child.is_drained().unwrap_or(true) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+struct UpdatingFlagGuard<'a>(&'a AtomicBool);
+
+impl Drop for UpdatingFlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn fetch_programs(port: u16, base_url: &str) -> Result<(bool, Vec<ProgramItem>), String> {
+    let (status, body) =
+        http_loopback_request("GET", port, PROGRAMS_PATH, Duration::from_millis(1500))?;
+    if status == 404 {
+        return Ok((false, Vec::new()));
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("/api/programs 返回状态码 {status}"));
+    }
+    let items = parse_programs_json(&body, base_url)?;
+    Ok((true, items))
+}
+
+fn url_encode_segment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+type TestCommandHook = Arc<dyn Fn(&Path, u16, bool) -> Command + Send + Sync>;
+#[cfg(test)]
+type TestTerminateHook = Arc<dyn Fn(u16) + Send + Sync>;
+
+/// 根据状态快照生成托盘只读热更新状态文案（零业务逻辑）。
+pub fn format_hot_update_tray_label(st: &SupervisorStatus) -> String {
+    match st.hot_update_state.as_str() {
+        "checking" => "热更新状态：检查更新包中…".to_string(),
+        "trial" => match st.hot_update_version.as_deref() {
+            Some(ver) => format!("热更新状态：安全试跑 v{ver}…"),
+            None => "热更新状态：安全试跑验证中…".to_string(),
+        },
+        "swapping" => "热更新状态：原子换版重启中…".to_string(),
+        "applied" => match (st.hot_update_version.as_deref(), st.hot_update_build_id.as_deref()) {
+            (Some(ver), Some(bid)) => format!("热更新状态：已切至 v{ver} ({bid})"),
+            (Some(ver), None) => format!("热更新状态：已切至 v{ver}"),
+            _ => "热更新状态：换版成功".to_string(),
+        },
+        "failed" => "热更新状态：换版失败（已回滚，详见 last-error.txt）".to_string(),
+        _ => "热更新状态：待命（监听 updates/）".to_string(),
+    }
+}
+
+/// 主服务进程监督器：拉起并守护 `jimubots-server.exe` / 开发态 `bun src/Main.ts`，
+/// 并执行基于 `<dataDir>/updates/` 的安全试跑、原子换版、自动回滚与托盘/界面状态同步。
+pub struct BackendSupervisor {
+    config: ShellConfig,
+    backend_target: Mutex<BackendTarget>,
+    child: Mutex<Option<JobChild>>,
+    status: Mutex<SupervisorStatus>,
+    stopping: AtomicBool,
+    updating: AtomicBool,
+    hot_update_lock: Mutex<()>,
+    on_programs_changed: Box<dyn Fn(Vec<ProgramItem>) + Send + Sync>,
+    on_status_changed: Box<dyn Fn(SupervisorStatus) + Send + Sync>,
+    #[cfg(test)]
+    test_command_hook: Option<TestCommandHook>,
+    #[cfg(test)]
+    test_terminate_hook: Option<TestTerminateHook>,
+}
+
+impl BackendSupervisor {
+    /// 创建并启动后台监督线程（立即返回，不阻塞桌面主窗口弹出）。
+    pub fn start(
+        config: ShellConfig,
+        on_programs_changed: Box<dyn Fn(Vec<ProgramItem>) + Send + Sync>,
+        on_status_changed: Box<dyn Fn(SupervisorStatus) + Send + Sync>,
+    ) -> Arc<Self> {
+        let sup = Self::new_without_thread(config, on_programs_changed, on_status_changed);
+        let bg = Arc::clone(&sup);
+        std::thread::Builder::new()
+            .name("jimubots-supervisor".to_string())
+            .spawn(move || bg.watch_loop())
+            .expect("spawn jimubots supervisor thread");
+        sup
+    }
+
+    fn new_without_thread(
+        config: ShellConfig,
+        on_programs_changed: Box<dyn Fn(Vec<ProgramItem>) + Send + Sync>,
+        on_status_changed: Box<dyn Fn(SupervisorStatus) + Send + Sync>,
+    ) -> Arc<Self> {
+        let base_url = format!("http://{LOOPBACK_HOST}:{}", config.port);
+        let initial_target = config.backend_target.clone();
+        let initial_status = SupervisorStatus {
+            shell_version: SHELL_VERSION.to_string(),
+            state: "starting".to_string(),
+            port: config.port,
+            base_url,
+            launch_mode: initial_target.launch_mode().to_string(),
+            backend_path: initial_target.display_path(),
+            backend_pid: None,
+            managed_by_shell: false,
+            health_ok: false,
+            backend_version: None,
+            backend_engine: None,
+            programs_available: false,
+            programs: Vec::new(),
+            hot_update_state: "idle".to_string(),
+            hot_update_message: None,
+            hot_update_version: None,
+            hot_update_build_id: None,
+            hot_update_applied_seq: 0,
+            last_error: None,
+            paths: config.paths.clone(),
+        };
+
+        Arc::new(Self {
+            config,
+            backend_target: Mutex::new(initial_target),
+            child: Mutex::new(None),
+            status: Mutex::new(initial_status),
+            stopping: AtomicBool::new(false),
+            updating: AtomicBool::new(false),
+            hot_update_lock: Mutex::new(()),
+            on_programs_changed,
+            on_status_changed,
+            #[cfg(test)]
+            test_command_hook: None,
+            #[cfg(test)]
+            test_terminate_hook: None,
+        })
+    }
+
+    /// 返回当前线程安全的状态快照。
+    pub fn snapshot(&self) -> SupervisorStatus {
+        self.status
+            .lock()
+            .map(|s| s.clone())
+            .expect("supervisor status mutex poisoned")
+    }
+
+    /// 生成供系统托盘只读菜单项展示的简短热更新状态文本（零业务逻辑）。
+    pub fn hot_update_tray_label(&self) -> String {
+        let st = self.snapshot();
+        format_hot_update_tray_label(&st)
+    }
+
+    /// 立即探测一次健康与 `/api/programs` 并返回最新快照。
+    pub fn refresh_now(&self) -> SupervisorStatus {
+        let port = self.effective_port();
+        self.poll_once(port);
+        self.snapshot()
+    }
+
+    /// 检查 `<dataDir>/updates/pending.json`，若存在则执行 SHA-256 校验、30189 端口试跑、原子换版及失败回滚。
+    /// 返回 `Ok(true)` 表示本次成功完成热更新换版，`Ok(false)` 表示当前无待处理更新。
+    pub fn check_hot_update_now(&self) -> Result<bool, String> {
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err("壳子正在退出中".to_string());
+        }
+
+        let updates_dir = &self.config.updates_dir_path;
+        let pending_path = updates_dir.join(PENDING_MANIFEST_FILE);
+        if !pending_path.is_file() {
+            return Ok(false);
+        }
+
+        let _lock = self
+            .hot_update_lock
+            .lock()
+            .map_err(|_| "热更新锁异常".to_string())?;
+
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err("壳子正在退出中".to_string());
+        }
+        if !pending_path.is_file() {
+            return Ok(false);
+        }
+
+        self.updating.store(true, Ordering::SeqCst);
+        let _flag_guard = UpdatingFlagGuard(&self.updating);
+        let failed_path = updates_dir.join(FAILED_MANIFEST_FILE);
+        let last_error_path = updates_dir.join(LAST_ERROR_FILE);
+        self.execute_pending_hot_update(&pending_path, &failed_path, &last_error_path)
+    }
+
+    /// 重启主后端服务：经 Job Object 干净终止整棵子进程树后重新拉起并等待 `/api/health` 就绪。
+    pub fn restart_backend(&self) -> Result<SupervisorStatus, String> {
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err("壳子正在退出中".to_string());
+        }
+        if self.updating.load(Ordering::SeqCst) {
+            return Err("正在执行热更新换版，请稍候".to_string());
+        }
+
+        let port = resolve_effective_port(self.config.cli_port, &self.config.config_file_path);
+        let had_owned = self.terminate_owned_child_and_wait(port);
+        let _ = wait_port_released(port, Duration::from_secs(4), had_owned);
+
+        if let Err(err) = self.spawn_backend(port) {
+            self.set_error_state(port, err.clone());
+            return Err(err);
+        }
+
+        let ready_deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < ready_deadline {
+            if self.stopping.load(Ordering::SeqCst) {
+                break;
+            }
+            if probe_health(port).map(|h| h.ok).unwrap_or(false) {
+                self.poll_once(port);
+                return Ok(self.snapshot());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+
+        self.poll_once(port);
+        Ok(self.snapshot())
+    }
+
+    /// 向主服务转发重启指定托管外部程序的请求（`POST /api/programs/<name>/restart`）。
+    pub fn restart_program(&self, name: &str) -> Result<String, String> {
+        let clean_name = name.trim();
+        if clean_name.is_empty() {
+            return Err("程序名称不能为空".to_string());
+        }
+        let port = self.effective_port();
+        let path = format!("/api/programs/{}/restart", url_encode_segment(clean_name));
+        let (status, body) = http_loopback_request("POST", port, &path, Duration::from_secs(4))?;
+        self.poll_once(port);
+        if !(200..300).contains(&status) {
+            return Err(format!("重启 {clean_name} 失败（HTTP {status}）：{body}"));
+        }
+        Ok(body)
+    }
+
+    /// 彻底停机：先尽力触发托管子进程优雅刷盘退出，再经 Job Object 一次性清零全部子进程树。
+    pub fn shutdown(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        let port = self.effective_port();
+        self.request_graceful_backend_exit(port);
+        self.terminate_owned_child_and_wait(port);
+        if let Ok(mut guard) = self.status.lock() {
+            guard.state = "stopped".to_string();
+            guard.backend_pid = None;
+            guard.health_ok = false;
+        }
+    }
+
+    fn request_graceful_backend_exit(&self, port: u16) {
+        let has_alive_child = self
+            .child
+            .lock()
+            .ok()
+            .and_then(|mut guard| {
+                guard
+                    .as_mut()
+                    .map(|child| matches!(child.try_wait(), Ok(None)))
+            })
+            .unwrap_or(false);
+        if !has_alive_child {
+            return;
+        }
+        let _ = http_loopback_request(
+            "POST",
+            port,
+            "/api/admin/shutdown",
+            Duration::from_millis(400),
+        );
+        let deadline = Instant::now() + Duration::from_millis(1200);
+        while Instant::now() < deadline {
+            if self.has_owned_child_exited() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+    }
+
+    fn effective_port(&self) -> u16 {
+        self.status
+            .lock()
+            .map(|s| s.port)
+            .unwrap_or(self.config.port)
+    }
+
+    fn current_backend_target(&self) -> BackendTarget {
+        self.backend_target
+            .lock()
+            .map(|t| t.clone())
+            .unwrap_or_else(|_| self.config.backend_target.clone())
+    }
+
+    fn set_backend_target(&self, next: BackendTarget) {
+        if let Ok(mut guard) = self.backend_target.lock() {
+            *guard = next.clone();
+        }
+        if let Ok(mut st) = self.status.lock() {
+            st.launch_mode = next.launch_mode().to_string();
+            st.backend_path = next.display_path();
+        }
+    }
+
+    fn legacy_root_binary_path(&self) -> PathBuf {
+        PathBuf::from(&self.config.paths.exe_dir).join(expected_backend_binary_name())
+    }
+
+    fn target_binary_path(&self) -> PathBuf {
+        PathBuf::from(&self.config.paths.exe_dir)
+            .join("runtime")
+            .join(expected_backend_binary_name())
+    }
+
+    fn set_hot_update_status(
+        &self,
+        state: &str,
+        message: Option<String>,
+        version: Option<String>,
+        build_id: Option<String>,
+        last_error: Option<String>,
+    ) {
+        let updated = {
+            let Ok(mut st) = self.status.lock() else {
+                return;
+            };
+            st.hot_update_state = state.to_string();
+            st.hot_update_message = message;
+            if state == "applied" {
+                st.hot_update_applied_seq = st.hot_update_applied_seq.saturating_add(1);
+            }
+            if version.is_some() {
+                st.hot_update_version = version;
+            }
+            if build_id.is_some() {
+                st.hot_update_build_id = build_id;
+            }
+            if last_error.is_some() {
+                st.last_error = last_error;
+            }
+            st.clone()
+        };
+        (self.on_status_changed)(updated);
+    }
+
+    fn record_hot_update_failure(
+        &self,
+        pending_path: &Path,
+        failed_path: &Path,
+        last_error_path: &Path,
+        reason: &str,
+        version: Option<String>,
+        build_id: Option<String>,
+    ) {
+        let _ = fs::create_dir_all(&self.config.updates_dir_path);
+        let stamp_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let ver_label = version.as_deref().unwrap_or("unknown");
+        let build_label = build_id.as_deref().unwrap_or("unknown");
+        let report = format!(
+            "time_unix={stamp_secs}\nversion={ver_label}\nbuild_id={build_label}\nerror={reason}\n"
+        );
+        let _ = fs::write(last_error_path, report);
+        if pending_path.is_file() {
+            let _ = rename_file_with_retry(pending_path, failed_path);
+        }
+        self.set_hot_update_status(
+            "failed",
+            Some(reason.to_string()),
+            version,
+            build_id,
+            Some(reason.to_string()),
+        );
+    }
+
+    fn execute_pending_hot_update(
+        &self,
+        pending_path: &Path,
+        failed_path: &Path,
+        last_error_path: &Path,
+    ) -> Result<bool, String> {
+        self.set_hot_update_status(
+            "checking",
+            Some("检测到热更新清单，正在校验 SHA-256…".to_string()),
+            None,
+            None,
+            None,
+        );
+
+        let raw_json = match fs::read_to_string(pending_path) {
+            Ok(text) => text,
+            Err(err) => {
+                let msg = format!("读取 pending.json 失败：{err}");
+                self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, None, None);
+                return Err(msg);
+            }
+        };
+
+        let manifest: PendingUpdateManifest = match serde_json::from_str(&raw_json) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                let msg = format!("解析 pending.json 失败：{err}");
+                self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, None, None);
+                return Err(msg);
+            }
+        };
+
+        let ver = Some(manifest.version.clone());
+        let bid = Some(manifest.build_id.clone());
+        let candidate_path = self.config.updates_dir_path.join(manifest.binary_name.trim());
+
+        if let Err(err) = validate_pending_manifest(&manifest, &candidate_path) {
+            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &err, ver, bid);
+            return Err(err);
+        }
+
+        let effective_port = resolve_effective_port(self.config.cli_port, &self.config.config_file_path);
+        let trial_port = self.config.trial_port;
+        if trial_port == effective_port {
+            let msg = format!("试跑端口 {trial_port} 与主服务端口冲突，拒绝执行热更新");
+            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, ver, bid);
+            return Err(msg);
+        }
+
+        if let Err(err) = ensure_port_free(trial_port) {
+            let msg = format!("试跑端口不可用：{err}");
+            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, ver, bid);
+            return Err(msg);
+        }
+
+        self.set_hot_update_status(
+            "trial",
+            Some(format!(
+                "正在 {LOOPBACK_HOST}:{trial_port} 安全试跑 v{} ({})…",
+                manifest.version, manifest.build_id
+            )),
+            ver.clone(),
+            bid.clone(),
+            None,
+        );
+
+        let trial_log_path = self.config.data_dir_path.join("logs").join("shell-trial.log");
+        let trial_result = self.run_trial_verification(&candidate_path, trial_port, &trial_log_path);
+        if let Err(err) = trial_result {
+            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &err, ver, bid);
+            return Err(err);
+        }
+
+        self.set_hot_update_status(
+            "swapping",
+            Some(format!(
+                "试跑通过，正在原子替换并重启主服务至 v{}…",
+                manifest.version
+            )),
+            ver.clone(),
+            bid.clone(),
+            None,
+        );
+
+        let target_path = self.target_binary_path();
+        let legacy_root_path = self.legacy_root_binary_path();
+        let prev_path = append_file_suffix(&target_path, ".prev");
+        let staging_path = append_file_suffix(&target_path, ".staging");
+
+        if let Some(parent) = target_path.parent() {
+            if let Err(err) = fs::create_dir_all(parent) {
+                let msg = format!("创建目标目录失败：{} ({err})", clean_path_string(parent));
+                self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, ver, bid);
+                return Err(msg);
+            }
+        }
+
+        if let Err(err) = fs::copy(&candidate_path, &staging_path) {
+            let _ = remove_file_with_retry(&staging_path);
+            let msg = format!(
+                "复制待换版二进制到暂存区失败：{} -> {} ({err})",
+                clean_path_string(&candidate_path),
+                clean_path_string(&staging_path)
+            );
+            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, ver, bid);
+            return Err(msg);
+        }
+
+        // 先停止旧版托管主服务并等待其进程树与端口释放，再做原子备份与替换。
+        let had_owned = self.terminate_owned_child_and_wait(effective_port);
+        let release_wait = if had_owned {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(300)
+        };
+        if let Err(err) = wait_port_released(effective_port, release_wait, had_owned) {
+            let _ = remove_file_with_retry(&staging_path);
+            if had_owned {
+                let _ = self.spawn_backend(effective_port);
+            }
+            let msg = format!("停止旧版主服务失败，已中止换版：{err}");
+            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, ver, bid);
+            return Err(msg);
+        }
+
+        let prev_target = self.current_backend_target();
+        let mut had_prev = target_path.is_file();
+        let mut migrated_from_legacy_root = false;
+        if had_prev {
+            if let Err(err) = rename_file_with_retry(&target_path, &prev_path) {
+                let _ = remove_file_with_retry(&staging_path);
+                let _ = self.spawn_backend(effective_port);
+                let msg = format!("备份旧版主服务为 .prev 失败（可能仍被占用），已恢复：{err}");
+                self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, ver, bid);
+                return Err(msg);
+            }
+        } else if legacy_root_path.is_file() {
+            // 老平铺布局首次热更新迁移到 runtime/：先将根目录旧 exe 备份到 runtime/*.prev 以保障可回滚。
+            if let Err(err) = rename_file_with_retry(&legacy_root_path, &prev_path) {
+                let _ = remove_file_with_retry(&staging_path);
+                let _ = self.spawn_backend(effective_port);
+                let msg = format!("迁移根目录旧版主服务为 runtime/.prev 失败：{err}");
+                self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, ver, bid);
+                return Err(msg);
+            }
+            had_prev = true;
+            migrated_from_legacy_root = true;
+        }
+
+        if let Err(err) = rename_file_with_retry(&staging_path, &target_path) {
+            let _ = remove_file_with_retry(&staging_path);
+            if had_prev {
+                let restore_dest = if migrated_from_legacy_root {
+                    &legacy_root_path
+                } else {
+                    &target_path
+                };
+                let _ = rename_file_with_retry(&prev_path, restore_dest);
+            }
+            self.set_backend_target(prev_target);
+            let _ = self.spawn_backend(effective_port);
+            let msg = format!("原子替换主服务文件失败，已回滚旧版：{err}");
+            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, ver, bid);
+            return Err(msg);
+        }
+
+        self.set_backend_target(BackendTarget::Binary(target_path.clone()));
+        let launch_res = self.spawn_backend(effective_port).and_then(|()| {
+            self.wait_backend_ready_strict(effective_port, HOT_UPDATE_READY_TIMEOUT)
+        });
+
+        match launch_res {
+            Ok(()) => {
+                if legacy_root_path.is_file() {
+                    let _ = remove_file_with_retry(&legacy_root_path);
+                }
+                let _ = remove_file_with_retry(pending_path);
+                let _ = remove_file_with_retry(&candidate_path);
+                let _ = remove_file_with_retry(last_error_path);
+                self.poll_once(effective_port);
+                self.set_hot_update_status(
+                    "applied",
+                    Some(format!(
+                        "热更新成功：v{} ({})",
+                        manifest.version, manifest.build_id
+                    )),
+                    ver,
+                    bid,
+                    None,
+                );
+                Ok(true)
+            }
+            Err(err) => {
+                // 新主服务启动或 10 秒就绪探活失败：立即终止、删坏包、从 .prev 自动回滚并重启旧版。
+                let new_owned = self.terminate_owned_child_and_wait(effective_port);
+                let _ = wait_port_released(effective_port, Duration::from_secs(4), new_owned);
+                let _ = remove_file_with_retry(&target_path);
+                let rollback_note = if had_prev {
+                    let restore_dest = if migrated_from_legacy_root {
+                        &legacy_root_path
+                    } else {
+                        &target_path
+                    };
+                    match rename_file_with_retry(&prev_path, restore_dest) {
+                        Ok(()) => {
+                            self.set_backend_target(BackendTarget::Binary(restore_dest.clone()));
+                            "已自动从 .prev 回滚并恢复旧版"
+                        }
+                        Err(rb_err) => {
+                            self.set_backend_target(prev_target);
+                            let msg = format!("新主服务启动失败（{err}），且回滚 .prev 失败：{rb_err}");
+                            self.record_hot_update_failure(
+                                pending_path,
+                                failed_path,
+                                last_error_path,
+                                &msg,
+                                ver,
+                                bid,
+                            );
+                            return Err(msg);
+                        }
+                    }
+                } else {
+                    self.set_backend_target(prev_target);
+                    "已移除异常新包并恢复原启动模式"
+                };
+
+                let respawn_note = match self.spawn_backend(effective_port) {
+                    Ok(()) => {
+                        let _ = self.wait_backend_ready_strict(effective_port, Duration::from_secs(6));
+                        self.poll_once(effective_port);
+                        "旧版已重新上线"
+                    }
+                    Err(respawn_err) => {
+                        let msg = format!(
+                            "新主服务启动失败（{err}），{rollback_note}，但拉起旧版失败：{respawn_err}"
+                        );
+                        self.record_hot_update_failure(
+                            pending_path,
+                            failed_path,
+                            last_error_path,
+                            &msg,
+                            ver,
+                            bid,
+                        );
+                        return Err(msg);
+                    }
+                };
+
+                let full_err = format!("新版主服务 10 秒内未能就绪（{err}）；{rollback_note}，{respawn_note}");
+                self.record_hot_update_failure(
+                    pending_path,
+                    failed_path,
+                    last_error_path,
+                    &full_err,
+                    ver,
+                    bid,
+                );
+                Err(full_err)
+            }
+        }
+    }
+
+    fn run_trial_verification(
+        &self,
+        candidate_path: &Path,
+        trial_port: u16,
+        trial_log_path: &Path,
+    ) -> Result<(), String> {
+        // 防生成双份 jimubotsData：试跑前先确保显式 --data 目标目录存在，CWD 固定在 exe_dir。
+        let _ = fs::create_dir_all(&self.config.data_dir_path);
+        let mut command = self.build_trial_command(candidate_path, trial_port);
+        eprintln!(
+            "[jimubots-shell] trial cmd={} cwd={} --data {} --port {}",
+            clean_path_string(candidate_path),
+            self.config.paths.exe_dir,
+            self.config.paths.data_dir,
+            trial_port
+        );
+        if let Some(logs_dir) = trial_log_path.parent() {
+            let _ = fs::create_dir_all(logs_dir);
+        }
+        let log_file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(trial_log_path)
+            .map_err(|err| format!("无法打开试跑日志文件：{} ({err})", clean_path_string(trial_log_path)))?;
+        let stderr_file = log_file
+            .try_clone()
+            .map_err(|err| format!("无法复用试跑日志句柄：{err}"))?;
+
+        apply_no_window_flag(&mut command);
+        command
+            .env("JIMUBOTS_SUPERVISED", "1")
+            .env("JIMUBOTS_TRIAL", "1")
+            .env("TEMP", &self.config.paths.tmp_dir)
+            .env("TMP", &self.config.paths.tmp_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(stderr_file));
+
+        let mut trial_child = JobChild::spawn(&mut command)
+            .map_err(|err| format!("安全试跑拉起失败：{err}"))?;
+
+        let deadline = Instant::now() + HOT_UPDATE_TRIAL_TIMEOUT;
+        let mut passed = false;
+        let mut last_probe_err = String::from("试跑尚未返回健康响应");
+        let mut early_exit_msg: Option<String> = None;
+
+        while Instant::now() < deadline {
+            if self.stopping.load(Ordering::SeqCst) {
+                early_exit_msg = Some("壳子正在退出，中止安全试跑".to_string());
+                break;
+            }
+            match probe_strict_health(trial_port) {
+                Ok(_) => {
+                    passed = true;
+                    break;
+                }
+                Err(err) => {
+                    last_probe_err = err;
+                }
+            }
+            match trial_child.try_wait() {
+                Ok(Some(status)) => {
+                    early_exit_msg = Some(format!("试跑进程提前退出（{status}）"));
+                    break;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    early_exit_msg = Some(format!("查询试跑进程状态失败：{err}"));
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+
+        terminate_and_drain_child(trial_child);
+        #[cfg(test)]
+        if let Some(ref hook) = self.test_terminate_hook {
+            hook(trial_port);
+        }
+        let _ = wait_port_released(trial_port, Duration::from_secs(3), true);
+
+        if passed {
+            return Ok(());
+        }
+
+        let tail = read_log_tail(trial_log_path, 400);
+        let tail_suffix = if tail.is_empty() {
+            String::new()
+        } else {
+            format!("；试跑日志尾部：{tail}")
+        };
+        if let Some(exited) = early_exit_msg {
+            return Err(format!("安全试跑失败：{exited}{tail_suffix}"));
+        }
+        Err(format!(
+            "安全试跑在 {} 秒内未通过 /api/health（{last_probe_err}）{tail_suffix}",
+            HOT_UPDATE_TRIAL_TIMEOUT.as_secs()
+        ))
+    }
+
+    fn build_trial_command(&self, candidate_path: &Path, trial_port: u16) -> Command {
+        #[cfg(test)]
+        if let Some(ref hook) = self.test_command_hook {
+            return hook(candidate_path, trial_port, true);
+        }
+        let mut cmd = Command::new(candidate_path);
+        cmd.args([
+            "serve",
+            "--data",
+            &self.config.paths.data_dir,
+            "--host",
+            LOOPBACK_HOST,
+            "--port",
+            &trial_port.to_string(),
+        ]);
+        cmd.current_dir(&self.config.paths.exe_dir);
+        cmd
+    }
+
+    fn wait_backend_ready_strict(&self, port: u16, timeout: Duration) -> Result<(), String> {
+        let deadline = Instant::now() + timeout;
+        let mut last_err = String::from("主服务尚未响应 /api/health");
+        while Instant::now() < deadline {
+            if self.stopping.load(Ordering::SeqCst) {
+                return Err("壳子正在退出".to_string());
+            }
+            match probe_strict_health(port) {
+                Ok(_) => return Ok(()),
+                Err(err) => last_err = err,
+            }
+            if self.has_owned_child_exited() {
+                return Err("新版主服务进程在就绪前提前退出".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        Err(last_err)
+    }
+
+    fn watch_loop(self: Arc<Self>) {
+        let port = self.config.port;
+        let mut backoff = Duration::from_millis(800);
+        let mut last_programs_sig = String::new();
+        let mut last_update_check = Instant::now();
+
+        // 若启动前 updates/ 已有待应用热更新，优先安全试跑并换版后再正式拉起主服务。
+        let _ = self.check_hot_update_now();
+
+        // 若启动时本机回环尚未运行主服务，立即静默拉起。
+        if probe_health(port).is_err() {
+            if let Err(err) = self.spawn_backend(port) {
+                self.set_error_state(port, err);
+            }
+        }
+
+        // 启动初期高频轮询 `/api/health` 等待就绪（最长约 12 秒），之后进入平稳守护周期。
+        let startup_deadline = Instant::now() + Duration::from_secs(12);
+        while !self.stopping.load(Ordering::SeqCst) {
+            if self.updating.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+
+            if last_update_check.elapsed() >= HOT_UPDATE_SCAN_INTERVAL {
+                last_update_check = Instant::now();
+                let _ = self.check_hot_update_now();
+            }
+
+            let current_port = resolve_effective_port(self.config.cli_port, &self.config.config_file_path);
+            let snapshot = self.poll_once(current_port);
+            let prog_sig = serde_json::to_string(&snapshot.programs).unwrap_or_default();
+            if prog_sig != last_programs_sig {
+                last_programs_sig = prog_sig;
+                (self.on_programs_changed)(snapshot.programs.clone());
+            }
+
+            if snapshot.health_ok {
+                backoff = Duration::from_millis(800);
+                std::thread::sleep(Duration::from_millis(2200));
+                continue;
+            }
+
+            // 检查自有子进程是否意外退出；若已退出且未停机则按退避策略自动拉起。
+            let child_exited = self.has_owned_child_exited();
+            if child_exited && Instant::now() >= startup_deadline && !self.updating.load(Ordering::SeqCst) {
+                if let Err(err) = self.spawn_backend(current_port) {
+                    self.set_error_state(current_port, err);
+                }
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_secs(8));
+                continue;
+            }
+
+            let wait_step = if Instant::now() < startup_deadline {
+                Duration::from_millis(300)
+            } else {
+                Duration::from_millis(1800)
+            };
+            std::thread::sleep(wait_step);
+        }
+    }
+
+    fn has_owned_child_exited(&self) -> bool {
+        let Ok(mut guard) = self.child.lock() else {
+            return false;
+        };
+        let Some(ref mut child) = *guard else {
+            return true;
+        };
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => {
+                *guard = None;
+                true
+            }
+            Ok(None) => false,
+        }
+    }
+
+    fn terminate_owned_child_and_wait(&self, port: u16) -> bool {
+        let taken = self.child.lock().ok().and_then(|mut g| g.take());
+        let Some(child) = taken else {
+            return false;
+        };
+        terminate_and_drain_child(child);
+        #[cfg(test)]
+        if let Some(ref hook) = self.test_terminate_hook {
+            hook(port);
+        }
+        #[cfg(not(test))]
+        let _ = port;
+        true
+    }
+
+    fn spawn_backend(&self, port: u16) -> Result<(), String> {
+        // 防产生双份 jimubotsData：拉起后端前先建好唯一 data_dir，显式传绝对 --data 且锁定 CWD=exe_dir。
+        fs::create_dir_all(&self.config.data_dir_path).map_err(|err| {
+            format!(
+                "创建唯一数据目录失败：{} ({err})",
+                self.config.paths.data_dir
+            )
+        })?;
+
+        let target = self.current_backend_target();
+        let mut command = match &target {
+            BackendTarget::Binary(bin_path) => {
+                eprintln!(
+                    "[jimubots-shell] spawn backend binary={} cwd={} --data {} --port {}",
+                    clean_path_string(bin_path),
+                    self.config.paths.exe_dir,
+                    self.config.paths.data_dir,
+                    port
+                );
+                #[cfg(test)]
+                if let Some(ref hook) = self.test_command_hook {
+                    hook(bin_path, port, false)
+                } else {
+                    let mut cmd = Command::new(bin_path);
+                    cmd.args([
+                        "serve",
+                        "--data",
+                        &self.config.paths.data_dir,
+                        "--port",
+                        &port.to_string(),
+                    ]);
+                    cmd.current_dir(&self.config.paths.exe_dir);
+                    cmd
+                }
+                #[cfg(not(test))]
+                {
+                    let mut cmd = Command::new(bin_path);
+                    cmd.args([
+                        "serve",
+                        "--data",
+                        &self.config.paths.data_dir,
+                        "--port",
+                        &port.to_string(),
+                    ]);
+                    cmd.current_dir(&self.config.paths.exe_dir);
+                    cmd
+                }
+            }
+            BackendTarget::DevBun {
+                bun_bin,
+                repo_root,
+                entry_ts,
+            } => {
+                eprintln!(
+                    "[jimubots-shell] spawn backend dev-bun={} entry={} cwd={} --data {} --port {}",
+                    bun_bin,
+                    clean_path_string(entry_ts),
+                    clean_path_string(repo_root),
+                    self.config.paths.data_dir,
+                    port
+                );
+                #[cfg(test)]
+                if let Some(ref hook) = self.test_command_hook {
+                    hook(entry_ts, port, false)
+                } else {
+                    let mut cmd = Command::new(bun_bin);
+                    cmd.args([
+                        &clean_path_string(entry_ts),
+                        "serve",
+                        "--data",
+                        &self.config.paths.data_dir,
+                        "--port",
+                        &port.to_string(),
+                    ]);
+                    cmd.current_dir(repo_root);
+                    cmd
+                }
+                #[cfg(not(test))]
+                {
+                    let mut cmd = Command::new(bun_bin);
+                    cmd.args([
+                        &clean_path_string(entry_ts),
+                        "serve",
+                        "--data",
+                        &self.config.paths.data_dir,
+                        "--port",
+                        &port.to_string(),
+                    ]);
+                    cmd.current_dir(repo_root);
+                    cmd
+                }
+            }
+            BackendTarget::Missing(reason) => return Err(reason.clone()),
+        };
+
+        if let Some(logs_dir) = self.config.log_file_path.parent() {
+            let _ = fs::create_dir_all(logs_dir);
+        }
+        let mut log_file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.config.log_file_path)
+            .map_err(|err| format!("无法打开后端日志文件：{} ({err})", self.config.paths.log_file))?;
+        let _ = writeln!(
+            log_file,
+            "[jimubots-shell] spawn mode={} target={} cwd={} args=[serve --data {} --port {}]",
+            target.launch_mode(),
+            target.display_path(),
+            self.config.paths.exe_dir,
+            self.config.paths.data_dir,
+            port
+        );
+        let stderr_file = log_file
+            .try_clone()
+            .map_err(|err| format!("无法复用日志文件句柄：{err}"))?;
+
+        apply_no_window_flag(&mut command);
+        command
+            .env("JIMUBOTS_SUPERVISED", "1")
+            .env("TEMP", &self.config.paths.tmp_dir)
+            .env("TMP", &self.config.paths.tmp_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(stderr_file));
+
+        let spawned = JobChild::spawn(&mut command)?;
+        let pid = spawned.pid();
+        if let Ok(mut guard) = self.child.lock() {
+            *guard = Some(spawned);
+        }
+        if let Ok(mut st) = self.status.lock() {
+            st.state = "starting".to_string();
+            st.port = port;
+            st.base_url = format!("http://{LOOPBACK_HOST}:{port}");
+            st.launch_mode = target.launch_mode().to_string();
+            st.backend_path = target.display_path();
+            st.backend_pid = Some(pid);
+            st.managed_by_shell = true;
+            st.last_error = None;
+        }
+        Ok(())
+    }
+
+    fn set_error_state(&self, port: u16, err: String) {
+        let updated = {
+            let Ok(mut st) = self.status.lock() else {
+                return;
+            };
+            st.state = "error".to_string();
+            st.port = port;
+            st.base_url = format!("http://{LOOPBACK_HOST}:{port}");
+            st.health_ok = false;
+            st.last_error = Some(err);
+            st.clone()
+        };
+        (self.on_status_changed)(updated);
+    }
+
+    fn poll_once(&self, port: u16) -> SupervisorStatus {
+        let base_url = format!("http://{LOOPBACK_HOST}:{port}");
+        let health_res = probe_health(port);
+        let active_target = self.current_backend_target();
+        let (owned_pid, managed_by_shell) = self
+            .child
+            .lock()
+            .ok()
+            .and_then(|mut g| {
+                if let Some(ref mut c) = *g {
+                    if matches!(c.try_wait(), Ok(None)) {
+                        return Some((Some(c.pid()), true));
+                    }
+                }
+                None
+            })
+            .unwrap_or((None, false));
+
+        let (health_ok, backend_version, backend_engine, programs_available, programs, state, last_error) =
+            match health_res {
+                Ok(h) => {
+                    let (prog_ok, progs) = match fetch_programs(port, &base_url) {
+                        Ok(res) => res,
+                        Err(_) => (false, Vec::new()),
+                    };
+                    let state_str = if h.ok { "ready" } else { "degraded" }.to_string();
+                    (h.ok, h.version, h.engine, prog_ok, progs, state_str, None)
+                }
+                Err(err) => {
+                    let state_str = if owned_pid.is_some() {
+                        "starting".to_string()
+                    } else if matches!(active_target, BackendTarget::Missing(_)) {
+                        "missing".to_string()
+                    } else {
+                        "offline".to_string()
+                    };
+                    let err_msg = if owned_pid.is_some() { None } else { Some(err) };
+                    (false, None, None, false, Vec::new(), state_str, err_msg)
+                }
+            };
+
+        let snapshot = {
+            let mut st = self.status.lock().expect("supervisor status mutex");
+            st.port = port;
+            st.base_url = base_url;
+            st.launch_mode = active_target.launch_mode().to_string();
+            st.backend_path = active_target.display_path();
+            st.backend_pid = owned_pid;
+            st.managed_by_shell = managed_by_shell;
+            st.health_ok = health_ok;
+            st.backend_version = backend_version;
+            st.backend_engine = backend_engine;
+            st.programs_available = programs_available;
+            st.programs = programs;
+            st.state = state;
+            if st.last_error.is_none() || health_ok {
+                st.last_error = last_error;
+            }
+            st.clone()
+        };
+
+        (self.on_status_changed)(snapshot.clone());
+        snapshot
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_test_dir(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "jimubots-shell-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).expect("create temp test dir");
+        base
+    }
+
+    #[test]
+    fn parse_cli_args_handles_data_port_tray_and_rejects_traversal() {
+        let args = vec![
+            "--data".to_string(),
+            "customData".to_string(),
+            "--port=30188".to_string(),
+            "--tray".to_string(),
+        ];
+        let parsed = parse_cli_args(&args).expect("valid args");
+        assert_eq!(parsed.data_dir, Some(PathBuf::from("customData")));
+        assert_eq!(parsed.port, Some(30188));
+        assert!(parsed.tray_only);
+
+        let bad_traversal = vec!["--data".to_string(), "../escape".to_string()];
+        assert!(parse_cli_args(&bad_traversal).is_err());
+
+        let bad_port = vec!["--port".to_string(), "0".to_string()];
+        assert!(parse_cli_args(&bad_port).is_err());
+    }
+
+    #[test]
+    fn resolve_data_dir_respects_priority_and_rejects_parent_dir() {
+        let exe_dir = PathBuf::from("/opt/jimubots");
+        let cwd = PathBuf::from("/work");
+
+        // 1. CLI --data 优先
+        let d1 = resolve_data_dir(Some(Path::new("myData")), Some("envData"), &exe_dir, &cwd)
+            .expect("cli data");
+        assert_eq!(d1, cwd.join("myData"));
+
+        // 2. 其次环境变量
+        let d2 = resolve_data_dir(None, Some("envData"), &exe_dir, &cwd).expect("env data");
+        assert_eq!(d2, cwd.join("envData"));
+
+        // 3. 默认同级 jimubotsData
+        let d3 = resolve_data_dir(None, None, &exe_dir, &cwd).expect("default sibling data");
+        assert_eq!(d3, exe_dir.join("jimubotsData"));
+
+        // 4. 拦截目录穿越
+        assert!(resolve_data_dir(Some(Path::new("a/../b")), None, &exe_dir, &cwd).is_err());
+
+        // 5. 从 <root>/source/jimubots/dist/ 无参双击启动且同级无 config.yaml 时，自动发现 <root>/AIJMBots/jimubotsData
+        let tmp_root = temp_test_dir("resolve-data-ancestor");
+        let dist_dir = tmp_root.join("source").join("jimubots").join("dist");
+        let real_data = tmp_root.join("AIJMBots").join("jimubotsData");
+        fs::create_dir_all(&dist_dir).expect("create dist dir");
+        fs::create_dir_all(&real_data).expect("create real data dir");
+        fs::write(real_data.join("config.yaml"), "server:\n  port: 30186\n").expect("write cfg");
+        let discovered = resolve_data_dir(None, None, &dist_dir, &dist_dir).expect("discover ancestor data");
+        assert_eq!(discovered, real_data);
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn parse_port_from_config_yaml_handles_comments_quotes_and_overrides() {
+        let yaml = "\u{feff}# 注释\r\nserver:\r\n  host: 127.0.0.1\r\n  port: \"30189\" # 行尾注释\r\nports:\r\n  memory: 30187\r\n";
+        assert_eq!(parse_port_from_config_yaml(yaml), Some(30189));
+
+        let inline_yaml = "server: { host: 127.0.0.1, port: 30187 }\n";
+        assert_eq!(parse_port_from_config_yaml(inline_yaml), Some(30187));
+
+        let temp_dir = temp_test_dir("cfg-port");
+        let cfg_path = temp_dir.join("config.yaml");
+        fs::write(&cfg_path, "server:\n  port: 30188\n").expect("write config.yaml");
+
+        assert_eq!(resolve_effective_port(None, &cfg_path), 30188);
+        assert_eq!(resolve_effective_port(Some(30185), &cfg_path), 30185);
+        assert_eq!(
+            resolve_effective_port(None, &temp_dir.join("missing.yaml")),
+            DEFAULT_SERVER_PORT
+        );
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn parse_shell_control_port_from_config_yaml_supports_override_and_fallbacks() {
+        assert_eq!(DEFAULT_SHELL_CONTROL_PORT, 30185);
+
+        let yaml = "\u{feff}server:\r\n  port: 30186\r\nports:\r\n  shell: \"30195\" # 控制端口\r\n  server: 30186\r\n";
+        assert_eq!(parse_shell_control_port_from_config_yaml(yaml), Some(30195));
+
+        let inline_yaml = "ports: { shell: 30199, memory: 30187 }\n";
+        assert_eq!(parse_shell_control_port_from_config_yaml(inline_yaml), Some(30199));
+
+        // 嵌套在其他段内的 ports 不得污染顶层 ports.shell 解析
+        let nested_yaml = "providers:\n  magpie:\n    ports:\n      shell: 9999\nserver:\n  port: 30186\n";
+        assert_eq!(parse_shell_control_port_from_config_yaml(nested_yaml), None);
+
+        // 非法或 0 端口返回 None
+        assert_eq!(
+            parse_shell_control_port_from_config_yaml("ports:\n  shell: 0\n"),
+            None
+        );
+        assert_eq!(
+            parse_shell_control_port_from_config_yaml("ports:\n  shell: invalid\n"),
+            None
+        );
+
+        let temp_dir = temp_test_dir("cfg-shell-port");
+        let cfg_path = temp_dir.join("config.yaml");
+        fs::write(&cfg_path, "ports:\n  shell: 30191\n").expect("write config.yaml");
+        assert_eq!(resolve_shell_control_port(&cfg_path), 30191);
+        assert_eq!(
+            resolve_shell_control_port(&temp_dir.join("missing.yaml")),
+            DEFAULT_SHELL_CONTROL_PORT
+        );
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn window_mode_dispatch_covers_detachable_embedded_and_external() {
+        assert_eq!(resolve_window_mode(Some("detachable")), WindowMode::Detachable);
+        assert_eq!(resolve_window_mode(Some("DETACHABLE")), WindowMode::Detachable);
+        assert_eq!(resolve_window_mode(Some("embedded")), WindowMode::Embedded);
+        assert_eq!(resolve_window_mode(Some("browser")), WindowMode::External);
+        assert_eq!(resolve_window_mode(Some("external")), WindowMode::External);
+        assert_eq!(resolve_window_mode(None), WindowMode::Detachable);
+
+        assert_eq!(
+            dispatch_window_mode(WindowMode::Detachable),
+            ProgramDispatchAction::OpenDetachedWindow
+        );
+        assert_eq!(
+            dispatch_window_mode(WindowMode::Embedded),
+            ProgramDispatchAction::FocusMainEmbedded
+        );
+        assert_eq!(
+            dispatch_window_mode(WindowMode::External),
+            ProgramDispatchAction::OpenStandaloneWindow
+        );
+    }
+
+    #[test]
+    fn program_window_label_is_deterministic_valid_and_collision_free() {
+        let l1 = build_program_window_label("workbench");
+        let l2 = build_program_window_label("workbench");
+        let l3 = build_program_window_label("积木AI工作台");
+        let l4 = build_program_window_label("积木记忆服务");
+
+        assert_eq!(l1, l2);
+        assert_ne!(l1, "main");
+        assert_ne!(l3, l4);
+        for label in [&l1, &l3, &l4] {
+            assert!(label.starts_with("prog-"));
+            assert!(label
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+        }
+    }
+
+    #[test]
+    fn validate_loopback_url_enforces_local_only() {
+        assert!(validate_loopback_url("http://127.0.0.1:30184/").is_ok());
+        assert!(validate_loopback_url("http://localhost:30186/#/tasks").is_ok());
+        assert!(validate_loopback_url("http://[::1]:30184/").is_ok());
+
+        assert!(validate_loopback_url("https://example.com/").is_err());
+        assert!(validate_loopback_url("http://192.168.1.10:30184/").is_err());
+        assert!(validate_loopback_url("javascript:alert(1)").is_err());
+        assert!(validate_loopback_url("http://user@127.0.0.1:30184/").is_err());
+    }
+
+    #[test]
+    fn parse_programs_json_supports_detachable_workbench_and_relative_ui() {
+        let json = r#"{
+            "programs": [
+                {
+                    "name": "workbench",
+                    "title": "积木AI工作台（清单版）",
+                    "state": "ready",
+                    "window_mode": "detachable",
+                    "url": "http://127.0.0.1:30184/",
+                    "port": 30184
+                },
+                {
+                    "name": "memory",
+                    "title": "记忆服务",
+                    "state": "ready",
+                    "windowMode": "embedded",
+                    "ui": "/programs/memory/"
+                }
+            ]
+        }"#;
+        let list = parse_programs_json(json, "http://127.0.0.1:30186").expect("parse programs");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].state, "ready");
+        assert_eq!(list[0].window_mode, WindowMode::Detachable);
+        assert_eq!(list[0].url.as_deref(), Some("http://127.0.0.1:30184/"));
+        assert_eq!(list[1].window_mode, WindowMode::Embedded);
+        assert_eq!(
+            list[1].url.as_deref(),
+            Some("http://127.0.0.1:30186/programs/memory/")
+        );
+    }
+
+    #[test]
+    fn parse_programs_json_reads_status_and_state_and_dual_mode_fields() {
+        let json = r#"{
+            "programs": [
+                {
+                    "name": "frpc",
+                    "title": "FRPC 内网穿透",
+                    "status": "running",
+                    "mode": "managed",
+                    "controllable": true,
+                    "windowMode": "detachable",
+                    "url": "http://127.0.0.1:7400/"
+                },
+                {
+                    "name": "aobb-console",
+                    "title": "AOBB 控制台",
+                    "status": "unhealthy",
+                    "mode": "external_probe",
+                    "windowMode": "external",
+                    "url": "http://127.0.0.1:30098/"
+                },
+                {
+                    "name": "legacy",
+                    "title": "兼容旧字段",
+                    "state": "stopped",
+                    "url": "http://127.0.0.1:30184/"
+                }
+            ]
+        }"#;
+        let list = parse_programs_json(json, "http://127.0.0.1:30186").expect("parse programs");
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].state, "running");
+        assert_eq!(list[0].mode, "managed");
+        assert!(list[0].controllable);
+
+        assert_eq!(list[1].state, "unhealthy");
+        assert_eq!(list[1].mode, "external_probe");
+        assert!(!list[1].controllable);
+        assert_eq!(list[1].window_mode, WindowMode::External);
+
+        assert_eq!(list[2].state, "stopped");
+        assert_eq!(list[2].mode, "managed");
+        assert!(list[2].controllable);
+    }
+
+    #[test]
+    fn discover_backend_target_prefers_runtime_over_root_and_reports_both_missing() {
+        let temp_dir = temp_test_dir("backend-discovery");
+        // TEMP 位于仓内 cache/tmp 时，构建 >7 层隔离深度以确保缺失态测试不会向上穿透命中仓库自身的 src/Main.ts
+        let isolated_root = temp_dir
+            .join("l1")
+            .join("l2")
+            .join("l3")
+            .join("l4")
+            .join("l5")
+            .join("l6")
+            .join("l7")
+            .join("l8");
+        let exe_dir = isolated_root.join("dist");
+        let runtime_dir = exe_dir.join("runtime");
+        let isolated_cwd = isolated_root.join("isolated");
+        let src_dir = isolated_root.join("src");
+        fs::create_dir_all(&exe_dir).expect("mkdir dist");
+        fs::create_dir_all(&isolated_cwd).expect("mkdir isolated");
+
+        // 1. 既无 runtime 也无根目录二进制且无 src/Main.ts 时，Missing 错误必须同时列出两处探测路径
+        let exe_name = expected_backend_binary_name();
+        let expected_runtime_bin = runtime_dir.join(&exe_name);
+        let expected_root_bin = exe_dir.join(&exe_name);
+        match discover_backend_target(&exe_dir, &isolated_cwd) {
+            BackendTarget::Missing(reason) => {
+                assert!(reason.contains("runtime"), "Missing must mention runtime path: {reason}");
+                assert!(
+                    reason.contains(&clean_path_string(&expected_runtime_bin)),
+                    "Missing must list runtime probed path: {reason}"
+                );
+                assert!(
+                    reason.contains(&clean_path_string(&expected_root_bin)),
+                    "Missing must list root probed path: {reason}"
+                );
+            }
+            other => panic!("expected Missing target, got {other:?}"),
+        }
+
+        // 2. 存在开发态 src/Main.ts 但无二进制时回退 DevBun
+        fs::create_dir_all(&src_dir).expect("mkdir src");
+        fs::write(src_dir.join("Main.ts"), "// dev").expect("write Main.ts");
+        let dev = discover_backend_target(&exe_dir, &isolated_root);
+        assert!(matches!(dev, BackendTarget::DevBun { .. }));
+
+        // 3. 兼容回退：根目录存在 jimubots-server(.exe) 时优先于 DevBun
+        fs::write(&expected_root_bin, b"legacy-root-stub").expect("write root binary stub");
+        let legacy = discover_backend_target(&exe_dir, &isolated_root);
+        assert_eq!(legacy, BackendTarget::Binary(expected_root_bin.clone()));
+
+        // 4. 新布局优先：runtime/jimubots-server(.exe) 存在时优先级最高，覆盖根目录旧版与 DevBun
+        fs::create_dir_all(&runtime_dir).expect("mkdir runtime");
+        fs::write(&expected_runtime_bin, b"runtime-stub").expect("write runtime binary stub");
+        let runtime = discover_backend_target(&exe_dir, &isolated_root);
+        assert_eq!(runtime, BackendTarget::Binary(expected_runtime_bin));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn discover_bun_executable_falls_back_to_node_modules_bun_bin() {
+        let temp_dir = temp_test_dir("bun-discovery");
+        let npm_global_dir = temp_dir.join("npm-global");
+        let bun_bin_dir = npm_global_dir.join("node_modules").join("bun").join("bin");
+        fs::create_dir_all(&bun_bin_dir).expect("mkdir bun bin");
+
+        // 模拟 Windows npm 全局目录仅提供 bun.cmd，真实可执行位于 node_modules/bun/bin/bun(.exe)
+        fs::write(npm_global_dir.join("bun.cmd"), "@echo off\r\n").expect("write bun.cmd");
+        let real_bun = bun_bin_dir.join(format!("bun{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&real_bun, b"bun-binary").expect("write real bun");
+
+        let joined_path = std::env::join_paths([&npm_global_dir]).expect("join PATH");
+        let found = discover_bun_executable_from_paths(Some(joined_path.as_os_str()), &[], None);
+        assert_eq!(found, clean_path_string(&real_bun));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    struct MockPortEntry {
+        stop: Arc<AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    struct MockPortRegistry {
+        ports: Mutex<std::collections::HashMap<u16, MockPortEntry>>,
+    }
+
+    impl MockPortRegistry {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                ports: Mutex::new(std::collections::HashMap::new()),
+            })
+        }
+
+        fn reserve_free_port() -> u16 {
+            let listener = TcpListener::bind((LOOPBACK_HOST, 0)).expect("bind ephemeral port");
+            listener.local_addr().expect("local addr").port()
+        }
+
+        fn start_http(&self, port: u16, status_line: &'static str, body: String) {
+            self.stop_http(port);
+            let listener = TcpListener::bind((LOOPBACK_HOST, port)).expect("bind mock http port");
+            listener.set_nonblocking(true).expect("set nonblocking");
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_flag = Arc::clone(&stop);
+            let handle = std::thread::spawn(move || {
+                while !stop_flag.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                            let mut buf = [0u8; 1024];
+                            let _ = stream.read(&mut buf);
+                            let response = format!(
+                                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(response.as_bytes());
+                            let _ = stream.flush();
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            if let Ok(mut map) = self.ports.lock() {
+                map.insert(
+                    port,
+                    MockPortEntry {
+                        stop,
+                        handle: Some(handle),
+                    },
+                );
+            }
+        }
+
+        fn stop_http(&self, port: u16) {
+            let entry = self.ports.lock().ok().and_then(|mut map| map.remove(&port));
+            if let Some(mut item) = entry {
+                item.stop.store(true, Ordering::Release);
+                if let Some(handle) = item.handle.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
+
+        fn stop_all(&self) {
+            let keys: Vec<u16> = self
+                .ports
+                .lock()
+                .map(|m| m.keys().copied().collect())
+                .unwrap_or_default();
+            for port in keys {
+                self.stop_http(port);
+            }
+        }
+    }
+
+    impl Drop for MockPortRegistry {
+        fn drop(&mut self) {
+            self.stop_all();
+        }
+    }
+
+    fn dummy_child_command(should_crash: bool) -> Command {
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new("cmd.exe");
+            if should_crash {
+                cmd.args(["/d", "/c", "exit 1"]);
+            } else {
+                cmd.args(["/d", "/c", "ping -n 15 127.0.0.1 >nul"]);
+            }
+            cmd
+        }
+        #[cfg(not(windows))]
+        {
+            let mut cmd = Command::new("/bin/sh");
+            if should_crash {
+                cmd.args(["-c", "exit 1"]);
+            } else {
+                cmd.args(["-c", "sleep 15"]);
+            }
+            cmd
+        }
+    }
+
+    fn make_test_supervisor(
+        root: &Path,
+        main_port: u16,
+        trial_port: u16,
+        cmd_hook: Option<TestCommandHook>,
+        term_hook: Option<TestTerminateHook>,
+    ) -> Arc<BackendSupervisor> {
+        let exe_dir = root.join("dist");
+        let runtime_dir = exe_dir.join("runtime");
+        let data_dir = root.join("jimubotsData");
+        let updates_dir = data_dir.join(UPDATES_DIR_NAME);
+        let cache_dir = data_dir.join("cache");
+        let webview2_dir = cache_dir.join("webview2");
+        let tmp_dir = cache_dir.join("tmp");
+        let xdg_dir = cache_dir.join("xdg");
+        let logs_dir = data_dir.join("logs");
+        for dir in [
+            &exe_dir,
+            &runtime_dir,
+            &data_dir,
+            &updates_dir,
+            &webview2_dir,
+            &tmp_dir,
+            &xdg_dir,
+            &logs_dir,
+        ] {
+            fs::create_dir_all(dir).expect("mkdir test layout");
+        }
+        let target_bin = runtime_dir.join(expected_backend_binary_name());
+        let config_path = data_dir.join(CONFIG_FILE_NAME);
+        fs::write(&config_path, format!("server:\n  host: 127.0.0.1\n  port: {main_port}\n"))
+            .expect("write test config.yaml");
+
+        let paths = PortablePaths {
+            exe_dir: clean_path_string(&exe_dir),
+            data_dir: clean_path_string(&data_dir),
+            updates_dir: clean_path_string(&updates_dir),
+            config_path: clean_path_string(&config_path),
+            webview2_dir: clean_path_string(&webview2_dir),
+            tmp_dir: clean_path_string(&tmp_dir),
+            xdg_cache_dir: clean_path_string(&xdg_dir),
+            xdg_data_dir: clean_path_string(&xdg_dir),
+            xdg_config_dir: clean_path_string(&xdg_dir),
+            log_file: clean_path_string(&logs_dir.join("shell-backend.log")),
+            zero_c_drive_verified: true,
+            zero_c_drive_warnings: Vec::new(),
+        };
+        let cfg = ShellConfig {
+            paths,
+            data_dir_path: data_dir,
+            updates_dir_path: updates_dir,
+            config_file_path: config_path,
+            webview2_dir_path: webview2_dir,
+            log_file_path: logs_dir.join("shell-backend.log"),
+            cli_port: Some(main_port),
+            port: main_port,
+            control_port: DEFAULT_SHELL_CONTROL_PORT,
+            trial_port,
+            tray_only: true,
+            backend_target: BackendTarget::Binary(target_bin),
+        };
+
+        let sup = BackendSupervisor::new_without_thread(cfg, Box::new(|_| {}), Box::new(|_| {}));
+        // 通过内部可变场注入测试子进程与端口清理钩子
+        let mut sup = sup;
+        let inner = Arc::get_mut(&mut sup).expect("unique supervisor arc");
+        inner.test_command_hook = cmd_hook;
+        inner.test_terminate_hook = term_hook;
+        sup
+    }
+
+    fn write_pending_update(updates_dir: &Path, payload: &[u8], override_sha: Option<&str>, build_id: &str) {
+        let bin_name = expected_backend_binary_name();
+        let bin_path = updates_dir.join(&bin_name);
+        fs::write(&bin_path, payload).expect("write candidate binary");
+        let sha = match override_sha {
+            Some(s) => s.to_string(),
+            None => compute_file_sha256(&bin_path).expect("sha256"),
+        };
+        let manifest = PendingUpdateManifest {
+            binary_name: bin_name,
+            sha256: sha,
+            version: "0.8.1".to_string(),
+            build_id: build_id.to_string(),
+            size_bytes: Some(payload.len() as u64),
+            created_at: Some("2026-11-24T13:30:00Z".to_string()),
+        };
+        let json = serde_json::to_string_pretty(&manifest).expect("serialize manifest");
+        fs::write(updates_dir.join(PENDING_MANIFEST_FILE), json).expect("write pending.json");
+    }
+
+    #[test]
+    fn probe_strict_health_requires_http_200_and_ok_true() {
+        let registry = MockPortRegistry::new();
+
+        let p_ok = MockPortRegistry::reserve_free_port();
+        registry.start_http(p_ok, "200 OK", r#"{"ok":true,"version":"0.8.1"}"#.to_string());
+        assert!(probe_strict_health(p_ok).is_ok());
+
+        let p_false = MockPortRegistry::reserve_free_port();
+        registry.start_http(p_false, "200 OK", r#"{"ok":false}"#.to_string());
+        assert!(probe_strict_health(p_false).is_err());
+
+        let p_missing_ok = MockPortRegistry::reserve_free_port();
+        registry.start_http(p_missing_ok, "200 OK", r#"{"version":"0.8.1"}"#.to_string());
+        assert!(probe_strict_health(p_missing_ok).is_err());
+
+        let p_500 = MockPortRegistry::reserve_free_port();
+        registry.start_http(p_500, "500 Internal Server Error", r#"{"ok":true}"#.to_string());
+        assert!(probe_strict_health(p_500).is_err());
+
+        registry.stop_all();
+    }
+
+    #[test]
+    fn hot_update_sha256_passes_and_blocks_tampered_or_traversal_manifest() {
+        let root = temp_test_dir("hot-sha256");
+        let main_port = MockPortRegistry::reserve_free_port();
+        let trial_port = MockPortRegistry::reserve_free_port();
+        let sup = make_test_supervisor(&root, main_port, trial_port, None, None);
+        let updates_dir = &sup.config.updates_dir_path;
+
+        // 1. 合法二进制与 SHA-256 校验通过
+        let payload = b"JIMUBOTS_SERVER_V081_CLEAN_PAYLOAD";
+        let bin_path = updates_dir.join(expected_backend_binary_name());
+        fs::write(&bin_path, payload).expect("write clean payload");
+        let sha = compute_file_sha256(&bin_path).expect("compute sha");
+        let valid_manifest = PendingUpdateManifest {
+            binary_name: expected_backend_binary_name(),
+            sha256: sha.clone(),
+            version: "0.8.1".to_string(),
+            build_id: "build-ok-1".to_string(),
+            size_bytes: Some(payload.len() as u64),
+            created_at: None,
+        };
+        assert_eq!(validate_pending_manifest(&valid_manifest, &bin_path).expect("valid"), sha);
+
+        // 2. 目录穿越 binaryName 必须拦截
+        let mut traversal_manifest = valid_manifest.clone();
+        traversal_manifest.binary_name = "../evil.exe".to_string();
+        assert!(validate_pending_manifest(&traversal_manifest, &bin_path).is_err());
+
+        // 3. 篡改文件字节后，check_hot_update_now 必须拦截并落盘 last-error.txt + 重命名 failed.json 防死循环
+        write_pending_update(updates_dir, b"ORIGINAL_BYTES", None, "build-tamper-1");
+        fs::write(&bin_path, b"TAMPERED_BYTES").expect("tamper binary");
+
+        let err = sup.check_hot_update_now().expect_err("tamper must be rejected");
+        assert!(err.contains("SHA-256") || err.contains("大小"), "unexpected err: {err}");
+        assert!(!updates_dir.join(PENDING_MANIFEST_FILE).exists(), "pending.json 必须被移走");
+        assert!(updates_dir.join(FAILED_MANIFEST_FILE).is_file(), "必须生成 failed.json 标记防死循环");
+        let last_err = fs::read_to_string(updates_dir.join(LAST_ERROR_FILE)).expect("read last-error.txt");
+        assert!(last_err.contains("build-tamper-1"));
+
+        // 二次检查直接无动作返回 Ok(false)，绝不死循环重试
+        assert_eq!(sup.check_hot_update_now().expect("no retry loop"), false);
+
+        sup.shutdown();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hot_update_trial_failure_keeps_old_running_and_marks_failed() {
+        let root = temp_test_dir("hot-trial-fail");
+        let main_port = MockPortRegistry::reserve_free_port();
+        let trial_port = MockPortRegistry::reserve_free_port();
+        let registry = MockPortRegistry::new();
+
+        let reg_cmd = Arc::clone(&registry);
+        let cmd_hook: TestCommandHook = Arc::new(move |_path, port, is_trial| {
+            if is_trial {
+                // 试跑进程立刻崩溃退出，不启动 30189 健康接口
+                dummy_child_command(true)
+            } else {
+                reg_cmd.start_http(port, "200 OK", r#"{"ok":true,"version":"0.8.0"}"#.to_string());
+                dummy_child_command(false)
+            }
+        });
+        let reg_term = Arc::clone(&registry);
+        let term_hook: TestTerminateHook = Arc::new(move |port| {
+            reg_term.stop_http(port);
+        });
+
+        let sup = make_test_supervisor(&root, main_port, trial_port, Some(cmd_hook), Some(term_hook));
+        let target_path = sup.target_binary_path();
+        fs::write(&target_path, b"OLD_SERVER_V080").expect("write old server");
+        sup.spawn_backend(main_port).expect("start old backend");
+        let old_pid = sup.snapshot().backend_pid.expect("old pid");
+        assert!(probe_strict_health(main_port).is_ok());
+
+        write_pending_update(&sup.config.updates_dir_path, b"BROKEN_TRIAL_V081", None, "build-trial-fail");
+
+        let err = sup.check_hot_update_now().expect_err("trial failure must abort swap");
+        assert!(err.contains("安全试跑失败"), "unexpected err: {err}");
+        // 旧版主服务进程完全不受影响且磁盘二进制未被替换
+        assert_eq!(sup.snapshot().backend_pid, Some(old_pid));
+        assert!(probe_strict_health(main_port).is_ok());
+        assert_eq!(fs::read(&target_path).expect("old binary intact"), b"OLD_SERVER_V080");
+        assert!(!append_file_suffix(&target_path, ".prev").exists());
+        assert!(!sup.config.updates_dir_path.join(PENDING_MANIFEST_FILE).exists());
+        assert!(sup.config.updates_dir_path.join(FAILED_MANIFEST_FILE).is_file());
+        assert!(sup.config.updates_dir_path.join(LAST_ERROR_FILE).is_file());
+        assert_eq!(sup.snapshot().hot_update_state, "failed");
+        assert_eq!(sup.snapshot().hot_update_applied_seq, 0);
+
+        // 防死循环：再次调用直接返回 Ok(false)
+        assert_eq!(sup.check_hot_update_now().expect("no retry"), false);
+
+        sup.shutdown();
+        registry.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hot_update_trial_success_swaps_atomically_and_updates_status() {
+        let root = temp_test_dir("hot-swap-ok");
+        let main_port = MockPortRegistry::reserve_free_port();
+        let trial_port = MockPortRegistry::reserve_free_port();
+        let registry = MockPortRegistry::new();
+
+        let reg_cmd = Arc::clone(&registry);
+        let cmd_hook: TestCommandHook = Arc::new(move |bin_path, port, is_trial| {
+            let content = fs::read(bin_path).unwrap_or_default();
+            let ver = if content == b"NEW_SERVER_V081" { "0.8.1" } else { "0.8.0" };
+            let body = format!(r#"{{"ok":true,"version":"{ver}","engine":"fastify"}}"#);
+            let _ = is_trial;
+            reg_cmd.start_http(port, "200 OK", body);
+            dummy_child_command(false)
+        });
+        let reg_term = Arc::clone(&registry);
+        let term_hook: TestTerminateHook = Arc::new(move |port| {
+            reg_term.stop_http(port);
+        });
+
+        let sup = make_test_supervisor(&root, main_port, trial_port, Some(cmd_hook), Some(term_hook));
+        let target_path = sup.target_binary_path();
+        fs::write(&target_path, b"OLD_SERVER_V080").expect("write old server");
+        sup.spawn_backend(main_port).expect("spawn old backend");
+        assert_eq!(
+            probe_strict_health(main_port).expect("old healthy").version.as_deref(),
+            Some("0.8.0")
+        );
+
+        write_pending_update(&sup.config.updates_dir_path, b"NEW_SERVER_V081", None, "build-ok-081");
+
+        let swapped = sup.check_hot_update_now().expect("hot update succeeds");
+        assert!(swapped, "必须返回 Ok(true)");
+
+        // 校验旧版原子备份为 .prev，新版已原子落位且已拉起提供 v0.8.1 健康响应
+        assert_eq!(fs::read(&target_path).expect("new server file"), b"NEW_SERVER_V081");
+        assert_eq!(
+            fs::read(append_file_suffix(&target_path, ".prev")).expect(".prev backup"),
+            b"OLD_SERVER_V080"
+        );
+        assert!(!sup.config.updates_dir_path.join(PENDING_MANIFEST_FILE).exists());
+        assert!(!sup.config.updates_dir_path.join(expected_backend_binary_name()).exists());
+        assert!(!sup.config.updates_dir_path.join(FAILED_MANIFEST_FILE).exists());
+
+        let snap = sup.snapshot();
+        assert!(snap.health_ok);
+        assert_eq!(snap.backend_version.as_deref(), Some("0.8.1"));
+        assert_eq!(snap.hot_update_state, "applied");
+        assert_eq!(snap.hot_update_version.as_deref(), Some("0.8.1"));
+        assert_eq!(snap.hot_update_build_id.as_deref(), Some("build-ok-081"));
+        assert_eq!(snap.hot_update_applied_seq, 1);
+        assert_eq!(
+            probe_strict_health(main_port).expect("new healthy").version.as_deref(),
+            Some("0.8.1")
+        );
+
+        sup.shutdown();
+        registry.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hot_update_main_start_failure_rolls_back_prev_and_prevents_loop() {
+        let root = temp_test_dir("hot-rollback");
+        let main_port = MockPortRegistry::reserve_free_port();
+        let trial_port = MockPortRegistry::reserve_free_port();
+        let registry = MockPortRegistry::new();
+
+        let reg_cmd = Arc::clone(&registry);
+        let cmd_hook: TestCommandHook = Arc::new(move |bin_path, port, is_trial| {
+            let content = fs::read(bin_path).unwrap_or_default();
+            if is_trial {
+                // 试跑阶段通过，模拟主端口启动时才触发配置/端口异常崩溃
+                reg_cmd.start_http(port, "200 OK", r#"{"ok":true,"version":"0.8.2"}"#.to_string());
+                return dummy_child_command(false);
+            }
+            if content == b"BAD_ON_MAIN_V082" {
+                return dummy_child_command(true);
+            }
+            reg_cmd.start_http(port, "200 OK", r#"{"ok":true,"version":"0.8.0"}"#.to_string());
+            dummy_child_command(false)
+        });
+        let reg_term = Arc::clone(&registry);
+        let term_hook: TestTerminateHook = Arc::new(move |port| {
+            reg_term.stop_http(port);
+        });
+
+        let sup = make_test_supervisor(&root, main_port, trial_port, Some(cmd_hook), Some(term_hook));
+        let target_path = sup.target_binary_path();
+        fs::write(&target_path, b"OLD_SERVER_V080").expect("write old server");
+        sup.spawn_backend(main_port).expect("spawn old backend");
+
+        write_pending_update(&sup.config.updates_dir_path, b"BAD_ON_MAIN_V082", None, "build-rb-082");
+
+        let err = sup.check_hot_update_now().expect_err("main start failure must rollback");
+        assert!(err.contains("回滚"), "unexpected err: {err}");
+
+        // 校验已自动从 .prev 恢复旧版上线，且写明 last-error.txt 与 failed.json
+        assert_eq!(fs::read(&target_path).expect("restored old binary"), b"OLD_SERVER_V080");
+        assert_eq!(
+            probe_strict_health(main_port).expect("old restored online").version.as_deref(),
+            Some("0.8.0")
+        );
+        assert!(!sup.config.updates_dir_path.join(PENDING_MANIFEST_FILE).exists());
+        assert!(sup.config.updates_dir_path.join(FAILED_MANIFEST_FILE).is_file());
+        let err_txt = fs::read_to_string(sup.config.updates_dir_path.join(LAST_ERROR_FILE))
+            .expect("last-error.txt exists");
+        assert!(err_txt.contains("build-rb-082"));
+        assert_eq!(sup.snapshot().hot_update_state, "failed");
+        assert_eq!(sup.snapshot().hot_update_applied_seq, 0);
+
+        // 防死循环：再次扫描直接跳过
+        assert_eq!(sup.check_hot_update_now().expect("no retry loop"), false);
+
+        sup.shutdown();
+        registry.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn version_json_parsing_and_shell_version_follow_truth_source() {
+        assert_eq!(
+            parse_shell_version_from_json(r#"{"appVersion":"0.8.001","shellVersion":"0.8.001"}"#),
+            "0.8.001"
+        );
+        assert_eq!(
+            parse_shell_version_from_json("\u{feff}{\n  \"appVersion\": \"0.8.002\",\n  \"shellVersion\": \"v0.8.003\"\n}"),
+            "0.8.003"
+        );
+        assert_eq!(
+            parse_shell_version_from_json(r#"{"meta":{"shellVersion":"9.9.9"},"appVersion":"0.8.001"}"#),
+            DEFAULT_SHELL_VERSION
+        );
+        assert_eq!(parse_shell_version_from_json(r#"{"shellVersion":"   "}"#), DEFAULT_SHELL_VERSION);
+        assert_eq!(parse_shell_version_from_json("not-json"), DEFAULT_SHELL_VERSION);
+
+        let snapshot_json = include_str!(concat!(env!("OUT_DIR"), "/version_snapshot.json"));
+        assert_eq!(SHELL_VERSION, parse_shell_version_from_json(snapshot_json));
+
+        let repo_version_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("version.json");
+        if repo_version_path.is_file() {
+            let raw = fs::read_to_string(&repo_version_path).expect("read repo version.json");
+            assert_eq!(SHELL_VERSION, parse_shell_version_from_json(&raw));
+        }
+    }
+
+    #[test]
+    fn format_window_title_and_parse_health_json_work_consistently() {
+        assert_eq!(format_window_title("0.8.001"), "积木AI v0.8.001");
+        assert_eq!(format_window_title(" v0.8.002 "), "积木AI v0.8.002");
+        assert_eq!(format_window_title(""), format!("积木AI v{SHELL_VERSION}"));
+
+        let parsed = parse_health_json(
+            200,
+            r#"{"ok":true,"version":"0.8.002","engine":"fastify"}"#,
+        )
+        .expect("valid health json");
+        assert!(parsed.ok);
+        assert!(parsed.explicit_ok_true);
+        assert_eq!(parsed.version.as_deref(), Some("0.8.002"));
+        assert_eq!(parsed.engine.as_deref(), Some("fastify"));
+
+        let empty_ver = parse_health_json(200, r#"{"ok":true,"version":"  "}"#).expect("empty ver");
+        assert_eq!(empty_ver.version, None);
+
+        assert!(parse_health_json(503, r#"{"ok":false}"#).is_err());
+    }
+
+    #[test]
+    fn hot_update_migrates_legacy_root_binary_into_runtime_and_cleans_root() {
+        let root = temp_test_dir("hot-migrate-runtime");
+        let main_port = MockPortRegistry::reserve_free_port();
+        let trial_port = MockPortRegistry::reserve_free_port();
+        let registry = MockPortRegistry::new();
+
+        let reg_cmd = Arc::clone(&registry);
+        let cmd_hook: TestCommandHook = Arc::new(move |bin_path, port, _is_trial| {
+            let content = fs::read(bin_path).unwrap_or_default();
+            let ver = if content == b"NEW_RUNTIME_V082" {
+                "0.8.2"
+            } else {
+                "0.8.0"
+            };
+            let body = format!(r#"{{"ok":true,"version":"{ver}","engine":"fastify"}}"#);
+            reg_cmd.start_http(port, "200 OK", body);
+            dummy_child_command(false)
+        });
+        let reg_term = Arc::clone(&registry);
+        let term_hook: TestTerminateHook = Arc::new(move |port| {
+            reg_term.stop_http(port);
+        });
+
+        let sup = make_test_supervisor(&root, main_port, trial_port, Some(cmd_hook), Some(term_hook));
+        let exe_dir = PathBuf::from(&sup.config.paths.exe_dir);
+        let runtime_dir = exe_dir.join("runtime");
+        let _ = fs::remove_dir_all(&runtime_dir);
+        let legacy_root_bin = exe_dir.join(expected_backend_binary_name());
+        fs::write(&legacy_root_bin, b"LEGACY_ROOT_V080").expect("write legacy root server");
+        sup.set_backend_target(BackendTarget::Binary(legacy_root_bin.clone()));
+        sup.spawn_backend(main_port).expect("spawn legacy root backend");
+
+        write_pending_update(
+            &sup.config.updates_dir_path,
+            b"NEW_RUNTIME_V082",
+            None,
+            "build-migrate-082",
+        );
+
+        let swapped = sup.check_hot_update_now().expect("hot update migration succeeds");
+        assert!(swapped);
+
+        let migrated_runtime_bin = runtime_dir.join(expected_backend_binary_name());
+        assert_eq!(
+            fs::read(&migrated_runtime_bin).expect("runtime server written"),
+            b"NEW_RUNTIME_V082"
+        );
+        assert!(
+            !legacy_root_bin.exists(),
+            "迁移成功后根目录旧版 server 必须自动清理"
+        );
+        assert_eq!(
+            fs::read(append_file_suffix(&migrated_runtime_bin, ".prev")).expect(".prev preserved in runtime"),
+            b"LEGACY_ROOT_V080"
+        );
+        assert!(!exe_dir.join("runtime").join("jimubotsData").exists());
+
+        sup.shutdown();
+        registry.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn macos_app_bundle_discovery_resolves_resources_and_sibling_runtime() {
+        assert_eq!(expected_backend_binary_name_for_windows(true), "jimubots-server.exe");
+        assert_eq!(expected_backend_binary_name_for_windows(false), "jimubots-server");
+
+        let root = temp_test_dir("macos-bundle-discovery");
+        let isolated_root = root.join("l1").join("l2").join("l3").join("l4").join("l5").join("l6").join("l7").join("l8");
+        let app_dir = isolated_root.join("JimuBots.app");
+        let macos_dir = app_dir.join("Contents").join("MacOS");
+        let resources_runtime = app_dir.join("Contents").join("Resources").join("runtime");
+        let portable_runtime = isolated_root.join("runtime");
+        let portable_data = isolated_root.join("jimubotsData");
+        let isolated_cwd = isolated_root.join("cwd");
+        for dir in [&macos_dir, &resources_runtime, &portable_runtime, &portable_data, &isolated_cwd] {
+            fs::create_dir_all(dir).expect("mkdir macos bundle layout");
+        }
+
+        let bundle_dirs = macos_app_bundle_dirs(&macos_dir).expect("detect .app/Contents/MacOS");
+        assert_eq!(bundle_dirs.resources_dir, app_dir.join("Contents").join("Resources"));
+        assert_eq!(bundle_dirs.bundle_parent, isolated_root);
+        assert!(macos_app_bundle_dirs(&isolated_root).is_none());
+
+        // 1. 解析便携 .app 同级 jimubotsData
+        let resolved_data = resolve_data_dir(None, None, &macos_dir, &isolated_cwd).expect("resolve bundle data dir");
+        assert_eq!(resolved_data, portable_data);
+
+        // 2. 仅 .app 同级 runtime/ 存在后端二进制时自动发现
+        let exe_name = expected_backend_binary_name();
+        let portable_bin = portable_runtime.join(&exe_name);
+        fs::write(&portable_bin, b"portable-server").expect("write portable server");
+        assert_eq!(
+            discover_backend_target(&macos_dir, &isolated_cwd),
+            BackendTarget::Binary(portable_bin)
+        );
+
+        // 3. Contents/Resources/runtime/ 存在时优先于 .app 同级 runtime/
+        let res_bin = resources_runtime.join(&exe_name);
+        fs::write(&res_bin, b"resources-server").expect("write resources server");
+        assert_eq!(
+            discover_backend_target(&macos_dir, &isolated_cwd),
+            BackendTarget::Binary(res_bin)
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

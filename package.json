@@ -1,0 +1,63 @@
+{
+  "name": "jimubots",
+  "version": "0.8.045",
+  "description": "JimuBots（积木Bot）— 规则优先、Cordis 4 四件套极简骨架、Fastify 5 + P0 安全底线原生焊死的积木机器人平台",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.19.0",
+    "bun": ">=1.3.14"
+  },
+  "scripts": {
+    "lint": "node node_modules/eslint/bin/eslint.js \"src/**/*.ts\" \"scripts/**/*.ts\" \"tests/**/*.ts\" \"ztools/**/*.{ts,mjs}\" eslint.config.mjs",
+    "lint:fix": "npm run lint -- --fix",
+    "check:skeleton": "node ztools/check-rules/Check_Skeleton.ts",
+    "check:rules": "npm run lint && npm run check:skeleton",
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json",
+    "build": "bun scripts/Build.ts",
+    "db:migrate": "bun scripts/Db_Migrate.ts",
+    "test:rules": "bun test ztools/eslint-plugin-jimubots/Plugin.test.ts",
+    "test:stage0": "bun test tests/Stage0.test.ts",
+    "test:stage1": "bun test tests/Stage1_Loop.test.ts tests/Security_RedTeam.test.ts",
+    "test:stage2": "bun test tests/Stage2_Db.test.ts tests/Stage2_E2E.test.ts",
+    "test": "bun test",
+    "dev": "bun src/Main.ts serve --host 127.0.0.1 --port 30186",
+    "start": "bun src/Main.ts serve --host 127.0.0.1 --port 30186"
+  },
+  "dependencies": {
+    "@ant-design/icons": "6.3.4",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@fastify/websocket": "11.3.7",
+    "@larksuiteoapi/node-sdk": "1.76.0",
+    "@tiptap/core": "3.32.3",
+    "@tiptap/extensions": "3.32.3",
+    "@tiptap/markdown": "3.32.3",
+    "@tiptap/pm": "3.32.3",
+    "@tiptap/react": "3.32.3",
+    "@tiptap/starter-kit": "3.32.3",
+    "@xyflow/react": "13.0.0",
+    "antd": "6.6.5",
+    "cordis": "4.0.0-rc.12",
+    "drizzle-orm": "0.45.3",
+    "fastify": "5.12.7",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-markdown": "10.1.0",
+    "react-virtuoso": "4.18.20",
+    "remark-gfm": "4.0.1",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/bun": "1.3.14",
+    "@types/node": "24.10.1",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "eslint": "10.13.0",
+    "eslint-config-prettier": "10.1.8",
+    "globals": "17.13.0",
+    "prettier": "3.9.10",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.71.2"
+  }
+}

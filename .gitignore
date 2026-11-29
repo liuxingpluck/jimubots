@@ -1,0 +1,51 @@
+# 依赖与构建产物
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+apps/shell/src-tauri/target/
+apps/workbench/dist/
+
+# 运行期日志、缓存、数据与本地配置
+cache/
+logs/
+*.log
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.pem
+*.key
+*.p12
+*.bak
+*.bak_*
+jimubotsData/
+config.yaml
+.env
+.env.*
+
+# 内部协作笔记与本机运维脚本（保留 ztools/eslint-plugin-jimubots 与 ztools/check-rules）
+docs/协作/
+docs/开发进度/
+docs/WINDOWS_BIGBROTHER_COLLAB_GUIDE.md
+apps/shell/README.md
+.test_runner.sh
+ztools/dsh-control/
+ztools/wait-relay/
+ztools/checklist-worker/
+ztools/sys-watch/
+
+# 临时安装包与杂项大文件
+zohters/
+*.deb
+*.exe
+*.msi
+
+# 操作系统与编辑器临时文件
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp

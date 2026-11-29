@@ -1,0 +1,69 @@
+# JimuBots（积木Bot）配置文件模板（复制为 jimubotsData/config.yaml 后按需修改）
+# 说明：
+#   1. JimuBots 使用独立端口段 30185~30189 与独立数据目录 jimubotsData，与旧版服务（30085~30089 / jmbotsData）完全物理隔离。
+#   2. 默认监听 127.0.0.1（防 Windows 防火墙弹窗）；仅在明确需要局域网访问且已配置鉴权令牌时，才可改为 0.0.0.0。
+#   3. 本模板严禁预填任何生产飞书/钉钉/企业微信密钥，防止误连抢占既有长连接。
+
+server:
+  # 主服务端口（JimuBots 默认 30186）
+  port: 30186
+  # 开发/测试默认仅绑定本机回环地址，不触发防火墙弹窗
+  host: 127.0.0.1
+  # 管理接口访问令牌（boss_admin 权限；留空则仅允许本机回环初始化，启用远程访问前必须设置强随机令牌）
+  token: ""
+  # 可选外部协同节点专用令牌（worker_relay 权限：仅限 relay/任务进度/普通读，SEC-01 严禁自审批或改配置）
+  worker_token: ""
+
+ports:
+  # JimuBots 独立端口段总览（30185~30189）
+  shell: 30185
+  server: 30186
+  memory: 30187
+  vgr: 30188
+  shell_trial: 30189
+
+storage:
+  # 同级数据目录名（由启动器相对工作目录解析，源码中禁止写死机器绝对路径）
+  data_dir_name: jimubotsData
+
+db:
+  dialect: sqlite
+  file: data/jimubots.db
+
+workspaces:
+  default: workspace
+
+plugins:
+  # L0 数据库基座
+  - name: db            # 数据库核心（drizzle-orm + bun:sqlite）
+  # L1 认证、安全闸门与托管程序
+  - name: auth          # 多账号登录认证与角色会话隔离（users + auth_sessions）
+  - name: security-gate # 安全审批统一闸门插件（合并 decision 低思考预审 #789 + approval SEC-01 人工审批）
+  - name: programs      # 外部服务托管插件（自动拉起、探活与退出连带清理）
+  # L2 运行时工具、轨迹、记忆与统一内容任务清单
+  - name: runtime-tools # 运行时工具统一插件（合并 workspaces 安全工作区 + file-tools SEC-03 + exec SEC-04）
+  - name: trace         # 按需事件轨迹与 SHA-256 快照去重观测插件（默认 on_demand，仅 #调试 或单会话开启时录制）
+  - name: memory        # 轻量记忆底座（SQLite FTS5 + Tag + VGR 优雅降级）
+  - name: ctlist        # 统一内容与任务插件（合并 checklist 独立清单 + tasks 统一任务控制面）
+  # L3 智能体核心引擎
+  - name: agent-core    # 智能体核心统一插件（合并 bots 会话分叉 + model-pi 多供应商模型 + context-fit 缓存裁剪）
+  # L4 协同、渠道与接口层
+  - name: collab        # 多机与蜂群协同统一插件（合并 relay 130⇄132 协同 + swarm 后台蜂群与零 Token 巡检）
+  - name: feishu        # 飞书单入口渠道（默认 channels.feishu.enabled=false，绝不抢占旧版连接）
+  - name: web-api       # Fastify 5 纯后端 REST + 异步 202 + SSE seq 实时流接口
+
+# 外部托管程序清单（由 programs 插件在 JimuBots 就绪后自动拉起，退出时连带清理，绝不留孤儿进程）
+# 注：新版工作台已同源收编至主进程 /workbench/，不再需要单独拉起 :30184 进程；如需托管其他独立工具可在此追加。
+programs: []
+
+channels:
+  feishu:
+    enabled: false
+    app_id: ""
+    app_secret: ""
+
+security:
+  # 对应 rules/SECURITY_INVARIANTS.md：SEC-01 ~ SEC-05 不可关闭
+  require_verified_for_approval: true
+  require_verified_for_config_write: true
+  max_remote_media_mb: 32
