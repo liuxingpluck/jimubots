@@ -12,9 +12,10 @@
  */
 import * as perfHooks from 'node:perf_hooks';
 import * as checks from '../../utils/Checks.ts';
+import * as domDistill from '../../utils/DomDistill.ts';
 import * as netProxy from '../../utils/NetProxy.ts';
 import * as security from '../../utils/Security.ts';
-import * as fastDecisionMod from '../collab/FastDecision.ts';
+import type { CompactDomNode, DistilledCompactDomSnapshot } from '../../types/Collab.ts';
 import type { ChoiceRiskLevel } from './JevChoiceEngine.ts';
 
 /** 默认本机 AOBB 控制端口基地址（SEC-05 明确放行 30098）。 */
@@ -115,15 +116,15 @@ export interface AobbAtomicOption {
 
 /** `observeActivePage` 输出结构。 */
 export interface AobbPageObservation {
-  readonly profileId: string;                                         /** 观测的 AOBB 实例 ID */
-  readonly tabId: string;                                             /** 观测的标签页 ID */
-  readonly url: string;                                               /** 已脱敏截断的页面地址 */
-  readonly title: string;                                             /** 已脱敏截断的页面标题 */
-  readonly domHash: string;                                           /** 当前蒸馏后页面结构 SHA-256 指纹 */
-  readonly compactText: string;                                       /** 带防提示词注入边界声明的紧凑观测文本 */
-  readonly humanGate?: AobbHumanGateMatch;                            /** 若命中 S0 强制人工门禁则非空 */
-  readonly options: readonly AobbAtomicOption[];                      /** 提取的带标签原子动作选项列表 */
-  readonly distilled: fastDecisionMod.DistilledCompactDomSnapshot;    /** 底层蒸馏后的完整快照 */
+  readonly profileId: string;                         /** 观测的 AOBB 实例 ID */
+  readonly tabId: string;                             /** 观测的标签页 ID */
+  readonly url: string;                               /** 已脱敏截断的页面地址 */
+  readonly title: string;                             /** 已脱敏截断的页面标题 */
+  readonly domHash: string;                           /** 当前蒸馏后页面结构 SHA-256 指纹 */
+  readonly compactText: string;                       /** 带防提示词注入边界声明的紧凑观测文本 */
+  readonly humanGate?: AobbHumanGateMatch;            /** 若命中 S0 强制人工门禁则非空 */
+  readonly options: readonly AobbAtomicOption[];      /** 提取的带标签原子动作选项列表 */
+  readonly distilled: DistilledCompactDomSnapshot;    /** 底层蒸馏后的完整快照 */
 }
 
 /** `listInstancesAndTabs` 单对象入参（遵循 `#783` 规范）。 */
@@ -1197,12 +1198,12 @@ export class AobbAtomicAdapter {
     const rawSnapshot = await this.transport.snapshotPage({
       profileId: input.profileId.trim(),
       tabId: input.tabId,
-      maxElements: fastDecisionMod.MAX_DISTILL_NODES,
-      maxTextChars: fastDecisionMod.MAX_SNAPSHOT_CHARS,
+      maxElements: domDistill.MAX_DISTILL_NODES,
+      maxTextChars: domDistill.MAX_SNAPSHOT_CHARS,
       signal: input.signal,
     });
 
-    const compactNodes: fastDecisionMod.CompactDomNode[] = rawSnapshot.elements.map((elem) => ({
+    const compactNodes: CompactDomNode[] = rawSnapshot.elements.map((elem) => ({
       id: elem.ref,
       role: elem.role || elem.tag || 'element',
       ...(elem.tag !== undefined && { tag: elem.tag }),
@@ -1213,7 +1214,7 @@ export class AobbAtomicAdapter {
       ...(elem.inputType !== undefined && { inputType: elem.inputType }),
     }));
 
-    const distilled = fastDecisionMod.distillCompactDomSnapshot({
+    const distilled = domDistill.distillCompactDomSnapshot({
       url: rawSnapshot.url,
       title: rawSnapshot.title,
       nodes: compactNodes,

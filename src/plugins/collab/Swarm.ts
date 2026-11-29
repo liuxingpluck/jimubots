@@ -16,7 +16,6 @@ import type { Tools } from '../../Tools.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
-import * as botsSchema from '../agent-core/BotsSchema.ts';
 import type { BotsService, ThinkingEffort } from '../agent-core/Bots.ts';
 import type { TaskRecord } from '../ctlist/Tasks.ts';
 import * as schema from './SwarmSchema.ts';
@@ -1830,7 +1829,7 @@ export class SwarmService extends cordis.Service {
     const nowMs = Date.now();
 
     if (params.dbParentExists) {
-      await this.ctx.db.insert(botsSchema.botSessionsTable, {
+      await params.botsService.persistSeededChildSession({
         id: childSessionId,
         botId: params.plan.botId,
         botName: params.plan.botName,

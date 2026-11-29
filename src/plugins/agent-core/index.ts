@@ -10,6 +10,7 @@
  */
 import type * as cordis from 'cordis';
 import * as checks from '../../utils/Checks.ts';
+import type { PluginContract } from '../Contract.ts';
 import * as botsMod from './Bots.ts';
 import * as contextFitMod from './ContextFit.ts';
 import * as genesMod from './Genes.ts';
@@ -32,6 +33,73 @@ export const version = '0.8.20';
 
 /** Cordis 强依赖注入声明（依次依赖配置资源、会话主循环、授权工作区与数据库服务）。 */
 export const inject = ['resources', 'sessions', 'workspaces', 'db'] as const;
+
+/** 10 秒可读静态插件契约（纯编译期校验对象字面量，零运行时开销）。 */
+export const contract = {
+  identity: {
+    name,
+    version,
+    layer: 'L3',
+    summary: '智能体核心统一插件（bots + genes + contextFit + modelPi + subsessions，锁定关口一顺序）',
+  },
+  entry: {
+    function: 'apply',
+    inject,
+    optionalInject: ['trace', 'relay', 'notifyDesktop'],
+    coreServices: ['resources', 'sessions', 'tools'],
+  },
+  reads: {
+    configKeys: [
+      'config.bots',
+      'config.providers',
+      'config.raw',
+      'plugins[agent-core].bots',
+      'plugins[agent-core].modelPi',
+      'plugins[agent-core].contextFit',
+    ],
+    envVars: [],
+    tables: ['sessions', 'messages'],
+    events: [
+      'config/reloaded',
+      'http/register',
+      'ready',
+      'trace/record',
+      'session/before-model',
+      'session/after-model',
+      'session/before-tool',
+    ],
+  },
+  writes: {
+    tables: ['sessions', 'messages'],
+    sessionMetaKeys: [
+      'maxThinkingEffort',
+      'brief',
+      'tags',
+      'channel',
+      'workspace',
+      'relayPending',
+      'peerGuest',
+      'fallbackModels',
+      'traceEnabled',
+      'ownerUserId',
+      'ownerUsername',
+      'ownerRole',
+      'activeWindowMessages',
+      'promptFingerprints',
+      'subsessions',
+    ],
+    spawnsSessions: ['front', 'background', 'guest'],
+    events: ['session/change', 'trace/record'],
+    services: ['bots', 'modelPi', 'contextFit', 'genes', 'subsessions'],
+  },
+  exits: {
+    routes: ['GET /api/sessions/:id/subsessions', 'POST /api/sessions/:id/subsessions'],
+    tools: ['read_session_history', 'spawn_subsession', 'list_subsessions'],
+    gates: ['session/before-model', 'session/after-model', 'session/before-tool'],
+    lifecycle: 'restart-only',
+  },
+  cleanup: 'ctx.tools.register 工具由 Tools.ts 自动注销；bots/modelPi/contextFit 关口监听随 Cordis 上下文释放，subsessions HTTP 路由需重启生效。',
+} as const satisfies PluginContract;
 
 /**
  * 挂载 agent-core 智能体核心统一插件：严格按 contextFit → bots → modelPi 顺序幂等挂载，

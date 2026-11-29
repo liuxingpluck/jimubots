@@ -9,6 +9,7 @@ import * as cordis from 'cordis';
 import type { JimuHttpServer } from '../../Server.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
+import type { PluginContract } from '../Contract.ts';
 import * as payloadDiffMod from './PayloadDiff.ts';
 import type { ComputePayloadDiffInput, PayloadDiffResult } from './PayloadDiff.ts';
 import * as xrayMod from './PluginsXray.ts';
@@ -31,6 +32,42 @@ export const version = '0.8.34';
 
 /** Cordis 强依赖声明（保持极简无强耦合，按需协同现有核心服务）。 */
 export const inject = [] as const;
+
+/** 10 秒可读静态插件契约（纯编译期校验对象字面量，零运行时开销）。 */
+export const contract = {
+  identity: {
+    name,
+    version,
+    layer: 'ext',
+    summary: 'Playground 插件 DAG X 光透视与模型载荷脱敏结构化对比联调诊断扩展插件',
+  },
+  entry: {
+    function: 'apply',
+    inject,
+    optionalInject: ['modelPi'],
+    coreServices: ['resources', 'sessions', 'tools'],
+  },
+  reads: {
+    configKeys: [],
+    envVars: [],
+    tables: [],
+    events: ['http/register'],
+  },
+  writes: {
+    tables: [],
+    sessionMetaKeys: [],
+    spawnsSessions: [],
+    events: [],
+    services: ['playground'],
+  },
+  exits: {
+    routes: ['GET /api/playground/plugins-xray', 'POST /api/playground/payload-diff'],
+    tools: [],
+    gates: [],
+    lifecycle: 'restart-only',
+  },
+  cleanup: '无后台定时器或独立持久状态，仅挂载 Fastify 诊断路由；路由释放需重启生效。',
+} as const satisfies PluginContract;
 
 /** 挂载 playground 服务的单对象入参（遵循 `#783` 规范）。 */
 export interface MountPlaygroundInput {

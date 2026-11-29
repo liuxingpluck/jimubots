@@ -163,10 +163,15 @@ void test.describe('v0.8.047 Item 3「待阅回复」可配置未读确认与已
         const toggleOnBody = toggleOnRes.json<{
           readonly ok: boolean;
           readonly enabled: boolean;
+          readonly enabledSince: number | null;
           readonly source: string;
         }>();
         assert.equal(toggleOnBody.ok, true);
         assert.equal(toggleOnBody.enabled, true);
+        assert.ok(
+          typeof toggleOnBody.enabledSince === 'number' && toggleOnBody.enabledSince > 0,
+          '从未开启切换为开启且未显式传入 enabledSince 时应自动记录当前起点时间戳',
+        );
         assert.equal(toggleOnBody.source, 'db');
         assert.equal(fs.readFileSync(path.join(tmpDir, 'config.yaml'), 'utf8'), rawConfigBefore);
 
@@ -564,6 +569,138 @@ void test.describe('v0.8.047 Item 3「待阅回复」可配置未读确认与已
           headers: bossHeaders,
         });
         assert.equal(restoredRes.json<{ readonly totalCount: number }>().totalCount, 1);
+      } finally {
+        await env.close();
+      }
+    },
+  );
+
+  void test.it(
+    '3. 关闭态切换为开启态自动记录 enabledSince：开启前历史回复不刷屏，开启后新回复正常入列，显式传 null 仍可查看历史',
+    { timeout: 30_000 },
+    async () => {
+      const tmpDir = testTmp.createTestTempDir('v0847-reply-ack-auto-since');
+      const bossToken = 'boss-reply-ack-auto-since-0847';
+      const configYaml = [
+        'server:',
+        '  host: 127.0.0.1',
+        '  port: 0',
+        `  token: "${bossToken}"`,
+        'db:',
+        '  dialect: sqlite',
+        '  file: data/jimubots.db',
+        'workspaces:',
+        '  default: workspace',
+        'bots:',
+        '  - id: echo-bot',
+        '    name: 回声助手',
+        '    model: mock/echo',
+        '    workspace: default',
+        'plugins:',
+        '  - db',
+        '  - runtime-tools',
+        '  - auth',
+        '  - mock-echo',
+        '  - agent-core',
+        '  - web-api',
+      ].join('\n');
+
+      const env = await createReplyAckTestEnv({ dataDir: tmpDir, configYaml });
+      try {
+        const fastify = env.httpServer.getFastify();
+        const remoteAddr = '203.0.113.90';
+        const bossHeaders = { authorization: `Bearer ${bossToken}` };
+
+        //M 1. 在关闭态先产生一条历史回复。
+        const oldMsgRes = await fastify.inject({
+          method: 'POST',
+          url: '/api/message',
+          remoteAddress: remoteAddr,
+          headers: bossHeaders,
+          payload: { bot: 'echo-bot', text: '开启前的古老历史消息', sessionId: 'ses_auto_since_old' },
+        });
+        assert.equal(oldMsgRes.statusCode, 200);
+
+        await new Promise((resolve) => setTimeout(resolve, 20));
+
+        //M 2. 不传 enabledSince 直接由 false -> true 开启，确认自动打上当前毫秒起点且旧消息不刷屏。
+        const beforeToggleMs = Date.now();
+        const enableRes = await fastify.inject({
+          method: 'PUT',
+          url: '/api/ui/reply-ack/settings',
+          remoteAddress: remoteAddr,
+          headers: bossHeaders,
+          payload: { enabled: true },
+        });
+        assert.equal(enableRes.statusCode, 200);
+        const enableBody = enableRes.json<{
+          readonly ok: boolean;
+          readonly enabled: boolean;
+          readonly enabledSince: number | null;
+        }>();
+        assert.equal(enableBody.ok, true);
+        assert.equal(enableBody.enabled, true);
+        assert.ok(
+          typeof enableBody.enabledSince === 'number' && enableBody.enabledSince >= beforeToggleMs,
+          'OFF -> ON 自动生成的 enabledSince 应为非空当前时间戳',
+        );
+
+        const unackedAfterEnable = await fastify.inject({
+          method: 'GET',
+          url: '/api/replies/unacked',
+          remoteAddress: remoteAddr,
+          headers: bossHeaders,
+        });
+        assert.equal(unackedAfterEnable.statusCode, 200);
+        assert.equal(
+          unackedAfterEnable.json<{ readonly totalCount: number }>().totalCount,
+          0,
+          '开启前的历史回复不应刷屏进入待阅收件箱',
+        );
+
+        //M 3. 开启后产生的新回复应正常进入待阅收件箱。
+        const freshMsgRes = await fastify.inject({
+          method: 'POST',
+          url: '/api/message',
+          remoteAddress: remoteAddr,
+          headers: bossHeaders,
+          payload: { bot: 'echo-bot', text: '开启后的新提问', sessionId: 'ses_auto_since_new' },
+        });
+        assert.equal(freshMsgRes.statusCode, 200);
+
+        const unackedWithFresh = await fastify.inject({
+          method: 'GET',
+          url: '/api/replies/unacked',
+          remoteAddress: remoteAddr,
+          headers: bossHeaders,
+        });
+        assert.equal(unackedWithFresh.statusCode, 200);
+        const unackedWithFreshBody = unackedWithFresh.json<{
+          readonly totalCount: number;
+          readonly items: ReadonlyArray<{ readonly questionText: string }>;
+        }>();
+        assert.equal(unackedWithFreshBody.totalCount, 1);
+        assert.equal(unackedWithFreshBody.items[0]?.questionText, '开启后的新提问');
+
+        //M 4. 显式传入 enabledSince: null 时尊重显式意图，全部历史未读恢复可见。
+        const showAllRes = await fastify.inject({
+          method: 'PUT',
+          url: '/api/ui/reply-ack/settings',
+          remoteAddress: remoteAddr,
+          headers: bossHeaders,
+          payload: { enabled: true, enabledSince: null },
+        });
+        assert.equal(showAllRes.statusCode, 200);
+        assert.equal(showAllRes.json<{ readonly enabledSince: number | null }>().enabledSince, null);
+
+        const unackedAllHistory = await fastify.inject({
+          method: 'GET',
+          url: '/api/replies/unacked',
+          remoteAddress: remoteAddr,
+          headers: bossHeaders,
+        });
+        assert.equal(unackedAllHistory.statusCode, 200);
+        assert.equal(unackedAllHistory.json<{ readonly totalCount: number }>().totalCount, 2);
       } finally {
         await env.close();
       }

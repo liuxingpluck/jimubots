@@ -4,6 +4,7 @@
 import type * as cordis from 'cordis';
 import type { AnsweredRequest, ChatRequest } from '../../Sessions.ts';
 import type { ToolDone, ToolGate } from '../../Tools.ts';
+import type { PluginContract } from '../Contract.ts';
 
 /** 插件唯一标识名称。 */
 export const name = 'mock-echo';
@@ -13,6 +14,53 @@ export const version = '0.1.0';
 
 /** Cordis 注入依赖（需等待 tools 与 sessions 骨架服务就绪）。 */
 export const inject = ['tools', 'sessions'] as const;
+
+/** 10 秒可读静态插件契约（纯编译期校验对象字面量，零运行时开销）。 */
+export const contract = {
+  identity: {
+    name,
+    version,
+    layer: 'test',
+    summary: '离线回声与四关口闭环验证测试辅助插件（仅测试启用）',
+  },
+  entry: {
+    function: 'apply',
+    inject,
+    optionalInject: [],
+    coreServices: ['tools', 'sessions'],
+  },
+  reads: {
+    configKeys: [],
+    envVars: [],
+    tables: [],
+    events: [
+      'ready',
+      'session/before-model',
+      'session/after-model',
+      'session/before-tool',
+      'session/after-tool',
+    ],
+  },
+  writes: {
+    tables: [],
+    sessionMetaKeys: [],
+    spawnsSessions: [],
+    events: [],
+    services: [],
+  },
+  exits: {
+    routes: [],
+    tools: ['echo_upper'],
+    gates: [
+      'session/before-model',
+      'session/after-model',
+      'session/before-tool',
+      'session/after-tool',
+    ],
+    lifecycle: 'hot-reloadable',
+  },
+  cleanup: 'echo_upper 工具经 Tools.ts ctx.effect 自动注销；测试间可通过 resetTrace() 重置环形缓冲。',
+} as const satisfies PluginContract;
 
 /** 环形追踪数组最大保留条数，防止长期运行内存无界增长。 */
 export const MAX_TRACE_ENTRIES = 200;

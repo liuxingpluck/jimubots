@@ -12,6 +12,7 @@ import type { JimuHttpServer } from '../../Server.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
+import type { PluginContract } from '../Contract.ts';
 import * as jimumemClient from './JimuMemClient.ts';
 import * as schema from './Schema.ts';
 import type { MemoryDocRow, MemoryDocStatus } from './Schema.ts';
@@ -72,6 +73,48 @@ export const version = '0.8.0';
 
 /** Cordis 前置依赖注入声明（依赖 resources 配置、db 持久化底座及 tools 工具注册表）。 */
 export const inject = ['resources', 'db', 'tools'] as const;
+
+/** 10 秒可读静态插件契约（纯编译期校验对象字面量，零运行时开销）。 */
+export const contract = {
+  identity: {
+    name,
+    version,
+    layer: 'L2',
+    summary: 'FTS5 轻量记忆底座、标签检索、SEC-02 脱敏与 jimumem VGR 优雅降级插件',
+  },
+  entry: {
+    function: 'apply',
+    inject,
+    optionalInject: [],
+    coreServices: ['resources', 'tools'],
+  },
+  reads: {
+    configKeys: ['config.programs', 'config.raw.memory', 'plugins[memory].*'],
+    envVars: [],
+    tables: ['memory_docs', 'memory_doc_tags', 'memory_docs_fts'],
+    events: ['config/reloaded', 'http/register'],
+  },
+  writes: {
+    tables: ['memory_docs', 'memory_doc_tags', 'memory_docs_fts'],
+    sessionMetaKeys: [],
+    spawnsSessions: [],
+    events: [],
+    services: ['memory'],
+  },
+  exits: {
+    routes: [
+      'GET /api/memory/jimumem/status',
+      'GET /api/memory/search',
+      'GET /api/memory/:docId',
+      'POST /api/memory/put',
+      'POST /api/memory/invalidate',
+    ],
+    tools: ['memory_put', 'memory_search', 'memory_invalidate'],
+    gates: [],
+    lifecycle: 'restart-only',
+  },
+  cleanup: 'ctx.effect 调用 memory.dispose() 中止全部在途 VGR 请求；3 个记忆工具由 Tools.ts 自动注销，HTTP 路由需重启生效。',
+} as const satisfies PluginContract;
 
 declare module 'cordis' {
   interface Context {

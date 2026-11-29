@@ -16,6 +16,7 @@ import type { ToolDone, ToolGate } from '../../Tools.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
+import type { PluginContract } from '../Contract.ts';
 import * as archSnapshot from './ArchSnapshot.ts';
 import * as schema from './Schema.ts';
 import type { ContextBlobRow, TraceEventRow } from './Schema.ts';
@@ -58,6 +59,50 @@ export const version = '0.8.0';
 
 /** Cordis 前置依赖注入声明（依赖 resources 与 db 持久化底座）。 */
 export const inject = ['resources', 'db'] as const;
+
+/** 10 秒可读静态插件契约（纯编译期校验对象字面量，零运行时开销）。 */
+export const contract = {
+  identity: {
+    name,
+    version,
+    layer: 'L2',
+    summary: '全量内外事件 seq 轨迹录制、SHA-256 快照去重、脱敏观测与架构快照插件',
+  },
+  entry: {
+    function: 'apply',
+    inject,
+    optionalInject: ['bots', 'webApi'],
+    coreServices: ['resources', 'sessions'],
+  },
+  reads: {
+    configKeys: ['config.raw.trace', 'config.db.file', 'plugins[trace].recordMode'],
+    envVars: [],
+    tables: ['trace_events', 'context_blobs', 'sessions'],
+    events: ['config/reloaded', 'http/register', 'ready', 'internal/dispatch', 'trace/record'],
+  },
+  writes: {
+    tables: ['trace_events', 'context_blobs'],
+    sessionMetaKeys: [],
+    spawnsSessions: [],
+    events: [],
+    services: ['trace'],
+  },
+  exits: {
+    routes: [
+      'GET /api/sessions/:id/trace',
+      'DELETE /api/sessions/:id/trace',
+      'GET /api/trace/events',
+      'GET /api/trace/stats',
+      'POST /api/trace/prune',
+      'GET /api/trace/blobs/:hash',
+      'GET /api/arch/snapshots',
+    ],
+    tools: [],
+    gates: [],
+    lifecycle: 'restart-only',
+  },
+  cleanup: 'ctx.effect 标记 disposed 停止新轨迹落库；HTTP 路由与 ready 架构快照采集需重启生效。',
+} as const satisfies PluginContract;
 
 declare module 'cordis' {
   interface Context {

@@ -11,6 +11,7 @@ import type { Tools } from '../../Tools.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
+import type { PluginContract } from '../Contract.ts';
 import * as aobbMod from './AobbAtomicAdapter.ts';
 import type {
   AobbActionExecutionResult,
@@ -57,6 +58,46 @@ export const inject = ['resources'] as const;
 
 /** Cordis 可选协同依赖声明（若存在 tools 骨架则自动注册 aobb_fast_loop 工具）。 */
 export const optionalInject = ['tools'] as const;
+
+/** 10 秒可读静态插件契约（纯编译期校验对象字面量，零运行时开销）。 */
+export const contract = {
+  identity: {
+    name,
+    version,
+    layer: 'ext',
+    summary: 'JEV × AOBB 三层解耦浏览器快决策引擎、原子适配与 System-1/2 双环编排扩展插件',
+  },
+  entry: {
+    function: 'apply',
+    inject,
+    optionalInject,
+    coreServices: ['resources', 'tools'],
+  },
+  reads: {
+    configKeys: [
+      'plugins[jev-decision].aobbBaseUrl',
+      'plugins[jev-decision].allowedProfiles',
+      'plugins[jev-decision].allowToolInteractive',
+    ],
+    envVars: [],
+    tables: [],
+    events: ['http/register'],
+  },
+  writes: {
+    tables: [],
+    sessionMetaKeys: [],
+    spawnsSessions: [],
+    events: [],
+    services: ['jevDecision'],
+  },
+  exits: {
+    routes: ['POST /api/jev/choose', 'POST /api/jev/browser-loop'],
+    tools: ['aobb_fast_loop'],
+    gates: [],
+    lifecycle: 'restart-only',
+  },
+  cleanup: 'ctx.effect 调用 choiceEngine.dispose() 释放快决策资源；aobb_fast_loop 工具由 Tools.ts 自动注销，HTTP 路由需重启生效。',
+} as const satisfies PluginContract;
 
 /** `mountJevDecision` 幂等挂载单对象入参（遵循 `#783` 规范）。 */
 export interface MountJevDecisionInput {

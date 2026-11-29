@@ -10,6 +10,7 @@ import type { JimuHttpServer } from '../../Server.ts';
 import type { Session } from '../../Sessions.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
+import type { PluginContract } from '../Contract.ts';
 import * as execMod from './Exec.ts';
 import * as fileToolsMod from './FileTools.ts';
 import * as mediaGenMod from './MediaGen.ts';
@@ -39,6 +40,68 @@ export const inject = ['resources', 'tools'] as const;
 
 /** Cordis 可选协同依赖注入声明（按需优先等待 approval 审批闸门就绪）。 */
 export const optionalInject = ['approval'] as const;
+
+/** 10 秒可读静态插件契约（纯编译期校验对象字面量，零运行时开销）。 */
+export const contract = {
+  identity: {
+    name,
+    version,
+    layer: 'L2',
+    summary: '运行时安全工具统一插件（workspaces + fileTools + exec + mediaGen + vision）',
+  },
+  entry: {
+    function: 'apply',
+    inject,
+    optionalInject: ['approval', 'bots'],
+    coreServices: ['resources', 'tools'],
+  },
+  reads: {
+    configKeys: [
+      'config.workspaces',
+      'config.programs',
+      'config.providers',
+      'plugins[runtime-tools].workspaces',
+      'plugins[runtime-tools].fileTools',
+      'plugins[runtime-tools].exec',
+      'plugins[runtime-tools].mediaGen',
+      'plugins[runtime-tools].vision',
+    ],
+    envVars: ['JIMUBOTS_VISION_URL'],
+    tables: [],
+    events: ['http/register', 'config/reloaded', 'ready'],
+  },
+  writes: {
+    tables: [],
+    sessionMetaKeys: ['workspace'],
+    spawnsSessions: [],
+    events: [],
+    services: ['workspaces', 'fileTools', 'exec', 'mediaGen', 'vision'],
+  },
+  exits: {
+    routes: ['GET /api/workspaces', 'POST /api/workspaces', 'GET /api/vision/status'],
+    tools: [
+      'list_workspaces',
+      'create_workspace',
+      'use_workspace',
+      'read_file',
+      'write_file',
+      'list_dir',
+      'search_files',
+      'run_command',
+      'image_generate',
+      'tts_generate',
+      'vision_health',
+      'vision_register_frame',
+      'vision_find_color',
+      'vision_find_multi_color',
+      'vision_color_ratio',
+      'vision_find_template',
+    ],
+    gates: [],
+    lifecycle: 'restart-only',
+  },
+  cleanup: 'ctx.tools.register 经 Tools.ts ctx.effect 自动注销全部 16 个工具；HTTP 路由与 sidecar 状态探活需重启生效。',
+} as const satisfies PluginContract;
 
 /** 视觉工具从工作区读取单张本地图片的体积硬上限（10 MiB 原始字节，Base64 约 13.3 MiB）。 */
 const MAX_VISION_WORKSPACE_IMAGE_BYTES = 10 * 1024 * 1024;

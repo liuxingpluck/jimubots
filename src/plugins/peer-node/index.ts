@@ -14,6 +14,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { JimuHttpServer } from '../../Server.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
+import type { PluginContract } from '../Contract.ts';
 import * as scaffoldMod from './ContextScaffold.ts';
 import * as hubMod from './HubService.ts';
 import * as spokeMod from './SpokeClient.ts';
@@ -72,6 +73,53 @@ export const inject = ['resources'] as const;
 
 /** Cordis 可选协同依赖声明（按需等待协同中继、记忆、工作区与机器人服务就绪）。 */
 export const optionalInject = ['relay', 'memory', 'workspaces', 'bots', 'tools'] as const;
+
+/** 10 秒可读静态插件契约（纯编译期校验对象字面量，零运行时开销）。 */
+export const contract = {
+  identity: {
+    name,
+    version,
+    layer: 'ext',
+    summary: 'Hub-and-Spoke 远端友机节点安全互联、反向 WebSocket 隧道与受控远程工具扩展插件',
+  },
+  entry: {
+    function: 'apply',
+    inject,
+    optionalInject,
+    coreServices: ['resources', 'tools'],
+  },
+  reads: {
+    configKeys: [
+      'config.raw.peer_node',
+      'config.raw.peerNode',
+      'config.raw.peer_node_local_policy',
+      'plugins[peer-node].*',
+    ],
+    envVars: ['*sanitized'],
+    tables: [],
+    events: ['http/register', 'ready', 'config/reloaded', 'channel/send'],
+  },
+  writes: {
+    tables: [],
+    sessionMetaKeys: [],
+    spawnsSessions: [],
+    events: ['peer-node/chat-in', 'peer-node/chat-out'],
+    services: ['peerNode'],
+  },
+  exits: {
+    routes: [
+      'GET /jb-cfg/:code',
+      'POST /jb-cfg/:code',
+      'GET /jb-peer/ws',
+      '/api/peer/*',
+    ],
+    tools: [],
+    gates: [],
+    lifecycle: 'restart-only',
+  },
+  cleanup:
+    'ctx.effect 与 Fastify preClose/onClose 幂等调用 peerNode.dispose() 断开 Hub/Spoke 反向 WS 与定时器；路由与 ready 需重启生效。',
+} as const satisfies PluginContract;
 
 /** Fastify WebSocket 单客户端终止句柄最小接口。 */
 interface WsPreCloseClient {

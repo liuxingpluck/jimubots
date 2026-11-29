@@ -22,7 +22,8 @@ import type { Tools, ToolSpec } from '../../Tools.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
-import type { ChatAttachment, ReceiveMessageResult } from '../agent-core/index.ts';
+import type { ChatAttachment, ReceiveMessageResult } from '../../types/AgentCore.ts';
+import type { PluginContract } from '../Contract.ts';
 import * as transportMod from './Transport.ts';
 import type {
   FeishuFetchedMessageItem,
@@ -80,6 +81,42 @@ export const version = '0.8.0';
 
 /** Cordis 前置依赖注入声明（依赖资源配置服务与机器人会话分派服务）。 */
 export const inject = ['resources', 'bots'] as const;
+
+/** 10 秒可读静态插件契约（纯编译期校验对象字面量，零运行时开销）。 */
+export const contract = {
+  identity: {
+    name,
+    version,
+    layer: 'L4',
+    summary: '飞书单/多应用长连接渠道单入口路由、配对认主、分段回发与文件/撤回工具插件',
+  },
+  entry: {
+    function: 'apply',
+    inject,
+    optionalInject: ['subsessions', 'swarm', 'workspaces'],
+    coreServices: ['resources', 'sessions', 'tools'],
+  },
+  reads: {
+    configKeys: ['config.channels.feishu', 'plugins[feishu].*'],
+    envVars: [],
+    tables: [],
+    events: ['http/register', 'ready', 'config/reloaded', 'channel/send'],
+  },
+  writes: {
+    tables: [],
+    sessionMetaKeys: ['relayPending'],
+    spawnsSessions: [],
+    events: ['channel/after-receive'],
+    services: ['feishu'],
+  },
+  exits: {
+    routes: ['GET /api/feishu/status', 'POST /api/feishu/send', 'POST /api/feishu/pairing-code'],
+    tools: ['feishu_recall', 'feishu_send_file'],
+    gates: [],
+    lifecycle: 'restart-only',
+  },
+  cleanup: 'ctx.effect 调用 feishu.dispose() 清理去重定时器、断开全部 WSClient 长连接并清空内存表；工具由 Tools.ts 自动注销，HTTP 路由与 ready 需重启生效。',
+} as const satisfies PluginContract;
 
 /** 入站消息 `message_id` 幂等去重默认 TTL（10 分钟毫秒数）。 */
 export const DEFAULT_DEDUP_TTL_MS = 10 * 60 * 1000;

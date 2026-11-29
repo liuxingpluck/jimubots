@@ -16,8 +16,8 @@ import * as checks from '../../utils/Checks.ts';
 import * as configIO from '../../utils/ConfigIO.ts';
 import * as netProxy from '../../utils/NetProxy.ts';
 import * as security from '../../utils/Security.ts';
+import * as channelHelpers from '../../utils/ChannelHelpers.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
-import * as agentCorePlugin from '../agent-core/index.ts';
 import type {
   BotSessionKind,
   ChatAttachment,
@@ -28,9 +28,11 @@ import type {
   SessionOwnerMeta,
   StoredSessionRecord,
   ThinkingEffort,
-} from '../agent-core/index.ts';
-import type { RelayMessageRecord, SwarmService } from '../collab/index.ts';
-import type { TraceEventItem, TraceRecordPayload, TraceService } from '../trace/index.ts';
+} from '../../types/AgentCore.ts';
+import type { RelayMessageRecord } from '../../types/Collab.ts';
+import type { TraceEventItem, TraceRecordPayload } from '../../types/Trace.ts';
+import type { SwarmService } from '../collab/index.ts';
+import type { TraceService } from '../trace/index.ts';
 import type { PluginContract } from '../Contract.ts';
 import * as compressionMod from './Compression.ts';
 import * as notifyMod from './Notify.ts';
@@ -115,14 +117,6 @@ export const contract = {
     lifecycle: 'restart-only',
   },
   cleanup: 'ctx.effect 调用 webApi.dispose() 关闭全部活跃 SSE 流并清心跳定时器，同时挂接 Fastify preClose 兜底；HTTP 路由与 gzip 钩子需重启生效。',
-  knownExceptions: [
-    {
-      rule: 'no-cross-plugin-value-import',
-      target: '../agent-core/index.ts',
-      reason: 'P0-1 已知历史债务：web-api 入口值导入 agent-core 辅助函数（normalizeModelOverride / sanitizeGuestPeerText 等）',
-      todo: '将 5 个纯函数下沉至 src/utils/ 或经 ctx.bots 服务方法暴露后移除该豁免',
-    },
-  ],
 } as const satisfies PluginContract;
 
 declare module 'cordis' {
@@ -311,7 +305,7 @@ function parsePeerMessageBody(
   let model: string | undefined;
   if (rawBody.model !== undefined && rawBody.model !== null && rawBody.model !== '') {
     try {
-      model = agentCorePlugin.normalizeModelOverride(rawBody.model);
+      model = channelHelpers.normalizeModelOverride(rawBody.model);
     } catch (error: unknown) {
       return { ok: false, error: getErrorMessage(error) };
     }
@@ -957,7 +951,7 @@ function parseMessageBody(
   let attachments: readonly ChatAttachment[] | undefined;
   if (rawBody.attachments !== undefined && rawBody.attachments !== null) {
     try {
-      const normalizedAttachments = agentCorePlugin.normalizeChatAttachments(rawBody.attachments);
+      const normalizedAttachments = channelHelpers.normalizeChatAttachments(rawBody.attachments);
       if (normalizedAttachments.length > 0) {
         attachments = normalizedAttachments;
       }
@@ -1000,7 +994,7 @@ function parseMessageBody(
   let model: string | undefined;
   if (rawBody.model !== undefined && rawBody.model !== null && rawBody.model !== '') {
     try {
-      model = agentCorePlugin.normalizeModelOverride(rawBody.model);
+      model = channelHelpers.normalizeModelOverride(rawBody.model);
     } catch (error: unknown) {
       return { ok: false, error: getErrorMessage(error) };
     }
@@ -1863,7 +1857,7 @@ export class WebApiService extends cordis.Service {
         if (error instanceof security.SecurityError) {
           throw error;
         }
-        const safeErr = agentCorePlugin.sanitizeGuestPeerText(getErrorMessage(error));
+        const safeErr = channelHelpers.sanitizeGuestPeerText(getErrorMessage(error));
         await reply.code(400).send({ ok: false, error: safeErr });
       }
     });
@@ -1989,8 +1983,8 @@ export class WebApiService extends cordis.Service {
       }
 
       const effectiveKind: BotSessionKind = payload.kind ?? existingKind ?? 'front';
-      let effectiveChannel: MessageChannel = agentCorePlugin.resolveChannelFromSender(payload.from ?? '');
-      if (agentCorePlugin.isFeishuSessionId(targetSessionId)) {
+      let effectiveChannel: MessageChannel = channelHelpers.resolveChannelFromSender(payload.from ?? '');
+      if (channelHelpers.isFeishuSessionId(targetSessionId)) {
         effectiveChannel = 'feishu';
       }
       const runState = this.markAsyncRunStarted({
@@ -2358,7 +2352,7 @@ export class WebApiService extends cordis.Service {
       }
 
       let sessionChannel: MessageChannel = 'http';
-      if (agentCorePlugin.isFeishuSessionId(sessionId)) {
+      if (channelHelpers.isFeishuSessionId(sessionId)) {
         sessionChannel = 'feishu';
       }
       if (storedSession !== undefined) {

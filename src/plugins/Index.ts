@@ -14,6 +14,7 @@ import * as jevDecisionPlugin from './jev-decision/index.ts';
 import * as memoryPlugin from './memory/index.ts';
 import * as mockEchoPlugin from './mock-echo/index.ts';
 import * as peerNodePlugin from './peer-node/index.ts';
+import * as playgroundPlugin from './playground/index.ts';
 import * as programsPlugin from './programs/index.ts';
 import * as runtimeToolsPlugin from './runtime-tools/index.ts';
 import * as securityGatePlugin from './security-gate/index.ts';
@@ -49,6 +50,7 @@ const CANONICAL_PLUGINS = new Map<string, BuiltinPluginModule>([
 const EXTENSION_PLUGINS = new Map<string, BuiltinPluginModule>([
   ['jev-decision', jevDecisionPlugin],    /** JEV × AOBB 三层解耦极速决策与双环控制插件 */
   ['peer-node', peerNodePlugin],          /** Hub-and-Spoke 远端友机节点安全互联扩展插件 */
+  ['playground', playgroundPlugin],       /** Playground 插件 X 光与载荷对比联调诊断扩展插件 */
 ]);
 
 /** 第三层：仅供自动化测试按需启用的辅助插件注册表（绝不进入生产默认配置）。 */
@@ -81,7 +83,7 @@ const SERVICE_TO_PLUGINS = new Map<string, readonly string[]>([
   ['swarm', ['collab']],                  /** swarm 服务 -> collab 多机与蜂群协同统一插件 */
   ['personas', ['collab']],               /** personas 服务 -> collab 多机与蜂群协同统一插件 */
   ['fastDecision', ['collab']],           /** fastDecision 服务 -> collab 多机与蜂群协同统一插件 */
-  ['playground', ['collab']],             /** playground 服务 -> collab 多机与蜂群协同统一插件 */
+  ['playground', ['playground']],         /** playground 服务 -> playground 联调诊断扩展插件 */
   ['feishu', ['feishu']],                 /** feishu 服务 -> feishu 单入口渠道插件 */
   ['webApi', ['web-api']],                /** webApi 服务 -> web-api 路由插件 */
   ['jevDecision', ['jev-decision']],      /** jevDecision 服务 -> jev-decision 扩展插件 */

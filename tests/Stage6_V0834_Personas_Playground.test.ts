@@ -113,7 +113,7 @@ void test.describe('Stage 6 v0.8.034 Track K：Personas 无状态评审与 Playg
         configYaml: buildPersonasPlaygroundYaml({
           adminToken,
           workerToken,
-          plugins: ['db', 'auth', 'security-gate', 'runtime-tools', 'agent-core', 'collab'],
+          plugins: ['db', 'auth', 'security-gate', 'runtime-tools', 'agent-core', 'collab', 'playground'],
         }),
         startHttp: true,
       });
@@ -471,6 +471,7 @@ void test.describe('Stage 6 v0.8.034 Track K：Personas 无状态评审与 Playg
             'collab',
             'feishu',
             'web-api',
+            'playground',
           ],
         }),
         startHttp: true,

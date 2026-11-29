@@ -19,6 +19,7 @@ import type { ProgramItemConfig, ProgramMode, ProgramProbeConfig, ProgramWindowM
 import * as netProxy from '../../utils/NetProxy.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
+import type { PluginContract } from '../Contract.ts';
 
 /** 插件唯一标识名称。 */
 export const name = 'programs';
@@ -28,6 +29,48 @@ export const version = '0.8.1';
 
 /** Cordis 注入依赖（需等待 resources 骨架服务就绪）。 */
 export const inject = ['resources'] as const;
+
+/** 10 秒可读静态插件契约（纯编译期校验对象字面量，零运行时开销）。 */
+export const contract = {
+  identity: {
+    name,
+    version,
+    layer: 'L1',
+    summary: '外部托管程序拉起、探活优先双模管理、周期健康巡检与同生共死清理插件',
+  },
+  entry: {
+    function: 'apply',
+    inject,
+    optionalInject: [],
+    coreServices: ['resources'],
+  },
+  reads: {
+    configKeys: ['config.programs', 'config.raw.programs'],
+    envVars: ['*sanitized'],
+    tables: [],
+    events: ['http/register', 'ready', 'config/reloaded'],
+  },
+  writes: {
+    tables: [],
+    sessionMetaKeys: [],
+    spawnsSessions: [],
+    events: [],
+    services: ['programs'],
+  },
+  exits: {
+    routes: [
+      'GET /api/programs',
+      'POST /api/programs/:name/start',
+      'POST /api/programs/:name/stop',
+      'POST /api/programs/:name/restart',
+      'POST /api/programs/:name/probe',
+    ],
+    tools: [],
+    gates: [],
+    lifecycle: 'restart-only',
+  },
+  cleanup: 'ctx.effect 调用 disposeAll() 清除健康巡检定时器、注销 process.exit 监听并中止/回收托管子进程；HTTP 路由与 ready 需重启生效。',
+} as const satisfies PluginContract;
 
 declare module 'cordis' {
   interface Context {

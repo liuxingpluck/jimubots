@@ -10,7 +10,8 @@ import type { FastifyReply } from 'fastify';
 import type { JimuHttpServer } from '../../Server.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
-import type { DbSession } from '../db/index.ts';
+import type { DbSession } from '../../types/Db.ts';
+import type { PluginContract } from '../Contract.ts';
 import * as schema from './Schema.ts';
 import type { AuthSessionRow, UserRole, UserRow, UserStatus } from './Schema.ts';
 
@@ -37,6 +38,53 @@ export const version = '0.8.4';
 
 /** Cordis 前置依赖注入声明（依赖 db 持久化底座）。 */
 export const inject = ['db'] as const;
+
+/** 10 秒可读静态插件契约（纯编译期校验对象字面量，零运行时开销）。 */
+export const contract = {
+  identity: {
+    name,
+    version,
+    layer: 'L1',
+    summary: '多账号 scrypt 认证、令牌会话隔离、防暴破限流与用户管理 REST 插件',
+  },
+  entry: {
+    function: 'apply',
+    inject,
+    optionalInject: [],
+    coreServices: [],
+  },
+  reads: {
+    configKeys: [],
+    envVars: [],
+    tables: ['users', 'auth_sessions', 'schema_version'],
+    events: ['http/register'],
+  },
+  writes: {
+    tables: ['users', 'auth_sessions'],
+    sessionMetaKeys: [],
+    spawnsSessions: [],
+    events: [],
+    services: ['auth'],
+  },
+  exits: {
+    routes: [
+      'POST /api/auth/login',
+      'POST /api/auth/logout',
+      'GET /api/auth/me',
+      'POST /api/auth/change-password',
+      'GET /api/auth/preferences',
+      'PATCH /api/auth/preferences',
+      'GET /api/users',
+      'POST /api/users',
+      'PATCH /api/users/:id',
+      'DELETE /api/users/:id',
+    ],
+    tools: [],
+    gates: [],
+    lifecycle: 'restart-only',
+  },
+  cleanup: 'ctx.effect 调用 auth.dispose() 撤销会话令牌解析器并清空内存缓存与限流表；Fastify 路由需重启生效。',
+} as const satisfies PluginContract;
 
 declare module 'cordis' {
   interface Context {

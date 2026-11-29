@@ -7,6 +7,7 @@ import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import * as cordis from 'cordis';
 import * as checks from '../../utils/Checks.ts';
+import type { PluginContract } from '../Contract.ts';
 import * as dbDriver from './drivers/DbDriver.ts';
 import type {
   DbDialect,
@@ -49,6 +50,48 @@ export const version = '0.3.0';
 
 /** Cordis 前置依赖注入声明（依赖 resources 提供数据根目录与 db 配置段）。 */
 export const inject = ['resources'] as const;
+
+/** 10 秒可读静态插件契约（纯编译期校验对象字面量，零运行时开销）。 */
+export const contract = {
+  identity: {
+    name,
+    version,
+    layer: 'L0',
+    summary: '方言无关异步数据库基座（SQLite / MySQL 驱动、schema_version 校验与事务）',
+  },
+  entry: {
+    function: 'apply',
+    inject,
+    optionalInject: [],
+    coreServices: ['resources'],
+  },
+  reads: {
+    configKeys: [
+      'config.db.dialect',
+      'config.db.file',
+      'plugins[db].dialect',
+      'plugins[db].location',
+      'plugins[db].readonly',
+    ],
+    envVars: [],
+    tables: ['schema_version', 'db_migrations'],
+    events: [],
+  },
+  writes: {
+    tables: ['schema_version', 'db_migrations'],
+    sessionMetaKeys: [],
+    spawnsSessions: [],
+    events: [],
+    services: ['db'],
+  },
+  exits: {
+    routes: [],
+    tools: [],
+    gates: [],
+    lifecycle: 'hot-reloadable',
+  },
+  cleanup: 'ctx.effect 在卸载时调用 db.close() 优雅关闭底层数据库连接；SQLite 驱动工厂在模块加载时登记。',
+} as const satisfies PluginContract;
 
 declare module 'cordis' {
   interface Context {

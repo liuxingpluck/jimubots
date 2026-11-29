@@ -8,13 +8,13 @@
  *    - S1（轻量极速模型单次 JSON 决策）：严格超时（默认 2500ms，范围 500-8000ms）、动作白名单与节点 ID 防幻觉校验；
  *    - S2_RECOMMENDED（安全降级）：置信度低于阈值（默认 0.75）、超时、解析失败、幻觉节点或无可用模型时自动升级。
  */
-import * as crypto from 'node:crypto';
 import * as perfHooks from 'node:perf_hooks';
 import * as piAi from '@earendil-works/pi-ai';
 import * as cordis from 'cordis';
 import type { JimuHttpServer } from '../../Server.ts';
 import type { Tools } from '../../Tools.ts';
 import * as checks from '../../utils/Checks.ts';
+import * as domDistill from '../../utils/DomDistill.ts';
 import * as netProxy from '../../utils/NetProxy.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
@@ -623,46 +623,6 @@ function isInputtableControlNode(node: CompactDomNode): boolean {
 }
 
 /**
- * 对放入快照行式文本中的引号进行转义，避免破坏行内定界边界。
- * @param text 已清洗的文本。
- * @returns 转义双引号后的文本。
- */
-function escapeSnapshotQuotes(text: string): string {
-  return text.replace(/"/gu, '\'');
-}
-
-/**
- * 将单个已脱敏紧凑节点序列化为紧凑行式文本。
- * @param node 已清洗的交互节点。
- * @returns 单行紧凑节点描述。
- */
-function formatCompactNodeLine(node: CompactDomNode): string {
-  const parts: string[] = [
-    `id=${node.id}`,
-    `role=${node.role}`,
-  ];
-  if (node.tag !== undefined) {
-    parts.push(`tag=${node.tag}`);
-  }
-  if (node.inputType !== undefined) {
-    parts.push(`type=${node.inputType}`);
-  }
-  if (node.disabled === true) {
-    parts.push('disabled=true');
-  }
-  if (node.text !== undefined && node.text.length > 0) {
-    parts.push(`text="${escapeSnapshotQuotes(node.text)}"`);
-  }
-  if (node.ariaLabel !== undefined && node.ariaLabel.length > 0) {
-    parts.push(`aria="${escapeSnapshotQuotes(node.ariaLabel)}"`);
-  }
-  if (node.href !== undefined && node.href.length > 0) {
-    parts.push(`href="${escapeSnapshotQuotes(node.href)}"`);
-  }
-  return parts.join(' ');
-}
-
-/**
  * 纯函数 DOM 蒸馏器：
  * 1. 过滤脚本/样式/隐藏噪声节点与空 ID 节点，节点数上限 80；
  * 2. 对 URL、标题与节点文本执行 `security.maskInlineSecrets` 脱敏，每文本截断 <= 120 字符；
@@ -671,155 +631,7 @@ function formatCompactNodeLine(node: CompactDomNode): string {
  * @returns 脱敏裁剪后的结构化紧凑快照。
  */
 export function distillCompactDomSnapshot(input: DistillCompactDomInput): DistilledCompactDomSnapshot {
-  let effectiveMaxNodes = MAX_DISTILL_NODES;
-  if (typeof input.maxNodes === 'number' && Number.isFinite(input.maxNodes) && input.maxNodes > 0) {
-    effectiveMaxNodes = Math.min(MAX_DISTILL_NODES, Math.floor(input.maxNodes));
-  }
-
-  let effectiveMaxTextChars = MAX_NODE_TEXT_CHARS;
-  if (typeof input.maxTextChars === 'number' && Number.isFinite(input.maxTextChars) && input.maxTextChars > 0) {
-    effectiveMaxTextChars = Math.min(MAX_NODE_TEXT_CHARS, Math.floor(input.maxTextChars));
-  }
-
-  let effectiveMaxSnapshotChars = MAX_SNAPSHOT_CHARS;
-  if (
-    typeof input.maxSnapshotChars === 'number'
-    && Number.isFinite(input.maxSnapshotChars)
-    && input.maxSnapshotChars >= 200
-  ) {
-    effectiveMaxSnapshotChars = Math.min(MAX_SNAPSHOT_CHARS, Math.floor(input.maxSnapshotChars));
-  }
-
-  const safeUrl = sanitizeCompactField(input.url, 512);
-  let safeTitle = '';
-  if (typeof input.title === 'string') {
-    safeTitle = sanitizeCompactField(input.title, effectiveMaxTextChars);
-  }
-
-  const originalNodeCount = input.nodes.length;
-  const candidateNodes: CompactDomNode[] = [];
-  const seenIds = new Set<string>();
-  let truncated = false;
-
-  for (const rawNode of input.nodes) {
-    const cleanId = sanitizeCompactToken(rawNode.id, 64);
-    const cleanRole = sanitizeCompactToken(rawNode.role, 40).toLowerCase();
-    if (cleanId.length === 0 || cleanRole.length === 0 || seenIds.has(cleanId)) {
-      continue;
-    }
-
-    let cleanTag: string | undefined;
-    if (typeof rawNode.tag === 'string') {
-      const normalizedTag = sanitizeCompactToken(rawNode.tag, 32).toLowerCase();
-      if (normalizedTag.length > 0) {
-        cleanTag = normalizedTag;
-      }
-    }
-    if (NOISE_ROLE_SET.has(cleanRole)) {
-      continue;
-    }
-    if (cleanTag !== undefined && NOISE_TAG_SET.has(cleanTag)) {
-      continue;
-    }
-
-    if (candidateNodes.length >= effectiveMaxNodes) {
-      truncated = true;
-      break;
-    }
-
-    const nodeObj: MutableCompactDomNode = {
-      id: cleanId,
-      role: cleanRole,
-    };
-    if (cleanTag !== undefined) {
-      nodeObj.tag = cleanTag;
-    }
-    if (typeof rawNode.text === 'string') {
-      const cleanText = sanitizeCompactField(rawNode.text, effectiveMaxTextChars);
-      if (cleanText.length > 0) {
-        nodeObj.text = cleanText;
-      }
-    }
-    if (typeof rawNode.ariaLabel === 'string') {
-      const cleanAria = sanitizeCompactField(rawNode.ariaLabel, effectiveMaxTextChars);
-      if (cleanAria.length > 0) {
-        nodeObj.ariaLabel = cleanAria;
-      }
-    }
-    if (typeof rawNode.href === 'string') {
-      const cleanHref = sanitizeCompactField(rawNode.href, effectiveMaxTextChars);
-      if (cleanHref.length > 0) {
-        nodeObj.href = cleanHref;
-      }
-    }
-    if (rawNode.disabled === true) {
-      nodeObj.disabled = true;
-    }
-    if (typeof rawNode.inputType === 'string') {
-      const cleanInputType = sanitizeCompactToken(rawNode.inputType, 32).toLowerCase();
-      if (cleanInputType.length > 0) {
-        nodeObj.inputType = cleanInputType;
-      }
-    }
-
-    seenIds.add(cleanId);
-    candidateNodes.push(nodeObj);
-  }
-
-  //M 组装紧凑观测快照并严格控长在 effectiveMaxSnapshotChars 以内，仅将实际写入快照的节点纳入 nodes 与白名单。
-  const headerLines = [
-    SNAPSHOT_BOUNDARY_START,
-    `#url: ${safeUrl}`,
-    `#title: ${safeTitle}`,
-  ];
-  const footerLine = SNAPSHOT_BOUNDARY_END;
-  const reservedTailChars = footerLine.length + 24;
-  const outputLines: string[] = [...headerLines];
-  let currentLength = outputLines.join('\n').length;
-  const retainedNodes: CompactDomNode[] = [];
-  const validNodeIds: string[] = [];
-
-  for (const node of candidateNodes) {
-    const line = formatCompactNodeLine(node);
-    const projectedLength = currentLength + 1 + line.length + reservedTailChars;
-    if (projectedLength > effectiveMaxSnapshotChars) {
-      truncated = true;
-      outputLines.push('... [节点快照已按长度上限截断]');
-      break;
-    }
-    outputLines.push(line);
-    currentLength += 1 + line.length;
-    retainedNodes.push(node);
-    if (node.disabled !== true) {
-      validNodeIds.push(node.id);
-    }
-  }
-  outputLines.push(footerLine);
-
-  let compactText = outputLines.join('\n');
-  if (compactText.length > effectiveMaxSnapshotChars) {
-    truncated = true;
-    const maxBodyChars = Math.max(0, effectiveMaxSnapshotChars - footerLine.length - 1);
-    compactText = `${compactText.slice(0, maxBodyChars)}\n${footerLine}`.slice(0, effectiveMaxSnapshotChars);
-  }
-
-  const domHash = crypto
-    .createHash('sha256')
-    .update(JSON.stringify({ url: safeUrl, title: safeTitle, nodes: retainedNodes }))
-    .digest('hex');
-
-  return {
-    url: safeUrl,
-    title: safeTitle,
-    nodes: retainedNodes,
-    validNodeIds,
-    compactText,
-    domHash,
-    originalNodeCount,
-    retainedNodeCount: retainedNodes.length,
-    droppedNodeCount: Math.max(0, originalNodeCount - retainedNodes.length),
-    truncated,
-  };
+  return domDistill.distillCompactDomSnapshot(input);
 }
 
 /**

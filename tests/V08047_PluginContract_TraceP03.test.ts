@@ -1,8 +1,8 @@
 /**
- * V08047 专项验收测试（插件 10 秒契约范式试点 A+C + AST 守卫 + Trace P0-3 Fail-Closed 安全封堵）：
- * 1. Pilot A (`security-gate`) 与 Pilot C (`web-api`) 导出完整且准确的 `contract`，与 `name`/`version`/`inject` 严格对齐；
- * 2. `scripts/Guard_Plugin_Contracts.ts` 对真实仓库零错误通过，清晰透出 `web-api` 的 `P0-1` 已知债务豁免与 10 秒全景表；
- * 3. AST 守卫在临时夹具上精准拦截契约 `name`/`version`/`inject` 失配与未豁免跨插件运行时值导入，且绝不执行插件模块代码；
+ * V08047 专项验收测试（全量 14+1 插件 10 秒契约范式 + AST 守卫 + P0-1/P0-2 清零 + src/types 纯类型校验 + Trace P0-3 Fail-Closed）：
+ * 1. 全量 12 正式生产插件 + 3 扩展插件（jev-decision / peer-node / playground）均导出完整 `contract`，与 `name`/`version`/`inject` 严格对齐；
+ * 2. `scripts/Guard_Plugin_Contracts.ts` 对真实仓库零错误、零豁免债务（0 errors & 0 waived debt）通过，且验证 P0-1/P0-2 彻底清零；
+ * 3. AST 守卫在临时夹具上精准拦截契约失配、未豁免跨插件值导入、越权外部导入与 `src/types/` 夹带运行时语句，且绝不执行插件模块代码；
  * 4. Trace `P0-3` Fail-Closed：对未知/缺失 `sessionKind` 会话（无论是否显式传 `?sessionId=`）与 `guest` 会话的快照，
  *    普通 `member` 一律被严格拒绝（403 SEC-01），仅正向核验非访客会话放行（200），`boss_admin` 保持管理员全权放行。
  */
@@ -13,12 +13,32 @@ import * as test from 'bun:test';
 import * as yaml from 'yaml';
 import * as guardMod from '../scripts/Guard_Plugin_Contracts.ts';
 import * as mainMod from '../src/Main.ts';
+import * as pluginsIndex from '../src/plugins/Index.ts';
 import * as securityGatePlugin from '../src/plugins/security-gate/index.ts';
 import * as webApiPlugin from '../src/plugins/web-api/index.ts';
 import * as testTmp from './TestTmp.ts';
 
 /** 仓库根目录绝对路径。 */
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
+
+/** 全部 12 正式生产插件 + 2 核心扩展插件 + playground 独立扩展插件清单。 */
+const EXPECTED_CONTRACTED_PLUGINS: readonly string[] = [
+  'db',
+  'auth',
+  'security-gate',
+  'programs',
+  'runtime-tools',
+  'trace',
+  'memory',
+  'ctlist',
+  'agent-core',
+  'collab',
+  'feishu',
+  'web-api',
+  'jev-decision',
+  'peer-node',
+  'playground',
+];
 
 /**
  * 构造用于 Trace P0-3 Fail-Closed 验收的隔离 YAML 配置。
@@ -71,8 +91,8 @@ function writeFixtureFile(baseDir: string, relPath: string, content: string): vo
   fs.writeFileSync(fullPath, content, 'utf8');
 }
 
-void test.describe('V08047 插件契约试点 (security-gate + web-api)、AST 守卫与 Trace P0-3 Fail-Closed', () => {
-  void test.it('1. Pilot A (security-gate) 与 Pilot C (web-api) 导出合法契约且与运行期元信息完全一致', () => {
+void test.describe('V08047 全量插件契约 (14+1)、P0-1/P0-2 清零、src/types 纯类型守卫与 Trace P0-3 Fail-Closed', () => {
+  void test.it('1. Pilot A (security-gate) 与 web-api 均导出合法契约且 web-api 零债务清零（P0-1/P0-2 已消除）', () => {
     const sg = securityGatePlugin.contract;
     assert.equal(sg.identity.name, securityGatePlugin.name);
     assert.equal(sg.identity.version, securityGatePlugin.version);
@@ -96,27 +116,48 @@ void test.describe('V08047 插件契约试点 (security-gate + web-api)、AST �
     assert.equal(wa.writes.services.includes('webApi'), true);
     assert.equal(wa.reads.events.includes('http/register'), true);
     assert.equal(wa.exits.lifecycle, 'restart-only');
-    assert.equal((wa.knownExceptions ?? []).length >= 1, true);
+    //G P0-1 已通过 src/utils/ChannelHelpers.ts + src/types/AgentCore.ts 彻底清零，不应再残留豁免债务。
+    assert.equal('knownExceptions' in wa, false);
+
+    //G P0-2 已彻底解耦：playground 正式独立注册于 EXTENSION_PLUGINS，可独立解析。
+    const pgMod = pluginsIndex.getPlugin('playground');
+    assert.notEqual(pgMod, undefined);
+    assert.equal(pgMod?.name, 'playground');
   });
 
-  void test.it('2. AST 守卫在真实仓库通过、生成 10 秒全景表，并在临时夹具拦截失配与未豁免跨插件值导入', () => {
-    //M 2a. 真实仓库检查必须通过，覆盖至少 2 个试点插件，并显式透出 web-api 的 P0-1 已知豁免。
+  void test.it('2. AST 守卫验证全量 14+1 插件 100% 契约覆盖、0 错误、0 债务，并拦截夹具违规与 src/types 运行时语句', () => {
+    //M 2a. 真实仓库检查必须 0 错误、0 豁免债务，且覆盖全部 12 正式 + 3 扩展插件（含 playground）。
     const repoReport = guardMod.analyzePluginContracts(REPO_ROOT);
     assert.equal(repoReport.ok, true, `真实仓库契约守卫不应报错：${JSON.stringify(repoReport.errors)}`);
-    assert.equal(repoReport.coverage.withContract >= 2, true);
-    const hasWebApiWaiver = repoReport.waivedFindings.some(
-      (f) => f.pluginDir === 'web-api' && f.target === '../agent-core/index.ts',
+    assert.equal(repoReport.errors.length, 0);
+    assert.equal(repoReport.waivedFindings.length, 0);
+    assert.equal(repoReport.coverage.withContract, repoReport.coverage.totalPlugins);
+    assert.equal(repoReport.coverage.withContract >= 15, true);
+
+    const contractedDirs = new Set(
+      repoReport.plugins.filter((p) => p.hasContract).map((p) => p.pluginDir),
     );
-    assert.equal(hasWebApiWaiver, true);
+    for (const expectedDir of EXPECTED_CONTRACTED_PLUGINS) {
+      assert.equal(contractedDirs.has(expectedDir), true, `插件 ${expectedDir} 必须导出 contract`);
+    }
 
     const tableText = guardMod.formatPluginMapReport(repoReport);
     assert.equal(tableText.includes('10-Second Plugin Map'), true);
-    assert.equal(tableText.includes('security-gate'), true);
-    assert.equal(tableText.includes('web-api'), true);
+    for (const expectedDir of EXPECTED_CONTRACTED_PLUGINS) {
+      assert.equal(tableText.includes(expectedDir), true, `全景表应包含 ${expectedDir}`);
+    }
 
-    //M 2b. 构造含契约 name/inject 失配、未豁免跨插件值导入及模块顶层 throw 的临时夹具（验证绝不动态 import）。
+    //M 2b. 构造含契约失配、未豁免跨插件值导入、越权外部导入、src/types 运行时代码及模块顶层 throw 的临时夹具。
     const fixtureRoot = testTmp.createTestTempDir('jimu-v08047-contract-');
     try {
+      writeFixtureFile(
+        fixtureRoot,
+        'src/types/BadRuntime.ts',
+        [
+          'export interface GoodType { readonly id: string; }',
+          'export const BAD_RUNTIME_VALUE = 123;',
+        ].join('\n'),
+      );
       writeFixtureFile(
         fixtureRoot,
         'src/plugins/other-plugin/index.ts',
@@ -157,6 +198,7 @@ void test.describe('V08047 插件契约试点 (security-gate + web-api)、AST �
       assert.equal(ruleSet.has('identity-version-match'), true);
       assert.equal(ruleSet.has('entry-inject-match'), true);
       assert.equal(ruleSet.has('no-cross-plugin-value-import'), true);
+      assert.equal(ruleSet.has('pure-types-only'), true);
     } finally {
       testTmp.removeTestTempDir(fixtureRoot);
     }

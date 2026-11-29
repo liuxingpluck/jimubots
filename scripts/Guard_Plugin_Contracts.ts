@@ -13,13 +13,27 @@ import type { PluginContract, PluginContractException } from '../src/plugins/Con
 /** 静态守卫告警/错误级别。 */
 export type ContractFindingSeverity = 'error' | 'waived' | 'info';
 
-/** 单条跨插件导入静态扫描记录。 */
+/** 允许插件相对导入的仓内核心骨架文件与公共契约文件路径集合（相对于仓库根目录）。 */
+const ALLOWED_PLUGIN_EXTERNAL_FILES = new Set<string>([
+  'src/Main.ts',
+  'src/Resources.ts',
+  'src/Sessions.ts',
+  'src/Tools.ts',
+  'src/Server.ts',
+  'src/plugins/Contract.ts',
+]);
+
+/** 允许插件相对导入的仓内公共目录前缀集合（仅限纯类型层与共享无状态工具层）。 */
+const ALLOWED_PLUGIN_EXTERNAL_PREFIXES: readonly string[] = ['src/types/', 'src/utils/'];
+
+/** 单条跨插件或非法外部导入静态扫描记录。 */
 export interface CrossPluginImportInfo {
   readonly file: string;            /** 相对仓库根的源文件路径 */
   readonly line: number;            /** 导入语句所在行号（1 基） */
   readonly specifier: string;       /** 原始模块导入路径字面量 */
-  readonly targetPlugin: string;    /** 目标插件目录名称 */
+  readonly targetPlugin: string;    /** 目标插件目录名称（非插件越界时为相对目标路径） */
   readonly isTypeOnly: boolean;     /** 是否为纯类型导入（import type） */
+  readonly isExternalDisallowed?: boolean; /** 是否越出允许的外部导入白名单（非 src/types、src/utils、核心骨架） */
 }
 
 /** 单条静态守卫发现记录（错误、已豁免债务或信息提示）。 */
@@ -448,11 +462,25 @@ function isTypeOnlyImportDeclaration(decl: ts.ImportDeclaration): boolean {
 }
 
 /**
- * 扫描插件目录下所有 `.ts` 文件，提取全部跨插件相对导入记录。
+ * 判断相对仓库根路径是否落在插件允许的仓内外部导入白名单内（`src/types/`、`src/utils/`、四件套骨架及 Contract.ts）。
+ * @param relRepoPath 相对仓库根的正斜杠路径。
+ * @returns 命中允许白名单返回 true。
+ */
+function isAllowedPluginExternalPath(relRepoPath: string): boolean {
+  if (ALLOWED_PLUGIN_EXTERNAL_FILES.has(relRepoPath)) return true;
+
+  for (const prefix of ALLOWED_PLUGIN_EXTERNAL_PREFIXES) {
+    if (relRepoPath.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+/**
+ * 扫描插件目录下所有 `.ts` 文件，提取全部跨插件相对导入与越出白名单的外部相对导入记录。
  * @param repoRoot 仓库根目录绝对路径。
  * @param pluginsRoot `src/plugins` 目录绝对路径。
  * @param pluginDir 当前插件目录名。
- * @returns 跨插件导入清单。
+ * @returns 跨插件及越权外部导入清单。
  */
 function scanCrossPluginImports(
   repoRoot: string,
@@ -484,26 +512,89 @@ function scanCrossPluginImports(
 
       const resolvedAbs = path.resolve(fileDir, specifier);
       const relFromPlugins = path.relative(pluginsRoot, resolvedAbs).split(path.sep).join('/');
-      if (relFromPlugins.startsWith('..') || !relFromPlugins.includes('/')) {
-        continue;
-      }
-
-      const targetPlugin = relFromPlugins.split('/')[0];
-      if (targetPlugin.length === 0 || targetPlugin === pluginDir) {
-        continue;
-      }
-
       const lineInfo = sourceFile.getLineAndCharacterOfPosition(stmt.getStart(sourceFile));
+
+      //M 1. 目标落在 src/plugins/<other>/**：记录跨插件导入。
+      if (!relFromPlugins.startsWith('..') && relFromPlugins.includes('/')) {
+        const targetPlugin = relFromPlugins.split('/')[0];
+        if (targetPlugin.length === 0 || targetPlugin === pluginDir) {
+          continue;
+        }
+        found.push({
+          file: relFile,
+          line: lineInfo.line + 1,
+          specifier,
+          targetPlugin,
+          isTypeOnly: isTypeOnlyImportDeclaration(stmt),
+        });
+        continue;
+      }
+
+      //M 2. 目标落在插件目录之外：仅允许 src/types/、src/utils/、核心骨架与 src/plugins/Contract.ts。
+      const relFromRepo = getRelPosixPath(repoRoot, resolvedAbs);
+      if (isAllowedPluginExternalPath(relFromRepo)) {
+        continue;
+      }
+
       found.push({
         file: relFile,
         line: lineInfo.line + 1,
         specifier,
-        targetPlugin,
+        targetPlugin: relFromRepo,
         isTypeOnly: isTypeOnlyImportDeclaration(stmt),
+        isExternalDisallowed: true,
       });
     }
   }
   return found;
+}
+
+/**
+ * 判断一条顶层 AST 语句是否为纯类型声明（零运行时代码）。
+ * @param stmt TypeScript 顶层语句节点。
+ * @returns 纯类型语句返回 true，含任何运行时代码返回 false。
+ */
+function isPureTypeStatement(stmt: ts.Statement): boolean {
+  if (ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) return true;
+  if (ts.isImportDeclaration(stmt)) return isTypeOnlyImportDeclaration(stmt);
+  if (ts.isExportDeclaration(stmt)) return stmt.isTypeOnly;
+
+  return false;
+}
+
+/**
+ * 静态扫描 `src/types/` 下全部 `.ts` 文件，强制校验零运行时语句（纯类型契约层铁律）。
+ * @param repoRoot 仓库根目录绝对路径。
+ * @param errors 阻塞错误收集数组。
+ */
+function scanPureTypeContractFiles(repoRoot: string, errors: ContractFinding[]): void {
+  const typesRoot = path.resolve(repoRoot, 'src', 'types');
+  if (!fs.existsSync(typesRoot)) return;
+
+  const tsFiles = listTsFilesRecursive(typesRoot);
+  for (const absFile of tsFiles) {
+    const text = fs.readFileSync(absFile, 'utf8');
+    const sourceFile = ts.createSourceFile(absFile, text, ts.ScriptTarget.Latest, true);
+    const relFile = getRelPosixPath(repoRoot, absFile);
+
+    for (const stmt of sourceFile.statements) {
+      if (isPureTypeStatement(stmt)) {
+        continue;
+      }
+      const lineInfo = sourceFile.getLineAndCharacterOfPosition(stmt.getStart(sourceFile));
+      errors.push({
+        pluginDir: 'src/types',
+        rule: 'pure-types-only',
+        severity: 'error',
+        file: relFile,
+        line: lineInfo.line + 1,
+        target: relFile,
+        message:
+          `src/types/ 契约文件禁止包含运行时语句：${relFile}:${String(lineInfo.line + 1)}`
+          + `（仅允许 import type / export type / export interface）`,
+      });
+    }
+  }
 }
 
 /**
@@ -668,7 +759,71 @@ function analyzeSinglePlugin(
 
   const crossPluginImports = scanCrossPluginImports(repoRoot, pluginsRoot, pluginDir);
 
+  /**
+   * 校验单个插件目录下的跨插件导入与越权外部导入（无论是否已声明 contract 均执行强拦截）。
+   * @param exceptions 可选契约豁免清单。
+   */
+  const checkPluginImports = (exceptions: readonly PluginContractException[] | undefined): void => {
+    for (const imp of crossPluginImports) {
+      if (imp.isExternalDisallowed === true) {
+        errors.push({
+          pluginDir,
+          rule: 'disallowed-external-import',
+          severity: 'error',
+          file: imp.file,
+          line: imp.line,
+          target: imp.specifier,
+          message:
+            `禁止插件导入允许白名单之外的仓内模块：${imp.file}:${String(imp.line)} 导入 ${imp.specifier}`
+            + `（仅允许 src/types/、src/utils/、核心四件套骨架与 src/plugins/Contract.ts）`,
+        });
+        continue;
+      }
+
+      if (imp.isTypeOnly) {
+        infoFindings.push({
+          pluginDir,
+          rule: 'cross-plugin-type-import',
+          severity: 'info',
+          file: imp.file,
+          line: imp.line,
+          target: imp.specifier,
+          message: `跨插件纯类型导入 ${imp.specifier}（目标插件：${imp.targetPlugin}）`,
+        });
+        continue;
+      }
+
+      const waiver = findMatchingImportException(exceptions, imp);
+      if (waiver !== undefined) {
+        waivedFindings.push({
+          pluginDir,
+          rule: 'no-cross-plugin-value-import',
+          severity: 'waived',
+          file: imp.file,
+          line: imp.line,
+          target: imp.specifier,
+          todo: waiver.todo,
+          message: `已登记债务豁免：${imp.file}:${String(imp.line)} 值导入 ${imp.specifier} — ${waiver.reason}`,
+        });
+        continue;
+      }
+
+      errors.push({
+        pluginDir,
+        rule: 'no-cross-plugin-value-import',
+        severity: 'error',
+        file: imp.file,
+        line: imp.line,
+        target: imp.specifier,
+        message:
+          `禁止跨插件运行时值导入：${imp.file}:${String(imp.line)} 导入 ${imp.specifier}`
+          + `（请改用 Cordis 服务、src/utils/ 纯函数或 src/types/ 纯类型，若属已知历史债务请在 contract.knownExceptions 显式登记）`,
+      });
+    }
+  };
+
   if (exportedContractExpr === undefined) {
+    checkPluginImports(undefined);
     return {
       pluginDir,
       indexPath,
@@ -790,48 +945,8 @@ function analyzeSinglePlugin(
     }
   }
 
-  //M 校验 6：扫描跨插件运行时值导入（允许 knownExceptions 显式登记历史债务并可见透出）
-  for (const imp of crossPluginImports) {
-    if (imp.isTypeOnly) {
-      infoFindings.push({
-        pluginDir,
-        rule: 'cross-plugin-type-import',
-        severity: 'info',
-        file: imp.file,
-        line: imp.line,
-        target: imp.specifier,
-        message: `跨插件纯类型导入 ${imp.specifier}（目标插件：${imp.targetPlugin}）`,
-      });
-      continue;
-    }
-
-    const waiver = findMatchingImportException(contract.knownExceptions, imp);
-    if (waiver !== undefined) {
-      waivedFindings.push({
-        pluginDir,
-        rule: 'no-cross-plugin-value-import',
-        severity: 'waived',
-        file: imp.file,
-        line: imp.line,
-        target: imp.specifier,
-        todo: waiver.todo,
-        message: `已登记债务豁免：${imp.file}:${String(imp.line)} 值导入 ${imp.specifier} — ${waiver.reason}`,
-      });
-      continue;
-    }
-
-    errors.push({
-      pluginDir,
-      rule: 'no-cross-plugin-value-import',
-      severity: 'error',
-      file: imp.file,
-      line: imp.line,
-      target: imp.specifier,
-      message:
-        `禁止跨插件运行时值导入：${imp.file}:${String(imp.line)} 导入 ${imp.specifier}`
-        + `（请改用 Cordis 服务或 import type，若属已知历史债务请在 contract.knownExceptions 显式登记）`,
-    });
-  }
+  //M 校验 6：扫描跨插件运行时值导入与越权外部导入（允许 knownExceptions 显式登记历史债务并可见透出）
+  checkPluginImports(contract.knownExceptions);
 
   return {
     pluginDir,
@@ -847,8 +962,20 @@ function analyzeSinglePlugin(
   };
 }
 
+/** 分层展示排序权重映射（L0 -> L1 -> L2 -> L3 -> L4 -> ext -> test -> lib）。 */
+const LAYER_SORT_WEIGHT: Readonly<Record<string, number>> = {
+  L0: 0,
+  L1: 1,
+  L2: 2,
+  L3: 3,
+  L4: 4,
+  ext: 5,
+  test: 6,
+  lib: 7,
+};
+
 /**
- * 对指定仓库根目录下的 `src/plugins/*\/index.ts` 执行全量静态契约分析。
+ * 对指定仓库根目录下的 `src/plugins/*\/index.ts` 与 `src/types/*.ts` 执行全量静态契约分析。
  * @param repoRoot 仓库根目录绝对路径。
  * @returns 完整静态守卫分析报告。
  */
@@ -859,6 +986,10 @@ export function analyzePluginContracts(repoRoot: string): PluginContractsReport 
   const waivedFindings: ContractFinding[] = [];
   const infoFindings: ContractFinding[] = [];
 
+  //M 1. 强校验 src/types/ 纯类型契约目录绝不含任何运行时语句。
+  scanPureTypeContractFiles(repoRoot, errors);
+
+  //M 2. 扫描 src/plugins/*/index.ts 静态契约、依赖一致性与跨插件/越权外部导入。
   if (fs.existsSync(pluginsRoot)) {
     const dirEntries = fs.readdirSync(pluginsRoot, { withFileTypes: true });
     dirEntries.sort((a, b) => a.name.localeCompare(b.name));
@@ -885,7 +1016,12 @@ export function analyzePluginContracts(repoRoot: string): PluginContractsReport 
   }
 
   let withContract = 0;
+  let totalPlugins = 0;
   for (const item of plugins) {
+    if (!item.hasApply && !item.hasContract) {
+      continue;
+    }
+    totalPlugins += 1;
     if (item.hasContract) {
       withContract += 1;
     }
@@ -897,7 +1033,7 @@ export function analyzePluginContracts(repoRoot: string): PluginContractsReport 
     generatedAt: new Date().toISOString(),
     coverage: {
       withContract,
-      totalPlugins: plugins.length,
+      totalPlugins,
     },
     plugins,
     errors,
@@ -951,8 +1087,16 @@ function renderTable(headers: readonly string[], rows: ReadonlyArray<readonly st
  */
 export function formatPluginMapReport(report: PluginContractsReport): string {
   const lines: string[] = [];
-  const contracted = report.plugins.filter((item) => item.hasContract && item.contract !== undefined);
-  const pendingDirs = report.plugins.filter((item) => !item.hasContract).map((item) => item.pluginDir);
+  const contracted = report.plugins
+    .filter((item) => item.hasContract && item.contract !== undefined)
+    .sort((a, b) => {
+      const wa = LAYER_SORT_WEIGHT[a.contract!.identity.layer] ?? 99;
+      const wb = LAYER_SORT_WEIGHT[b.contract!.identity.layer] ?? 99;
+      return wa - wb || a.pluginDir.localeCompare(b.pluginDir);
+    });
+  const pendingDirs = report.plugins
+    .filter((item) => !item.hasContract && item.hasApply)
+    .map((item) => item.pluginDir);
 
   lines.push(
     `[check:contracts] 10-Second Plugin Map (contracted: ${String(report.coverage.withContract)}/`

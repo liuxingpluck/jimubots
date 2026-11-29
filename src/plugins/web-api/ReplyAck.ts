@@ -391,12 +391,21 @@ export async function saveReplyAckSetting(input: {
 
   await ensureReplyAckTables(db);
   const existingRow = await db.findOne(replyAckSettingsTable, { settingKey: SETTINGS_DEFAULT_KEY });
+  let wasEnabled = configDefault;
+  if (existingRow !== undefined) {
+    wasEnabled = existingRow.enabled === 1;
+  }
+
   let nextEnabledSince: number | null = null;
   if (existingRow !== undefined && typeof existingRow.enabledSince === 'number') {
     nextEnabledSince = existingRow.enabledSince;
   }
   if (input.enabledSince !== undefined) {
     nextEnabledSince = input.enabledSince;
+  }
+  //M 从关闭态切换为开启态（或尚未记录起点）且调用方未显式传入 enabledSince 时，自动以当前毫秒为起点，防止历史旧回复瞬间刷屏。
+  if (input.enabled && input.enabledSince === undefined && (!wasEnabled || nextEnabledSince === null)) {
+    nextEnabledSince = Date.now();
   }
 
   let enabledInt = 0;

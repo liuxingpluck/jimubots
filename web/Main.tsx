@@ -4023,6 +4023,9 @@ interface MobileHeaderProps {
   readonly hotUpdatedVersion: string | undefined;   /** 探测到的后端热更新版本号 */
   readonly healthOnline: boolean;                   /** 后端服务是否在线 */
   readonly healthTooltip: string;                   /** 后端健康状态详情 */
+  readonly replyAckEnabled?: boolean;               /** 无原生顶栏时在移动端顶栏兜底展示待阅回复按钮 */
+  readonly unackedReplyCount?: number;              /** 当前未读 AI 回复条数 */
+  readonly onOpenReplyAckDrawer?: () => void;       /** 打开待阅回复抽屉回调 */
   readonly onReloadPage: () => void;                /** 整页刷新回调 */
   readonly onOpenGuide: () => void;                 /** 打开交互式功能引导中心回调 */
 }
@@ -4059,6 +4062,24 @@ function MobileHeader(props: MobileHeaderProps): react.JSX.Element {
       </div>
 
       <div className="jb-mobile-header__actions">
+        {props.replyAckEnabled === true && props.onOpenReplyAckDrawer !== undefined && (
+          <button
+            type="button"
+            className="jb-topbar-ack-btn"
+            data-has-unread={(props.unackedReplyCount ?? 0) > 0}
+            aria-label="打开待阅回复列表"
+            onClick={props.onOpenReplyAckDrawer}
+          >
+            <antdIcons.InboxOutlined />
+            <span
+              className="jb-topbar-ack-btn__badge"
+              data-has-unread={(props.unackedReplyCount ?? 0) > 0}
+            >
+              {String(props.unackedReplyCount ?? 0)}
+            </span>
+          </button>
+        )}
+
         <button
           type="button"
           className="jb-mobile-header__btn"
@@ -7085,6 +7106,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     ctlistHostDisplay = 'flex';
   }
 
+  const hasNativeTitleBar = nativeShell.isMainNativeWindow();
   const titleBarElement = (
     <titleBar.TitleBar
       authenticated={authChecked && !authRequired}
@@ -7192,6 +7214,9 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           hotUpdatedVersion={hotUpdatedVersion}
           healthOnline={healthOnline}
           healthTooltip={healthTooltip}
+          replyAckEnabled={replyAckEnabled && !hasNativeTitleBar}
+          unackedReplyCount={unackedTotalCount}
+          onOpenReplyAckDrawer={handleOpenReplyAckDrawer}
           onReloadPage={handleForceReloadPage}
           onOpenGuide={handleOpenGuideHub}
         />
@@ -7321,7 +7346,8 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
               </div>
 
               <div className="jb-context-bar__drawers">
-                {replyAckEnabled && (
+                {/* 桌面原生主窗口已在顶栏 TitleBar 统一展示「待阅回复」胶囊，仅在无原生顶栏（纯 Web / 移动端）时于聊天头兜底渲染 */}
+                {replyAckEnabled && !hasNativeTitleBar && (
                   <antd.Tooltip title="查看尚未人工确认已读的内部 Bot 与外部 AI 回复">
                     <button
                       type="button"

@@ -297,6 +297,11 @@ void test.describe('Stage 6 插件体系强契约验收（12 正式插件 + 2 �
       const mockEchoModule = pluginsIndex.getPlugin('mock-echo');
       assert.notEqual(mockEchoModule, undefined);
       assert.equal(mockEchoModule?.name, 'mock-echo');
+
+      //M P0-2 解耦验收：playground 独立注册于 EXTENSION_PLUGINS，不再由 collab 越界挂载。
+      const playgroundModule = pluginsIndex.getPlugin('playground');
+      assert.notEqual(playgroundModule, undefined, '扩展插件 playground 必须独立可解析');
+      assert.equal(playgroundModule?.name, 'playground');
     },
   );
 
@@ -482,7 +487,6 @@ void test.describe('Stage 6 插件体系强契约验收（12 正式插件 + 2 �
           'swarm',
           'personas',
           'fastDecision',
-          'playground',
           'webApi',
         ] as const;
         const serviceIdentitySymbol = Symbol('phase5.serviceIdentity');
