@@ -3601,22 +3601,28 @@ export class BotsService extends cordis.Service {
         ?? this.ctx.workspaces.getWorkspace('default');
       const workspaceName = resolvedWsInfo?.name ?? 'default';
 
-      let effectiveChannel: MessageChannel = resolveChannelFromSender(input.from ?? '');
+      const rawSender = (input.from ?? '').trim();
+      let messageChannel: MessageChannel = resolveChannelFromSender(rawSender);
       if (input.channel !== undefined) {
-        effectiveChannel = input.channel;
+        messageChannel = input.channel;
       }
-      if (isFeishuSessionId(cleanSessionId)) {
-        effectiveChannel = 'feishu';
+      if (input.channel === undefined && rawSender.length === 0 && isFeishuSessionId(cleanSessionId)) {
+        messageChannel = 'feishu';
       }
 
-      let sender = (input.from ?? '').trim();
+      let sessionChannel: MessageChannel = messageChannel;
+      if (isFeishuSessionId(cleanSessionId)) {
+        sessionChannel = 'feishu';
+      }
+
+      let sender = rawSender;
       if (sender.length === 0) {
         sender = 'web';
-        if (effectiveChannel === 'feishu') {
+        if (messageChannel === 'feishu') {
           sender = 'feishu:unknown';
         }
       }
-      if (effectiveChannel === 'feishu' && resolveChannelFromSender(sender) !== 'feishu') {
+      if (messageChannel === 'feishu' && resolveChannelFromSender(sender) !== 'feishu') {
         sender = `feishu:${sender}`;
       }
 
@@ -3631,7 +3637,7 @@ export class BotsService extends cordis.Service {
       const createdAt = input.createdAt ?? Date.now();
       const messageId = `msg_${crypto.randomBytes(6).toString('hex')}`;
 
-      if (effectiveChannel === 'feishu') {
+      if (sessionChannel === 'feishu') {
         session.setMeta('channel', 'feishu');
       }
       if (input.relayPending !== undefined) {
@@ -3642,7 +3648,7 @@ export class BotsService extends cordis.Service {
         role: 'user',
         text: cleanText,
         timestamp: createdAt,
-        channel: effectiveChannel,
+        channel: messageChannel,
         from: sender,
       };
       if (normalizedAttachments.length > 0) {
@@ -3701,7 +3707,7 @@ export class BotsService extends cordis.Service {
         botId: bot.id,
         botName: bot.name,
         workspace: workspaceName,
-        channel: effectiveChannel,
+        channel: messageChannel,
         updatedAt: createdAt,
       });
 
