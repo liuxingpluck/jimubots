@@ -818,7 +818,7 @@ export const ARCH_ONBOARDING_STEPS: readonly ArchOnboardingStep[] = [
     title: '右上角切换「真实运行回放」看真值',
     description:
       '切到某次真实启动、#debug 消息或巡检快照后，走过的节点卡片会亮起绿色「已命中」边框，'
-      + '并把当前环境已脱敏的真实变量值（端口、Bot 数量、耗时、模型等）直接灌入每张卡片！',
+      + '并把当前环境的真实变量值（端口、Bot 数量、耗时、模型等）直接灌入每张卡片！',
     highlightArea: 'replay',
   },
   {
@@ -1007,13 +1007,13 @@ export function collectAllRelatedNodeVariables(input: {
 
   if (liveFields !== undefined) {
     for (const [liveKey, liveVal] of Object.entries(liveFields)) {
-      if (coveredLiveKeys.has(liveKey)) {
+      if (coveredLiveKeys.has(liveKey) || liveKey === 'rawCount') {
         continue;
       }
       results.push({
         name: liveKey,
         type: '运行时采样扩展变量',
-        desc: '由本次真实运行历史动态记录并脱敏上报的扩展状态参数',
+        desc: '由本次真实运行历史动态记录的扩展状态参数',
         liveValueText: formatCompactLiveDiffValue(liveVal),
         fromLiveOnly: true,
       });

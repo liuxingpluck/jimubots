@@ -801,7 +801,7 @@ void test.describe('CausalArch 前端产物规范与开源文案检查', () => {
     assert.equal(viewSource.includes('focusNodeIdsRef'), true);
     assert.equal(viewSource.includes('minHeight: 460'), false);
     assert.equal(viewSource.includes('真实运行回放'), true);
-    assert.equal(viewSource.includes('本次运行真实值（已脱敏）'), true);
+    assert.equal(viewSource.includes('本次运行真实值'), true);
 
     assert.equal(viewSource.includes('zoomOnScroll={true}'), true);
     assert.equal(viewSource.includes('收起浮层'), true);

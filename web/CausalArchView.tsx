@@ -1287,7 +1287,7 @@ function formatInspectorTime(timestampMs: number): string {
 }
 
 /**
- * 详情检查器顶部卡片：「本次运行真实值（已脱敏）」键值透视、运行时基础参数叠加与原始 JSON 折叠。
+ * 详情检查器顶部卡片：「本次运行真实值」键值透视、运行时基础参数叠加与完整原始 JSON 折叠。
  * @param props 选中节点、当前回放记录与节点实时值。
  * @returns 实时变量检查器卡片 JSX。
  */
@@ -1307,8 +1307,17 @@ function LiveNodeValuesCard(props: {
     safeFields = liveValue.fields;
   }
   let fieldEntries: readonly [string, unknown][] = [];
+  let rawArgCount: number | undefined;
   if (safeFields !== undefined) {
-    fieldEntries = Object.entries(safeFields);
+    const filtered: [string, unknown][] = [];
+    for (const [k, v] of Object.entries(safeFields)) {
+      if (k === 'rawCount' && typeof v === 'number') {
+        rawArgCount = v;
+        continue;
+      }
+      filtered.push([k, v]);
+    }
+    fieldEntries = filtered;
   }
   const runtimeBase = activeSnapshot.runtimeBase;
 
@@ -1326,7 +1335,7 @@ function LiveNodeValuesCard(props: {
   return (
     <div className="jb-causal-inspector-card jb-causal-live-card">
       <div className="jb-causal-panel-head">
-        <span className="jb-causal-panel-head__title">本次运行真实值（已脱敏）</span>
+        <span className="jb-causal-panel-head__title">本次运行真实值</span>
         <antd.Tag color={hitTagColor} style={{ marginInlineEnd: 0 }}>
           {hitTagText}
         </antd.Tag>
@@ -1335,6 +1344,7 @@ function LiveNodeValuesCard(props: {
       <div className="jb-causal-live-meta jb-causal-inspector-selectable">
         <span>{activeSnapshot.label}</span>
         <span>{formatInspectorTime(activeSnapshot.timestamp)}</span>
+        {rawArgCount !== undefined && <span>原始参数共 {String(rawArgCount)} 项</span>}
         {liveValue?.durationMs !== undefined && liveValue.durationMs > 0 && (
           <span>耗时 {String(liveValue.durationMs)}ms</span>
         )}
@@ -1378,7 +1388,7 @@ function LiveNodeValuesCard(props: {
 
       {liveValue?.raw !== undefined && (
         <details className="jb-causal-live-raw">
-          <summary>查看原始脱敏 JSON</summary>
+          <summary>查看完整原始 JSON</summary>
           <pre className="jb-causal-inspector-selectable">{JSON.stringify(liveValue.raw, null, 2)}</pre>
         </details>
       )}
