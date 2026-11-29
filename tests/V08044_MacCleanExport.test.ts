@@ -274,8 +274,8 @@ bunTest.describe('V08044 macOS 适配、零泄露导出与 CI 工作流验收', 
 
     const dispatchSection = onSection.workflow_dispatch as Record<string, unknown>;
     const inputs = dispatchSection.inputs as Record<string, Record<string, unknown>>;
-    assert.equal(inputs.runner?.default, 'macos-14');
-    assert.deepEqual(inputs.runner?.options, ['macos-14', 'macos-15', 'macos-15-xlarge']);
+    assert.equal(inputs.runner?.default, 'macos-15');
+    assert.deepEqual(inputs.runner?.options, ['macos-15', 'macos-latest', 'macos-15-xlarge']);
     assert.equal(inputs.arch?.default, 'arm64');
     assert.deepEqual(inputs.arch?.options, ['arm64', 'x64']);
 

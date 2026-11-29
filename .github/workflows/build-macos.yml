@@ -5,12 +5,12 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "macOS Runner 规格（默认 macos-14 Apple Silicon M1 标准机）"
+        description: "macOS Runner 规格（默认 macos-15 Apple Silicon 标准机）"
         type: choice
-        default: "macos-14"
+        default: "macos-15"
         options:
-          - "macos-14"
           - "macos-15"
+          - "macos-latest"
           - "macos-15-xlarge"
       arch:
         description: "目标 CPU 架构（默认 arm64 适配 M1/M2/M3/M4）"
