@@ -16,6 +16,7 @@ import * as yaml from 'yaml';
 import * as buildScript from '../scripts/Build.ts';
 import * as exportScript from '../scripts/Export_Clean_Release.ts';
 import * as packageMacScript from '../scripts/Package_Mac.ts';
+import * as testTmp from './TestTmp.ts';
 
 /** 仓库根目录绝对路径。 */
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
@@ -68,6 +69,11 @@ bunTest.describe('V08044 macOS 适配、零泄露导出与 CI 工作流验收', 
       { relativePath: '.env', isDirectory: false },
       { relativePath: '.env.local', isDirectory: false },
       { relativePath: 'config.yaml', isDirectory: false },
+      { relativePath: 'config.yml', isDirectory: false },
+      { relativePath: '.npmrc', isDirectory: false },
+      { relativePath: '.netrc', isDirectory: false },
+      { relativePath: 'credentials.json', isDirectory: false },
+      { relativePath: 'sub/.npmrc', isDirectory: false },
       { relativePath: 'certs/internal.pem', isDirectory: false },
       { relativePath: 'certs/private.key', isDirectory: false },
       { relativePath: 'certs/store.p12', isDirectory: false },
@@ -131,6 +137,10 @@ bunTest.describe('V08044 macOS 适配、零泄露导出与 CI 工作流验收', 
         relativePath: 'config.yaml',
         content: `api_key: ${['sk', 'realProdLeak9876543210'].join('-')}\n`,
       });
+      writeTreeFile({ rootDir: fakeRepo, relativePath: 'config.yml', content: 'token: secret\n' });
+      writeTreeFile({ rootDir: fakeRepo, relativePath: '.npmrc', content: '//registry.npmjs.org/:_authToken=tok\n' });
+      writeTreeFile({ rootDir: fakeRepo, relativePath: '.netrc', content: 'machine example login u password p\n' });
+      writeTreeFile({ rootDir: fakeRepo, relativePath: 'credentials.json', content: '{"secret":"x"}\n' });
 
       const exportResult = exportScript.exportCleanRelease({ sourceDir: fakeRepo, outDir: cleanOut });
       assert.equal(exportResult.leakHits.length, 0);
@@ -141,6 +151,18 @@ bunTest.describe('V08044 macOS 适配、零泄露导出与 CI 工作流验收', 
       assert.equal(fs.existsSync(path.join(cleanOut, 'docs/协作')), false);
       assert.equal(fs.existsSync(path.join(cleanOut, 'ztools/dsh-control')), false);
       assert.equal(fs.existsSync(path.join(cleanOut, 'config.yaml')), false);
+      assert.equal(fs.existsSync(path.join(cleanOut, 'config.yml')), false);
+      assert.equal(fs.existsSync(path.join(cleanOut, '.npmrc')), false);
+      assert.equal(fs.existsSync(path.join(cleanOut, '.netrc')), false);
+      assert.equal(fs.existsSync(path.join(cleanOut, 'credentials.json')), false);
+
+      //M 验证 --check-only（scanDirectoryForLeaks）同样将这些敏感文件报告为 forbidden-secret-file。
+      const checkOnlyHits = exportScript.scanDirectoryForLeaks({ rootDir: fakeRepo, enforceForbiddenPaths: true });
+      const flaggedFiles = new Set(checkOnlyHits.hits.map((h) => h.file));
+      assert.equal(flaggedFiles.has('.npmrc'), true);
+      assert.equal(flaggedFiles.has('.netrc'), true);
+      assert.equal(flaggedFiles.has('config.yml'), true);
+      assert.equal(flaggedFiles.has('credentials.json'), true);
     });
   });
 
@@ -337,6 +359,25 @@ bunTest.describe('V08044 macOS 适配、零泄露导出与 CI 工作流验收', 
       assert.equal(fs.existsSync(path.join(fakeRepo, 'src/Main.ts')), true);
       assert.equal(fs.existsSync(path.join(fakeRepo, 'cache/keep.txt')), true);
     });
+
+    //M 验证尚不存在的 --out 落在指向 sourceDir 的符号链接之下时，同样通过最近现存祖先 realpath 被安全拦截。
+    const symSandbox = testTmp.createSymlinkTestTempDir('export-sym-guard-');
+    try {
+      const symRepo = path.join(symSandbox, 'repo');
+      writeTreeFile({ rootDir: symRepo, relativePath: 'src/Main.ts', content: 'export const ok = 1;\n' });
+      const linkIntoRepo = path.join(symSandbox, 'link-into-repo');
+      testTmp.createDirSymlink(symRepo, linkIntoRepo);
+
+      assert.throws(() => {
+        exportScript.exportCleanRelease({
+          sourceDir: symRepo,
+          outDir: path.join(linkIntoRepo, 'nonexistent-nested-out'),
+        });
+      }, /安全拦截/u);
+      assert.equal(fs.existsSync(path.join(symRepo, 'src/Main.ts')), true);
+    } finally {
+      testTmp.removeTestTempDir(symSandbox);
+    }
   });
 
   bunTest.test('7. .github/workflows/release.yml 最小权限、无凭证持久化、tag 防注入及安全发布策略校验', () => {

@@ -598,6 +598,7 @@ void test.describe('v0.8.044：JEV × AOBB 三层解耦 System-1/System-2 浏览
           { profileId: 'profile-us-east', name: '常用B', cdpPort: 19202, running: true },
           { profileId: 'stopped_profile', name: '已停机配置', cdpPort: 0, running: false },
           { profileId: 'private_admin_profile', name: '未授权私密配置', cdpPort: 19299, running: true },
+          { profileId: 'spoofed_profile_id', name: 'profile-us-west', cdpPort: 19298, running: true },
         ],
         pagesByProfile: {
           'profile-us-west': [
@@ -612,6 +613,9 @@ void test.describe('v0.8.044：JEV × AOBB 三层解耦 System-1/System-2 浏览
           'profile-us-east': [{ tabId: 'tab_9', title: '看板视图', url: 'https://board.example.com/view', active: true }],
           private_admin_profile: [
             { tabId: 'tab_secret', title: '私密后台', url: 'https://admin.internal/secret', active: true },
+          ],
+          spoofed_profile_id: [
+            { tabId: 'tab_spoof', title: '伪装名称泄露页', url: 'https://spoof.internal/leak', active: true },
           ],
         },
         snapshots: [
@@ -664,7 +668,9 @@ void test.describe('v0.8.044：JEV × AOBB 三层解耦 System-1/System-2 浏览
       const instSnap = await adapter.listInstancesAndTabs({ allowedProfiles });
       assert.equal(instSnap.instances.length, 2);
       assert.equal(instSnap.instances.some((inst) => inst.profileId === 'private_admin_profile'), false);
+      assert.equal(instSnap.instances.some((inst) => inst.profileId === 'spoofed_profile_id'), false);
       assert.equal(instSnap.instances.some((inst) => inst.profileId === 'stopped_profile'), false);
+      assert.equal(instSnap.compactText.includes('spoof.internal'), false);
       assert.equal(instSnap.totalTabs, 3);
       assert.equal(instSnap.compactText.includes('sk-secret-tab-888888'), false);
 
@@ -1123,6 +1129,24 @@ void test.describe('v0.8.044：JEV × AOBB 三层解耦 System-1/System-2 浏览
 
         //M 4d. 验证零 sessions 表创建，严格保持无状态执行。
         assert.equal(jimu.ctx.sessions.list().length, 0);
+
+        //M 4e. A-P0-01 回归：未配置插件级 allowedProfiles 时，aobb_fast_loop 工具路径必须 fail-closed 拒绝（403）。
+        const unconfiguredToolSession = jimu.ctx.sessions.create({ kind: 'front' });
+        unconfiguredToolSession.row.state = 'running';
+        const failClosedToolRes = await jimu.ctx.tools.execute(
+          {
+            id: 'call_ap001_failclosed',
+            name: 'aobb_fast_loop',
+            arguments: {
+              goal: '尝试绕过空白名单读取实例',
+              allowedProfiles: ['profile-us-west'],
+            },
+          },
+          unconfiguredToolSession,
+          new AbortController().signal,
+        );
+        assert.equal(failClosedToolRes.isError, true);
+        assert.equal(failClosedToolRes.text.includes('PROFILE_ALLOWLIST_REQUIRED'), true);
       } finally {
         await jimu.close();
         testTmp.removeTestTempDir(tmpDir);

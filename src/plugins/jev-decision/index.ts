@@ -221,7 +221,8 @@ function parseHttpChoicePayload(rawBody: unknown): JevChoiceRequest {
 
 /**
  * 校验并提取来自 HTTP 请求体或 Agent 工具调用的 `DualLoopBrowserTaskInput` 载荷。
- * 当插件配置了非空 `defaultProfiles` 时作为硬上限，任何 caller 传入的 `allowedProfiles` 必须求交集（交集为空直接 403）；
+ * 来自 LLM 工具调用（`fromTool === true`）时若未配置非空 `defaultProfiles` 则直接 fail-closed 拒绝（403）；
+ * 当配置了非空 `defaultProfiles` 时作为硬上限，任何 caller 传入的 `allowedProfiles` 必须求交集（交集为空直接 403）；
  * 来自 LLM 工具调用时强制 `minConfidence >= 0.72` 且强制 `mode: 'readonly'`（除非配置显式开启 `allowToolInteractive`）。
  * @param rawBody 原始参数对象。
  * @param defaultProfiles 插件配置中可选的白名单硬上限。
@@ -260,6 +261,15 @@ function parseBrowserLoopPayload(
       ceilingSet.add(cleanCfg);
       ceilingProfiles.push(cleanCfg);
     }
+  }
+
+  //G LLM 工具路径禁止 fail-open：插件配置白名单为空时一律拒绝执行，防止提示词注入任意指定实例。
+  if (options.fromTool && ceilingSet.size === 0) {
+    throw new aobbMod.AobbAdapterError(
+      403,
+      'PROFILE_ALLOWLIST_REQUIRED',
+      'PROFILE_ALLOWLIST_REQUIRED：aobb_fast_loop 工具要求插件配置非空 allowedProfiles 白名单',
+    );
   }
 
   let allowedProfiles: string[] = [...ceilingProfiles];

@@ -687,13 +687,59 @@ void test.describe('v0.8.046 Hub-and-Spoke 远端友机节点互联端到端验�
         assert.equal(lRes.ok, true);
         assert.equal(lRes.output.includes('demo.txt'), true);
 
-        //M 5. run_command（仅放行 shell: false + 安全白名单可执行文件，如 git --version）
+        //M 5. run_command（仅放行 shell: false + 安全白名单可执行文件，如 git --version 与 git status --short）
         const cmdRes = await execTool('run_command', { bin: 'git', argv: ['--version'] });
         assert.equal(cmdRes.ok, true);
         const parsedCmd = JSON.parse(cmdRes.output) as { ok: boolean; output: string; cwd?: string };
         assert.equal(parsedCmd.ok, true);
         assert.equal(parsedCmd.output.toLowerCase().includes('git version'), true);
         assert.equal(parsedCmd.cwd, undefined);
+
+        const wsRealForGit = spokeApp.ctx.peerNode.spoke.toolRunner.getWorkspaceRootReal();
+        childProcess.execFileSync('git', ['init'], { cwd: wsRealForGit, stdio: 'ignore' });
+        const gitStatusRes = await execTool('run_command', { bin: 'git', argv: ['status', '--short'] });
+        assert.equal(gitStatusRes.ok, true);
+        const parsedStatusCmd = JSON.parse(gitStatusRes.output) as { ok: boolean; output: string };
+        assert.equal(parsedStatusCmd.ok, true);
+        const hasNotesStatus =
+          parsedStatusCmd.output.includes('notes/demo.txt') || parsedStatusCmd.output.includes('notes/');
+        assert.equal(hasNotesStatus, true);
+
+        //M 校验 SpokeToolRunner 为 git 强制前置 -c 安全参数并注入隔离环境变量。
+        let capturedGitArgv: readonly string[] = [];
+        let capturedGitEnv: NodeJS.ProcessEnv = {};
+        const spyGitRunner = new peerNodeMod.SpokeToolRunner({
+          ctx: spokeApp.ctx,
+          nodeId: 'git-hardening-spy',
+          workspaceRoot: wsRealForGit,
+          spawnCommandImpl: (cmd, args, opts) => {
+            capturedGitArgv = args;
+            capturedGitEnv = opts.env ?? {};
+            return childProcess.spawn(cmd, args, { ...opts, stdio: ['ignore', 'pipe', 'pipe'] });
+          },
+        });
+        const spyGitStatus = await spyGitRunner.execute({
+          tool: 'run_command',
+          args: { command: 'git status --short' },
+        });
+        assert.equal(spyGitStatus.ok, true);
+        assert.deepEqual(capturedGitArgv.slice(0, 8), [
+          '-c',
+          'core.pager=cat',
+          '-c',
+          'core.fsmonitor=false',
+          '-c',
+          'diff.external=',
+          '-c',
+          'core.sshCommand=false',
+        ]);
+        assert.deepEqual(capturedGitArgv.slice(8), ['status', '--short']);
+        assert.equal(capturedGitEnv.GIT_CONFIG_NOSYSTEM, '1');
+        let expectedGitGlobal = '/dev/null';
+        if (process.platform === 'win32') {
+          expectedGitGlobal = 'NUL';
+        }
+        assert.equal(capturedGitEnv.GIT_CONFIG_GLOBAL, expectedGitGlobal);
 
         //M 6. memory_save & 7. memory_search（确认隔离于 Hub 记忆）
         const mSaveRes = await execTool('memory_save', {
@@ -745,6 +791,22 @@ void test.describe('v0.8.046 Hub-and-Spoke 远端友机节点互联端到端验�
           assert.equal((sensWrite.error ?? '').includes('SEC-03'), true);
         }
 
+        //M 硬拦截 .git 目录写/编（防植入 core.fsmonitor / hooks），同时放行正常 .gitignore 写入。
+        for (const gitAttackPath of ['.git/config', '.GIT/hooks/pre-commit', 'sub/.git/HEAD']) {
+          const gitWriteBlocked = await execTool('write_file', { path: gitAttackPath, content: 'evil' });
+          assert.equal(gitWriteBlocked.ok, false, `写入 ${gitAttackPath} 必须被 SEC-03 拦截`);
+          assert.equal((gitWriteBlocked.error ?? '').includes('SEC-03'), true);
+        }
+        const gitEditBlocked = await execTool('edit_file', {
+          path: '.git/config',
+          target: 'core',
+          replacement: 'evil',
+        });
+        assert.equal(gitEditBlocked.ok, false);
+        assert.equal((gitEditBlocked.error ?? '').includes('SEC-03'), true);
+        const gitignoreAllowed = await execTool('write_file', { path: '.gitignore', content: '*.tmp\n' });
+        assert.equal(gitignoreAllowed.ok, true);
+
         const escapeLinkPath = path.join(wsReal, 'escape-dir');
         let linkKind: 'junction' | 'dir' = 'dir';
         if (process.platform === 'win32') {
@@ -772,7 +834,24 @@ void test.describe('v0.8.046 Hub-and-Spoke 远端友机节点互联端到端验�
           'git status | cat',
           'git status > out.txt',
           'git -c core.sshCommand=sh status',
+          'git grep --open-files-in-pager=calc -e a',
+          'git grep -Ocalc -e a',
+          'git show HEAD:.env',
+          'git diff --ext-diff',
+          'git branch evil-branch',
+          'git rev-parse --git-dir',
           'rg --pre=sh secret .',
+          'rg --pre-glob=*.sh secret .',
+          'rg --follow foo .',
+          'rg --hidden foo .',
+          'rg --no-ignore foo .',
+          'rg --unrestricted foo .',
+          'rg -iz foo .',
+          'rg -L foo .',
+          'rg -uu foo .',
+          'rg -f patterns.txt .',
+          'rg -g *.env foo .',
+          'rg -P foo .',
           'git status $(id)',
           'git status `id`',
           'git status ../secret',
@@ -1000,6 +1079,90 @@ void test.describe('v0.8.046 Hub-and-Spoke 远端友机节点互联端到端验�
 
         const revokedInviteRes = await fetch(`${hubBase}/jb-cfg/${secondInvite.code}`, { method: 'POST' });
         assert.equal(revokedInviteRes.status, 404);
+
+        //M 4f. P1-1 回归：被新连接顶替的旧 socket 必须立即 terminate，且滞留帧不得被 handleWsMessage 处理；
+        //M     且超过 99 枚凭证淘汰最旧凭证时，绑定该已淘汰凭证的活跃 socket 必须被立即断开。
+        hubApp.ctx.peerNode.createNode({ nodeId: 'friend-p11', allowedTools: ['list_dir'] });
+        const invP11 = hubApp.ctx.peerNode.createInvite({
+          nodeId: 'friend-p11',
+          publicBaseUrl: hubBase,
+          ttlHours: 1,
+          maxUses: 100,
+        });
+        const firstYaml = yaml.parse(hubApp.ctx.peerNode.consumeInvite(invP11.code)!) as {
+          peer_node: { peer_token: string };
+        };
+        const firstAuth = hubApp.ctx.peerNode.hub.authenticateWsToken(firstYaml.peer_node.peer_token);
+        assert.equal(firstAuth.ok, true);
+        if (!firstAuth.ok) return;
+
+        let oldSocketTerminated = false;
+        let oldSocketClosedCode: number | undefined;
+        let oldOnMessage: ((raw: unknown) => void) | undefined;
+        const oldSock: peerNodeMod.PeerSocketLike = {
+          readyState: 1,
+          send(): void {
+            //G 忽略发送帧。
+          },
+          close(code?: number): void {
+            oldSocketClosedCode = code;
+          },
+          terminate(): void {
+            oldSocketTerminated = true;
+          },
+          on(event: string, listener: (...args: unknown[]) => void): void {
+            if (event === 'message') {
+              oldOnMessage = listener;
+            }
+          },
+        };
+        hubApp.ctx.peerNode.hub.attachSocket(firstAuth.node, oldSock, firstAuth.tokenHash);
+
+        let newSockClosedCode: number | undefined;
+        let newSockTerminated = false;
+        const newSock: peerNodeMod.PeerSocketLike = {
+          readyState: 1,
+          send(): void {
+            //G 忽略发送帧。
+          },
+          close(code?: number): void {
+            newSockClosedCode = code;
+          },
+          terminate(): void {
+            newSockTerminated = true;
+          },
+          on(): void {
+            //G 忽略事件监听。
+          },
+        };
+        hubApp.ctx.peerNode.hub.attachSocket(firstAuth.node, newSock, firstAuth.tokenHash);
+        assert.equal(oldSocketClosedCode, 4000);
+        assert.equal(oldSocketTerminated, true);
+
+        oldOnMessage?.(JSON.stringify({ type: 'chat_in', text: 'STALE_SOCKET_INJECTED_MSG' }));
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const p11AuditAfterStale = hubApp.ctx.peerNode.getAuditSnapshot('friend-p11', 20);
+        assert.equal(
+          p11AuditAfterStale.recentChatLines.some((l) => l.includes('STALE_SOCKET_INJECTED_MSG')),
+          false,
+        );
+
+        //M 绑定第 2 枚凭证（索引 1）后继续消费 100 次新邀请，触发该旧凭证被淘汰并主动断开其活跃 socket。
+        const invP11Extra = hubApp.ctx.peerNode.createInvite({
+          nodeId: 'friend-p11',
+          publicBaseUrl: hubBase,
+          ttlHours: 1,
+          maxUses: 10,
+        });
+        for (let idx = 0; idx < 99; idx += 1) {
+          const extraYaml = hubApp.ctx.peerNode.consumeInvite(invP11.code);
+          assert.notEqual(extraYaml, undefined);
+        }
+        assert.equal(newSockClosedCode, undefined);
+        const pruneTriggerYaml = hubApp.ctx.peerNode.consumeInvite(invP11Extra.code);
+        assert.notEqual(pruneTriggerYaml, undefined);
+        assert.equal(newSockClosedCode, 4003);
+        assert.equal(newSockTerminated, true);
       } finally {
         await spokeApp?.close();
         await hubApp?.close();

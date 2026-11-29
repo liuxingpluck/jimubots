@@ -61,9 +61,13 @@ const EXCLUDED_FILE_EXT_RE = new RegExp(
 
 /** 强制排除的敏感文件名集合（小写归一化）。 */
 const EXCLUDED_EXACT_FILENAMES = new Set<string>([
-  'config.yaml',    /** 本地真实运行配置（config.example.yaml 正常保留） */
-  '.ds_store',      /** macOS Finder 元数据文件 */
-  'thumbs.db',      /** Windows 缩略图缓存文件 */
+  'config.yaml',         /** 本地真实运行配置（config.example.yaml 正常保留） */
+  'config.yml',          /** YAML 短后缀真实运行配置 */
+  '.npmrc',              /** npm 私有源认证配置 */
+  '.netrc',              /** 网络工具明文凭据配置 */
+  'credentials.json',    /** 本地 JSON 凭据文件 */
+  '.ds_store',           /** macOS Finder 元数据文件 */
+  'thumbs.db',           /** Windows 缩略图缓存文件 */
 ]);
 
 /** 跳过文本内容逐行正则扫描的纯二进制资源扩展名集合。 */
@@ -631,19 +635,74 @@ function tryRealpath(dirPath: string): string {
 }
 
 /**
+ * 沿最近现存祖先解析目标路径的物理真实位置（同时跟踪悬空符号链接），
+ * 确保尚不存在的 `--out` 若位于指向源仓库或根目录的软链下时同样被精确拦截。
+ * @param targetPath 待解析的目标路径。
+ * @param depth 当前符号链接解引用递归深度。
+ * @returns 物理规范化绝对路径。
+ */
+function resolveRealPathThroughExistingAncestor(targetPath: string, depth = 0): string {
+  let candidate = path.resolve(targetPath);
+  if (depth >= 16) return candidate;
+
+  for (let hop = 0; hop < 16; hop += 1) {
+    if (fs.existsSync(candidate)) return tryRealpath(candidate);
+
+    let resolvedDangling = false;
+    try {
+      const lstat = fs.lstatSync(candidate);
+      if (lstat.isSymbolicLink()) {
+        candidate = path.resolve(path.dirname(candidate), fs.readlinkSync(candidate));
+        resolvedDangling = true;
+      }
+    } catch {
+      //G 目标尚不存在，继续向上查找最近现存祖先目录。
+    }
+    if (!resolvedDangling) {
+      break;
+    }
+  }
+
+  const tailSegments: string[] = [];
+  let probe = candidate;
+  while (!fs.existsSync(probe)) {
+    let danglingTarget: string | undefined;
+    try {
+      const lstat = fs.lstatSync(probe);
+      if (lstat.isSymbolicLink()) {
+        danglingTarget = path.resolve(path.dirname(probe), fs.readlinkSync(probe));
+      }
+    } catch {
+      //G 该级祖先目录尚不存在，继续回溯父目录。
+    }
+    if (danglingTarget !== undefined) {
+      return resolveRealPathThroughExistingAncestor(path.join(danglingTarget, ...tailSegments), depth + 1);
+    }
+
+    const parent = path.dirname(probe);
+    if (parent === probe) return candidate;
+
+    tailSegments.unshift(path.basename(probe));
+    probe = parent;
+  }
+  const realBase = tryRealpath(probe);
+  return path.join(realBase, ...tailSegments);
+}
+
+/**
  * 守卫 `exportCleanRelease` 对 `--out` 的删除操作，拒绝文件系统根、源仓库本身、其祖先目录及内部子目录。
  * @param input 源仓库目录与目标导出目录。
  */
 function assertSafeExportOutDir(input: { readonly sourceDir: string; readonly outDir: string }): void {
-  const parsedRoot = path.parse(input.outDir).root;
-  if (normalizeComparableDir(input.outDir) === normalizeComparableDir(parsedRoot)) {
+  const realSourceDir = resolveRealPathThroughExistingAncestor(input.sourceDir);
+  const realOutDir = resolveRealPathThroughExistingAncestor(input.outDir);
+  const parsedOutRoot = path.parse(input.outDir).root;
+  const parsedRealOutRoot = path.parse(realOutDir).root;
+  if (
+    normalizeComparableDir(input.outDir) === normalizeComparableDir(parsedOutRoot)
+    || normalizeComparableDir(realOutDir) === normalizeComparableDir(parsedRealOutRoot)
+  ) {
     throw new Error(`安全拦截：导出目录 --out 不能为文件系统根目录：${input.outDir}`);
-  }
-
-  const realSourceDir = tryRealpath(input.sourceDir);
-  let realOutDir = input.outDir;
-  if (fs.existsSync(input.outDir)) {
-    realOutDir = tryRealpath(input.outDir);
   }
 
   if (isSameOrInsideDir(input.outDir, input.sourceDir) || isSameOrInsideDir(realOutDir, realSourceDir)) {

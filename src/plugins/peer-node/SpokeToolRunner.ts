@@ -111,38 +111,167 @@ const BLOCKED_SHELL_OR_INTERPRETER_BINS = new Set([
   'sed',
 ]);
 
-/** `git` 允许的只读子命令集合（拦截 config/clone/push/clean 等高危子命令）。 */
+/** `git` 允许的只读子命令集合（严格白名单：仅 status / log / diff / branch / rev-parse / ls-files）。 */
 const SAFE_GIT_SUBCOMMANDS = new Set([
   'status',
   'log',
   'diff',
-  'show',
   'branch',
   'rev-parse',
   'ls-files',
-  'grep',
 ]);
 
-/** 禁止出现在 `git` 参数中的高危标志（含外联、钩子与任意命令执行参数）。 */
-const BLOCKED_GIT_FLAG_PREFIXES = [
+/** 执行 `git` 时强制前置注入的非交互安全配置参数（禁用分页器、fsmonitor、外部 diff 与 ssh）。 */
+const HARDENED_GIT_PREFIX_ARGS: readonly string[] = [
   '-c',
-  '--config',
-  '--exec-path',
-  '--git-dir',
-  '--work-tree',
-  '--upload-pack',
-  '--receive-pack',
-  '--ext-diff',
-  '--output',
-  '-o',
-  '--delete',
-  '-d',
-  '--move',
-  '-m',
-  '--copy',
-  '--force',
-  '-f',
-] as const;
+  'core.pager=cat',
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'diff.external=',
+  '-c',
+  'core.sshCommand=false',
+];
+
+/** 按 `git` 子命令拆分的只读安全标志白名单（未显式允许的标志一律拒绝）。 */
+const SAFE_GIT_FLAGS_BY_SUBCOMMAND: Readonly<Record<string, ReadonlySet<string>>> = {
+  status: new Set([
+    '-s',
+    '--short',
+    '-b',
+    '--branch',
+    '--porcelain',
+    '--porcelain=v1',
+    '--porcelain=v2',
+    '-v',
+    '--verbose',
+    '--ignored',
+    '--no-renames',
+    '--untracked-files=no',
+    '--untracked-files=normal',
+    '--untracked-files=all',
+    '-uno',
+    '-unormal',
+    '-uall',
+    '--',
+  ]),
+  log: new Set([
+    '--oneline',
+    '--graph',
+    '--decorate',
+    '--stat',
+    '--numstat',
+    '--shortstat',
+    '--name-only',
+    '--name-status',
+    '--abbrev-commit',
+    '--no-merges',
+    '--merges',
+    '--first-parent',
+    '--all',
+    '--reverse',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--no-color',
+    '-n',
+    '--max-count',
+    '--',
+  ]),
+  diff: new Set([
+    '--cached',
+    '--staged',
+    '--stat',
+    '--numstat',
+    '--shortstat',
+    '--summary',
+    '--name-only',
+    '--name-status',
+    '--check',
+    '-w',
+    '--ignore-all-space',
+    '-b',
+    '--ignore-space-change',
+    '--ignore-blank-lines',
+    '--no-color',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--no-renames',
+    '--word-diff',
+    '-p',
+    '--patch',
+    '--',
+  ]),
+  branch: new Set([
+    '-a',
+    '--all',
+    '-r',
+    '--remotes',
+    '-v',
+    '-vv',
+    '--verbose',
+    '--show-current',
+    '--list',
+    '--no-color',
+    '--abbrev',
+  ]),
+  'rev-parse': new Set([
+    '--short',
+    '--abbrev-ref',
+    '--verify',
+    '-q',
+    '--quiet',
+    '--is-inside-work-tree',
+    '--show-prefix',
+    '--symbolic',
+    '--symbolic-full-name',
+  ]),
+  'ls-files': new Set([
+    '-c',
+    '--cached',
+    '-m',
+    '--modified',
+    '-d',
+    '--deleted',
+    '-o',
+    '--others',
+    '-i',
+    '--ignored',
+    '-s',
+    '--stage',
+    '-u',
+    '--unmerged',
+    '-k',
+    '--killed',
+    '--exclude-standard',
+    '--full-name',
+    '--',
+  ]),
+};
+
+/** `rg` 禁止的高危长参数集合（含命令预处理、跟随软链、解压检索、绕过忽略与外部模式文件）。 */
+const BLOCKED_RG_LONG_FLAGS = new Set([
+  '--pre',
+  '--pre-glob',
+  '--hostname-bin',
+  '--follow',
+  '--search-zip',
+  '--no-ignore',
+  '--no-ignore-vcs',
+  '--no-ignore-dot',
+  '--no-ignore-global',
+  '--no-ignore-parent',
+  '--no-ignore-files',
+  '--hidden',
+  '--unrestricted',
+  '--file',
+  '--glob',
+  '--iglob',
+  '--pcre2',
+  '--ignore-file',
+]);
+
+/** `rg` 禁止出现在任何短参数簇中的字符集合（z/L/u/f/g/P 及 `.` 隐藏文件别名）。 */
+const BLOCKED_RG_SHORT_FLAG_CHARS_RE = /[zLufgP.]/u;
 
 /** 禁止的 Shell 链路拼接、重定向与变量展开元字符。 */
 const FORBIDDEN_RUN_METACHARS_RE = /[\0\r\n$`%;|&><(){}]/u;
@@ -196,6 +325,36 @@ export interface SpokeToolExecutionOutput {
   readonly error?: string;         /** 失败时错误摘要 */
   readonly durationMs: number;     /** 实际耗时毫秒数 */
   readonly truncated?: boolean;    /** 输出是否发生截断 */
+}
+
+/**
+ * 判断路径文本中是否包含 `.git` 目录或文件段（不区分大小写，拦截 `core.fsmonitor` 与钩子植入）。
+ * @param targetPath 待检路径文本。
+ * @returns 任意路径段命中 `.git` 返回 true。
+ */
+function hasGitPathSegment(targetPath: string): boolean {
+  const segments = targetPath.split(/[\\/]/u);
+  for (const seg of segments) {
+    const normalized = seg.trim().replace(/[. ]+$/u, '').toLowerCase();
+    if (normalized === '.git') return true;
+  }
+  return false;
+}
+
+/**
+ * 判断 `git` 非标志参数（含 `ref:path` 语法）是否指向受禁止的敏感配置文件或密钥文件。
+ * @param rawArg 原始命令行参数。
+ * @returns 命中敏感文件名返回 true。
+ */
+function isSensitiveGitRefOrPath(rawArg: string): boolean {
+  if (isSensitiveBasename(rawArg)) return true;
+
+  const colonIdx = rawArg.indexOf(':');
+  if (colonIdx >= 0) {
+    const tail = rawArg.slice(colonIdx + 1);
+    if (tail.length > 0 && isSensitiveBasename(tail)) return true;
+  }
+  return false;
 }
 
 /**
@@ -442,6 +601,106 @@ function parseStrictCommandTokens(command: string): string[] {
 }
 
 /**
+ * 校验 `git log` 子命令的标志与参数，仅放行只读安全选项并禁止外部 diff/textconv 与敏感路径。
+ * @param rest `git log` 之后的剩余参数数组。
+ */
+function validateGitLogArgs(rest: readonly string[]): void {
+  const allowedFlags = SAFE_GIT_FLAGS_BY_SUBCOMMAND.log;
+  for (let idx = 0; idx < rest.length; idx += 1) {
+    const arg = rest[idx];
+    if (arg === '-n' || arg === '--max-count') {
+      const countVal = rest[idx + 1];
+      if (countVal === undefined || !/^\d{1,4}$/u.test(countVal)) {
+        throw new security.SecurityError('SEC-04', 403, `run_command git log 计数参数非法：${arg}`);
+      }
+      idx += 1;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      const isAllowedDynamicFlag =
+        allowedFlags.has(arg)
+        || /^-\d{1,4}$/u.test(arg)
+        || /^-n\d{1,4}$/u.test(arg)
+        || /^--max-count=\d{1,4}$/u.test(arg)
+        || /^--date=(?:short|iso|iso-strict|relative|local|default)$/u.test(arg)
+        || /^--(?:pretty|format)=(?:oneline|short|medium|full|fuller|reference)$/u.test(arg);
+      if (!isAllowedDynamicFlag) {
+        throw new security.SecurityError('SEC-04', 403, `run_command 禁止未授权 git log 参数：${arg}`);
+      }
+      continue;
+    }
+    if (isSensitiveGitRefOrPath(arg)) {
+      throw new security.SecurityError('SEC-04', 403, `run_command 禁止访问敏感配置文件：${arg}`);
+    }
+  }
+}
+
+/**
+ * 按子命令白名单与逐子命令标志白名单严格校验 `git` 参数列表，并拒绝敏感引用路径。
+ * @param argv 传入 `git` 的参数数组。
+ */
+function validateGitSubcommandArgs(argv: readonly string[]): void {
+  if (argv.length === 1 && argv[0] === '--version') return;
+
+  const subCmd = argv[0] ?? '';
+  if (!SAFE_GIT_SUBCOMMANDS.has(subCmd)) {
+    throw new security.SecurityError('SEC-04', 403, `run_command 仅允许只读 git 子命令：${subCmd || '(empty)'}`);
+  }
+
+  const rest = argv.slice(1);
+  if (subCmd === 'log') {
+    validateGitLogArgs(rest);
+    return;
+  }
+
+  const allowedFlags = SAFE_GIT_FLAGS_BY_SUBCOMMAND[subCmd];
+  if (allowedFlags === undefined) {
+    throw new security.SecurityError('SEC-04', 403, `run_command 仅允许只读 git 子命令：${subCmd}`);
+  }
+
+  for (const arg of rest) {
+    if (arg.startsWith('-')) {
+      const isAllowedDiffFlag =
+        subCmd === 'diff' && (/^-U\d{1,2}$/u.test(arg) || /^--unified=\d{1,2}$/u.test(arg));
+      const isAllowedRevParseFlag = subCmd === 'rev-parse' && /^--short=\d{1,2}$/u.test(arg);
+      if (!allowedFlags.has(arg) && !isAllowedDiffFlag && !isAllowedRevParseFlag) {
+        throw new security.SecurityError('SEC-04', 403, `run_command 禁止未授权 git 参数：${arg}`);
+      }
+      continue;
+    }
+    if (subCmd === 'branch') {
+      throw new security.SecurityError('SEC-04', 403, `run_command 禁止 git branch 创建或修改分支：${arg}`);
+    }
+    if (isSensitiveGitRefOrPath(arg)) {
+      throw new security.SecurityError('SEC-04', 403, `run_command 禁止访问敏感配置文件：${arg}`);
+    }
+  }
+}
+
+/**
+ * 校验 `rg` 参数列表：拒绝任何含 `z`/`L`/`u`/`f`/`g`/`P`/`.` 的短参数簇以及高危长参数。
+ * @param argv 传入 `rg` 的参数数组。
+ */
+function validateRgCommandArgs(argv: readonly string[]): void {
+  for (const arg of argv) {
+    if (arg.startsWith('--')) {
+      const eqIdx = arg.indexOf('=');
+      let flagName = arg.toLowerCase();
+      if (eqIdx >= 0) {
+        flagName = arg.slice(0, eqIdx).toLowerCase();
+      }
+      if (BLOCKED_RG_LONG_FLAGS.has(flagName)) {
+        throw new security.SecurityError('SEC-04', 403, `run_command 禁止高危 rg 参数：${arg}`);
+      }
+      continue;
+    }
+    if (arg.startsWith('-') && arg.length > 1 && BLOCKED_RG_SHORT_FLAG_CHARS_RE.test(arg.slice(1))) {
+      throw new security.SecurityError('SEC-04', 403, `run_command 禁止高危 rg 短参数簇：${arg}`);
+    }
+  }
+}
+
+/**
  * 校验并提取 `run_command` 的 `(bin, argv)`：强制白名单、禁用解释器/Shell 及危险参数。
  * @param args 工具入参对象。
  * @returns 规范化后的可执行文件名与参数数组。
@@ -518,40 +777,23 @@ function parseAndValidateRunCommand(args: Record<string, unknown>): {
     }
   }
 
+  let finalArgv = argv;
   if (lowerBin === 'git') {
-    for (const arg of argv) {
-      const lowerArg = arg.toLowerCase();
-      const hitsBlockedFlag = BLOCKED_GIT_FLAG_PREFIXES.some(
-        (prefix) => lowerArg === prefix || lowerArg.startsWith(`${prefix}=`) || lowerArg.startsWith('-c'),
-      );
-      if (hitsBlockedFlag) {
-        throw new security.SecurityError('SEC-04', 403, `run_command 禁止高危 git 参数：${arg}`);
-      }
+    validateGitSubcommandArgs(argv);
+    const subCmd = argv[0] ?? '';
+    if (subCmd === 'diff' || subCmd === 'log') {
+      finalArgv = [...HARDENED_GIT_PREFIX_ARGS, subCmd, '--no-ext-diff', '--no-textconv', ...argv.slice(1)];
     }
-    const isVersionQuery = argv.length === 1 && argv[0] === '--version';
-    const subCmd = argv[0]?.toLowerCase() ?? '';
-    if (!isVersionQuery && !SAFE_GIT_SUBCOMMANDS.has(subCmd)) {
-      throw new security.SecurityError('SEC-04', 403, `run_command 仅允许只读 git 子命令：${subCmd || '(empty)'}`);
+    if (subCmd !== 'diff' && subCmd !== 'log') {
+      finalArgv = [...HARDENED_GIT_PREFIX_ARGS, ...argv];
     }
   }
 
   if (lowerBin === 'rg') {
-    for (const arg of argv) {
-      const lowerArg = arg.toLowerCase();
-      if (
-        lowerArg === '--pre'
-        || lowerArg.startsWith('--pre=')
-        || lowerArg === '--hostname-bin'
-        || lowerArg.startsWith('--hostname-bin=')
-        || lowerArg === '-z'
-        || lowerArg === '--search-zip'
-      ) {
-        throw new security.SecurityError('SEC-04', 403, `run_command 禁止高危 rg 参数：${arg}`);
-      }
-    }
+    validateRgCommandArgs(argv);
   }
 
-  return { bin: lowerBin, argv };
+  return { bin: lowerBin, argv: finalArgv };
 }
 
 /**
@@ -610,6 +852,12 @@ function buildSanitizedChildEnv(): NodeJS.ProcessEnv {
       env[key] = val;
     }
   }
+  let gitConfigGlobal = '/dev/null';
+  if (process.platform === 'win32') {
+    gitConfigGlobal = 'NUL';
+  }
+  env.GIT_CONFIG_NOSYSTEM = '1';
+  env.GIT_CONFIG_GLOBAL = gitConfigGlobal;
   return env;
 }
 
@@ -918,8 +1166,8 @@ export class SpokeToolRunner {
    * @returns 校验通过的规范目标绝对路径。
    */
   private resolveWritableWorkspacePath(realRoot: string, safeRelPath: string): string {
-    if (isSensitiveBasename(safeRelPath)) {
-      throw new security.SecurityError('SEC-03', 403, `禁止写入敏感配置文件或私钥：${safeRelPath}`);
+    if (hasGitPathSegment(safeRelPath) || isSensitiveBasename(safeRelPath)) {
+      throw new security.SecurityError('SEC-03', 403, `禁止写入受保护 .git 目录或敏感配置文件：${safeRelPath}`);
     }
     assertNoSymlinkInRelativeSegments(realRoot, safeRelPath);
 
@@ -936,6 +1184,9 @@ export class SpokeToolRunner {
       }
       const realTarget = fs.realpathSync(resolvedTarget);
       assertContainedRealPath(realRoot, realTarget, safeRelPath);
+      if (hasGitPathSegment(path.relative(realRoot, realTarget)) || isSensitiveBasename(realTarget)) {
+        throw new security.SecurityError('SEC-03', 403, `禁止写入受保护 .git 目录或敏感配置文件：${safeRelPath}`);
+      }
       return realTarget;
     } catch (err: unknown) {
       if (err instanceof security.SecurityError) {
@@ -1130,13 +1381,13 @@ export class SpokeToolRunner {
   private async runEditFile(args: Record<string, unknown>): Promise<{ output: string }> {
     const realRoot = this.getWorkspaceRootReal();
     const safeRel = assertSafeRelativeInput(args.path, false);
-    if (isSensitiveBasename(safeRel)) {
-      throw new security.SecurityError('SEC-03', 403, `禁止编辑敏感配置文件或私钥：${safeRel}`);
+    if (hasGitPathSegment(safeRel) || isSensitiveBasename(safeRel)) {
+      throw new security.SecurityError('SEC-03', 403, `禁止编辑受保护 .git 目录或敏感配置文件：${safeRel}`);
     }
     assertNoSymlinkInRelativeSegments(realRoot, safeRel);
     const realFile = security.resolveSafeWorkspacePath(realRoot, safeRel);
-    if (isSensitiveBasename(realFile)) {
-      throw new security.SecurityError('SEC-03', 403, `禁止编辑敏感配置文件或私钥：${safeRel}`);
+    if (hasGitPathSegment(path.relative(realRoot, realFile)) || isSensitiveBasename(realFile)) {
+      throw new security.SecurityError('SEC-03', 403, `禁止编辑受保护 .git 目录或敏感配置文件：${safeRel}`);
     }
 
     const rawTarget = args.target ?? args.oldText;

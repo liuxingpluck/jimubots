@@ -1130,9 +1130,7 @@ export class AobbAtomicAdapter {
     }
 
     const rawInstances = await this.transport.listInstances({ signal: input.signal });
-    const runningAllowed = rawInstances.filter(
-      (inst) => inst.running && (allowedSet.has(inst.profileId) || allowedSet.has(inst.name)),
-    );
+    const runningAllowed = rawInstances.filter((inst) => inst.running && allowedSet.has(inst.profileId));
 
     const summaries: AobbInstanceSummary[] = [];
     const textLines: string[] = [];

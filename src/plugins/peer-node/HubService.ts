@@ -294,6 +294,7 @@ export class HubService {
   private readonly tokenHashIndex = new Map<string, TokenHashIndexEntry>();       /** sha256(token) → 节点凭证索引 */
   private readonly invitesByCode = new Map<string, PeerInviteRecord>();           /** code → 邀请记录 */
   private readonly activeSockets = new Map<string, PeerSocketLike>();             /** nodeId → 在线反向 WS */
+  private readonly activeSocketCredentialIds = new Map<string, string>();         /** nodeId → 在线 WS 绑定凭证 ID */
   private readonly socketAlive = new Map<string, boolean>();                      /** nodeId → WS 最近探测活性标记 */
   private readonly pendingChatOut = new Map<string, PeerWsChatOutFrame[]>();      /** 离线待推消息队列 */
   private readonly pendingToolCalls = new Map<string, PendingToolExecution>();    /** 挂起待返回工具调用 */
@@ -789,6 +790,13 @@ export class HubService {
     this.rebuildTokenHashIndex();
     this.persistNodes();
 
+    const activeCredId = this.activeSocketCredentialIds.get(cleanId);
+    if (status === 'active' && activeCredId !== undefined && !nextCredentials.some((c) => c.id === activeCredId)) {
+      this.sendToolCancelForNode(cleanId, 'Node token rotated');
+      this.disconnectNodeSocket(cleanId, 4003, 'Node token rotated');
+      this.rejectPendingToolsForNode(cleanId, '节点凭证已轮换，原有连接已断开');
+    }
+
     if (status !== 'active') {
       this.sendToolCancelForNode(cleanId, `Node status changed to ${status}`);
       this.disconnectNodeSocket(cleanId, 4003, `Node status changed to ${status}`);
@@ -988,6 +996,14 @@ export class HubService {
     this.rebuildTokenHashIndex();
     this.persistNodes();
 
+    //G 若当前在线连接绑定的凭证超出保留上限而被淘汰，则立即断链并取消挂起工具。
+    const activeCredId = this.activeSocketCredentialIds.get(node.nodeId);
+    if (activeCredId !== undefined && !boundedCreds.some((c) => c.id === activeCredId)) {
+      this.sendToolCancelForNode(node.nodeId, 'Credential pruned');
+      this.disconnectNodeSocket(node.nodeId, 4003, 'Credential pruned');
+      this.rejectPendingToolsForNode(node.nodeId, '节点凭证已超出保留上限并淘汰，旧连接已断开');
+    }
+
     return yaml.stringify({
       peer_node: {
         mode: 'spoke',
@@ -1042,26 +1058,37 @@ export class HubService {
       ws.close(4003, 'Node no longer active');
       return;
     }
+    let boundCredentialId: string | undefined;
     if (presentedTokenHash !== undefined) {
-      const stillValid = (freshNode.credentials ?? []).some(
+      const matchedCred = (freshNode.credentials ?? []).find(
         (c) => !c.revoked && constantTimeEqual(presentedTokenHash, c.tokenHash),
       );
-      if (!stillValid) {
+      if (matchedCred === undefined) {
         ws.close(4003, 'Credential revoked or rotated');
         return;
       }
+      boundCredentialId = matchedCred.id;
     }
 
     const prevSock = this.activeSockets.get(freshNode.nodeId);
     if (prevSock !== undefined && prevSock !== ws) {
+      this.activeSocketCredentialIds.delete(freshNode.nodeId);
       try {
         prevSock.close(4000, 'Replaced by newer peer connection');
       } catch {
         //G 忽略旧连接已关闭时的异常。
       }
+      try {
+        prevSock.terminate?.();
+      } catch {
+        //G 忽略非原生 ws 桩缺失 terminate 或已销毁时的异常。
+      }
     }
 
     this.activeSockets.set(freshNode.nodeId, ws);
+    if (boundCredentialId !== undefined) {
+      this.activeSocketCredentialIds.set(freshNode.nodeId, boundCredentialId);
+    }
     this.socketAlive.set(freshNode.nodeId, true);
     this.touchNodeLastSeen(freshNode.nodeId);
 
@@ -1098,6 +1125,7 @@ export class HubService {
     ws.on('close', () => {
       if (this.activeSockets.get(freshNode.nodeId) === ws) {
         this.activeSockets.delete(freshNode.nodeId);
+        this.activeSocketCredentialIds.delete(freshNode.nodeId);
         this.socketAlive.delete(freshNode.nodeId);
         this.rejectPendingToolsForNode(freshNode.nodeId, '友机反向 WebSocket 连接已断开');
       }
@@ -1105,6 +1133,7 @@ export class HubService {
     ws.on('error', () => {
       if (this.activeSockets.get(freshNode.nodeId) === ws) {
         this.activeSockets.delete(freshNode.nodeId);
+        this.activeSocketCredentialIds.delete(freshNode.nodeId);
         this.socketAlive.delete(freshNode.nodeId);
         this.rejectPendingToolsForNode(freshNode.nodeId, '友机反向 WebSocket 连接发生传输错误');
       }
@@ -1447,6 +1476,7 @@ export class HubService {
       this.disconnectNodeSocket(nodeId, 1001, 'Hub shutting down');
     }
     this.activeSockets.clear();
+    this.activeSocketCredentialIds.clear();
     this.socketAlive.clear();
     this.chatInBuckets.clear();
     for (const [callId, pending] of Array.from(this.pendingToolCalls.entries())) {
@@ -1472,6 +1502,7 @@ export class HubService {
    */
   private handleWsMessage(nodeId: string, ws: PeerSocketLike, rawData: unknown): void {
     if (this.disposed) return;
+    if (this.activeSockets.get(nodeId) !== ws) return;
 
     if (measureWsRawByteLength(rawData) > MAX_WS_PAYLOAD_BYTES) {
       this.disconnectNodeSocket(nodeId, 1009, 'Message too big');
@@ -1703,6 +1734,7 @@ export class HubService {
    */
   private disconnectNodeSocket(nodeId: string, code: number, reason: string): void {
     this.socketAlive.delete(nodeId);
+    this.activeSocketCredentialIds.delete(nodeId);
     const sock = this.activeSockets.get(nodeId);
     if (sock === undefined) return;
 
