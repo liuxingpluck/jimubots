@@ -463,32 +463,7 @@ function readNumberCol(raw: unknown, fallback: number): number {
 }
 
 /**
- * 从 `sessions.transcript_json` 中提取首条用户提问作为会话标题。
- * @param rawTranscriptJson 序列化轨迹 JSON 字符串。
- * @param fallbackQuestion 回落提问正文。
- * @returns 紧凑会话标题。
- */
-function extractSessionTitleFromTranscript(rawTranscriptJson: string, fallbackQuestion: string): string {
-  if (rawTranscriptJson.trim().length > 0) {
-    try {
-      const parsed: unknown = JSON.parse(rawTranscriptJson);
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) {
-          if (checks.isRecord(item) && item.role === 'user' && typeof item.text === 'string') {
-            const clean = item.text.trim();
-            if (clean.length > 0) return buildCompactTitle(clean);
-          }
-        }
-      }
-    } catch {
-      //M 轨迹 JSON 损坏时静默回落当前提问正文。
-    }
-  }
-  return buildCompactTitle(fallbackQuestion);
-}
-
-/**
- * 从会话 ID、会话元数据 JSON 与消息发送者综合推导渠道标识。
+ * 从会话 ID、会话元数据 JSON 与消息发送者综合推导渠道标识（优先识别显式桌面/HTTP 与飞书发送方）。
  * @param input 会话 ID、元数据 JSON 与发送者标识。
  * @returns 归一化渠道标识（如 feishu / http）。
  */
@@ -497,6 +472,10 @@ function resolveReplyChannel(input: {
   readonly metaJson: string;         /** 会话元数据 JSON */
   readonly sender: string;           /** 消息发送方 */
 }): string {
+  const cleanSender = input.sender.trim().toLowerCase();
+  if (cleanSender.startsWith('feishu:')) return 'feishu';
+  if (cleanSender.length > 0 && !cleanSender.startsWith('feishu')) return 'http';
+
   if (input.metaJson.trim().length > 0) {
     try {
       const parsed: unknown = JSON.parse(input.metaJson);
@@ -507,7 +486,9 @@ function resolveReplyChannel(input: {
       //M 元数据 JSON 解析失败时继续使用兜底推导。
     }
   }
-  if (input.sessionId.startsWith('feishu_') || input.sender.startsWith('feishu:')) return 'feishu';
+  if (input.sessionId.startsWith('feishu_') || input.sessionId.startsWith('ses_feishu_')) {
+    return 'feishu';
+  }
 
   return 'http';
 }
@@ -577,6 +558,7 @@ async function loadRepliedRelayMessages(db: DbService): Promise<NormalizedRelayR
       'FROM relay_messages',
       "WHERE state = 'replied' AND reply_text IS NOT NULL AND TRIM(reply_text) != ''",
       'ORDER BY COALESCE(replied_at, created_at) DESC',
+      'LIMIT 500',
     ].join(' '),
   );
   const out: NormalizedRelayReply[] = [];
@@ -688,16 +670,19 @@ export async function queryUnackedReplies(input: {
       'FROM messages m',
       "WHERE TRIM(m.reply) != '' AND m.status != 'pending'",
       'ORDER BY m.updated_at DESC',
+      'LIMIT 500',
     ].join(' ');
     if (hasSessionsTable) {
+      //M 严禁在 LEFT JOIN 中拉取巨型 sessions.transcript_json（百条消息 × 几十 MB 轨迹会瞬间引发 OOM）。
       sql = [
         'SELECT m.id, m.session_id, m.bot_id, m.bot_name, m.sender, m.workspace, m.text, m.reply,',
         'm.status, m.created_at, m.updated_at,',
-        's.kind AS session_kind, s.meta_json AS session_meta_json, s.transcript_json AS session_transcript_json',
+        's.kind AS session_kind, s.meta_json AS session_meta_json',
         'FROM messages m',
         'LEFT JOIN sessions s ON s.id = m.session_id',
         "WHERE TRIM(m.reply) != '' AND m.status != 'pending'",
         'ORDER BY m.updated_at DESC',
+        'LIMIT 500',
       ].join(' ');
     }
 
@@ -725,7 +710,6 @@ export async function queryUnackedReplies(input: {
       const botName = readStringCol(row.bot_name).trim() || botId || '助手';
       const sender = readStringCol(row.sender).trim();
       const metaJson = readStringCol(row.session_meta_json);
-      const transcriptJson = readStringCol(row.session_transcript_json);
       const createdAt = readNumberCol(row.created_at, 0);
       const updatedAt = readNumberCol(row.updated_at, createdAt);
       let replyTimestamp = updatedAt;
@@ -794,7 +778,7 @@ export async function queryUnackedReplies(input: {
         continue;
       }
 
-      const sessionTitle = extractSessionTitleFromTranscript(transcriptJson, questionText);
+      const sessionTitle = buildCompactTitle(questionText);
       const item: UnackedReplyItem = {
         messageId,
         sessionId,
