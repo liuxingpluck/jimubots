@@ -13,6 +13,7 @@ import * as causalArchView from '@web/CausalArchView';
 import * as contextPanel from '@web/ContextPanel';
 import * as interactiveGuide from '@web/InteractiveGuide';
 import * as peerNodeModal from '@web/PeerNodeModal';
+import * as replyAckDrawer from '@web/ReplyAckDrawer';
 import * as resizableColumns from '@web/ResizableColumns';
 import * as sharedUi from '@web/SharedUi';
 import * as tasksView from '@web/TasksView';
@@ -2148,6 +2149,9 @@ interface SettingsDrawerProps {
     action: 'start' | 'stop' | 'restart' | 'probe',
   ) => Promise<void>;                                                   /** 启停或重新探测托管程序回调 */
   readonly onOpenProgramWindow: (prog: types.ProgramSnapshot) => Promise<void>; /** 原生窗口打开外部服务回调 */
+  readonly replyAckEnabled: boolean;                                    /** 是否开启 AI 回复人工已读确认 */
+  readonly togglingReplyAck: boolean;                                   /** 是否正在保存已读确认开关 */
+  readonly onToggleReplyAck: (nextEnabled: boolean) => Promise<void>;   /** 切换待阅回复开关回调 */
 }
 
 /**
@@ -2905,6 +2909,27 @@ function SettingsContentBody(
         />
       )}
 
+      {/* 0.7 通用与界面设置：AI 回复人工已读确认（待阅收件箱） */}
+      <section className="jb-settings-section" aria-label="通用与界面设置">
+        <span className="jb-settings-section__title">通用与界面设置</span>
+        <div className="jb-settings-card">
+          <div className="jb-settings-toggle-row">
+            <div className="jb-settings-toggle-row__info">
+              <span className="jb-settings-toggle-row__title">AI 回复需要人工已读确认（待阅收件箱）</span>
+              <span className="jb-settings-toggle-row__desc">
+                默认关闭；开启后，内部 Bot 与外部 AI 回复均需手动勾选已读，并在顶栏汇聚待阅列表
+              </span>
+            </div>
+            <antd.Switch
+              checked={props.replyAckEnabled}
+              loading={props.togglingReplyAck}
+              aria-label="切换 AI 回复需要人工已读确认"
+              onChange={(checked) => void props.onToggleReplyAck(checked)}
+            />
+          </div>
+        </div>
+      </section>
+
       <div className="jb-settings-actions">
         <antd.Button
           type="primary"
@@ -3217,6 +3242,9 @@ function SettingsDrawer(props: SettingsDrawerProps): react.JSX.Element {
         onOpenPeerNodeModal={props.onOpenPeerNodeModal}
         onControlProgram={props.onControlProgram}
         onOpenProgramWindow={props.onOpenProgramWindow}
+        replyAckEnabled={props.replyAckEnabled}
+        togglingReplyAck={props.togglingReplyAck}
+        onToggleReplyAck={props.onToggleReplyAck}
       />
     </antd.Drawer>
   );
@@ -3640,6 +3668,9 @@ function MobileSettingsView(props: MobileSettingsViewProps): react.JSX.Element {
         onOpenPeerNodeModal={props.onOpenPeerNodeModal}
         onControlProgram={props.onControlProgram}
         onOpenProgramWindow={props.onOpenProgramWindow}
+        replyAckEnabled={props.replyAckEnabled}
+        togglingReplyAck={props.togglingReplyAck}
+        onToggleReplyAck={props.onToggleReplyAck}
       />
     </div>
   );
@@ -4275,6 +4306,22 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const [settingsData, setSettingsData] = react.useState<Record<string, unknown> | undefined>(undefined);
   const [loadingSettings, setLoadingSettings] = react.useState<boolean>(false);
   const [reloadingSettings, setReloadingSettings] = react.useState<boolean>(false);
+
+  //M 3.6 「待阅回复」可配置未读确认与已读勾选状态（默认关闭，开启后零遗漏汇聚内部 Bot 与外部 AI 回复）。
+  const [replyAckEnabled, setReplyAckEnabled] = react.useState<boolean>(false);
+  const [togglingReplyAck, setTogglingReplyAck] = react.useState<boolean>(false);
+  const [replyAckDrawerOpen, setReplyAckDrawerOpen] = react.useState<boolean>(false);
+  const [unackedReplies, setUnackedReplies] = react.useState<readonly types.UnackedReplyItem[]>([]);
+  const [unackedTotalCount, setUnackedTotalCount] = react.useState<number>(0);
+  const [activeSessionReplyAcks, setActiveSessionReplyAcks] = react.useState<
+    readonly types.SessionReplyAckRef[]
+  >([]);
+  const [loadingUnackedReplies, setLoadingUnackedReplies] = react.useState<boolean>(false);
+  const [ackingMessageId, setAckingMessageId] = react.useState<string | undefined>(undefined);
+  const [ackingAllReplies, setAckingAllReplies] = react.useState<boolean>(false);
+  const [replyAckError, setReplyAckError] = react.useState<string | undefined>(undefined);
+  const replyAckEnabledRef = react.useRef<boolean>(false);
+  replyAckEnabledRef.current = replyAckEnabled;
 
   //M 4. 右侧事件轨迹页签（trace）、向前翻页游标、管理员存储统计与 snapshots 内存缓存状态。
   const [traceOnlyKeyVars, setTraceOnlyKeyVars] = react.useState<boolean>(false);
@@ -6598,6 +6645,190 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     }
   };
 
+  /** 拉取「待阅回复」功能配置开关状态（默认 false，服务端 404 时静默关闭）。 */
+  const refreshReplyAckSettings = react.useCallback(async (): Promise<boolean> => {
+    try {
+      const cfg = await api.fetchReplyAckSettings();
+      setReplyAckEnabled(cfg.enabled);
+      if (!cfg.enabled) {
+        setReplyAckDrawerOpen(false);
+        setUnackedReplies([]);
+        setUnackedTotalCount(0);
+        setActiveSessionReplyAcks([]);
+        setReplyAckError(undefined);
+      }
+      return cfg.enabled;
+    } catch {
+      return replyAckEnabledRef.current;
+    }
+  }, []);
+
+  /** 拉取全局未读 AI 回复列表及当前激活会话的气泡已读引用。 */
+  const refreshUnackedReplies = react.useCallback(
+    async (options?: { readonly silent?: boolean; readonly sessionId?: string }): Promise<void> => {
+      if (!replyAckEnabledRef.current) return;
+
+      const isSilent = options?.silent === true;
+      if (!isSilent) {
+        setLoadingUnackedReplies(true);
+      }
+      try {
+        const targetSid = options?.sessionId ?? activeSessionIdRef.current;
+        const result = await api.fetchUnackedReplies({
+          limit: 100,
+          sessionId: targetSid,
+        });
+        if (!result.available) {
+          setUnackedReplies([]);
+          setUnackedTotalCount(0);
+          setActiveSessionReplyAcks([]);
+          return;
+        }
+        setUnackedReplies(result.items);
+        setUnackedTotalCount(result.totalCount);
+        setActiveSessionReplyAcks(result.sessionReplies ?? []);
+        setReplyAckError(undefined);
+      } catch (err: unknown) {
+        if (!isSilent) {
+          setReplyAckError(`拉取待阅回复失败：${sharedUi.getReadableError(err)}`);
+        }
+      } finally {
+        if (!isSilent) {
+          setLoadingUnackedReplies(false);
+        }
+      }
+    },
+    [],
+  );
+
+  /** 在设置抽屉中切换「AI 回复需要人工已读确认」持久化开关。 */
+  const handleToggleReplyAck = react.useCallback(
+    async (nextEnabled: boolean): Promise<void> => {
+      setTogglingReplyAck(true);
+      try {
+        const updated = await api.updateReplyAckSettings({ enabled: nextEnabled });
+        replyAckEnabledRef.current = updated.enabled;
+        setReplyAckEnabled(updated.enabled);
+        if (updated.enabled) {
+          void message.success('已开启「待阅回复」人工已读确认模式');
+          await refreshUnackedReplies({ sessionId: activeSessionIdRef.current });
+          return;
+        }
+        setReplyAckDrawerOpen(false);
+        setUnackedReplies([]);
+        setUnackedTotalCount(0);
+        setActiveSessionReplyAcks([]);
+        setReplyAckError(undefined);
+        void message.info('已关闭「待阅回复」确认模式，恢复零打扰界面');
+      } catch (err: unknown) {
+        void message.error(`保存待阅回复开关失败：${sharedUi.getReadableError(err)}`);
+      } finally {
+        setTogglingReplyAck(false);
+      }
+    },
+    [message, refreshUnackedReplies],
+  );
+
+  /** 标记单条 AI 回复为已读或撤销已读，同步刷新顶栏角标、抽屉列表与气泡徽章。 */
+  const handleAckSingleReply = react.useCallback(
+    async (messageId: string, acked: boolean, sessionId?: string): Promise<void> => {
+      setAckingMessageId(messageId);
+      try {
+        const res = await api.ackSingleReply({ messageId, acked, sessionId });
+        if (res.acked) {
+          setUnackedReplies((prev) => prev.filter((item) => item.messageId !== messageId));
+          setUnackedTotalCount((prev) => Math.max(0, prev - 1));
+        }
+        setActiveSessionReplyAcks((prev) =>
+          prev.map((ref) => {
+            if (ref.messageId !== messageId) return ref;
+
+            return {
+              ...ref,
+              acked: res.acked,
+              ackedAt: res.ackedAt,
+            };
+          }),
+        );
+        await refreshUnackedReplies({ silent: true, sessionId: activeSessionIdRef.current });
+      } catch (err: unknown) {
+        void message.error(`更新已读状态失败：${sharedUi.getReadableError(err)}`);
+      } finally {
+        setAckingMessageId(undefined);
+      }
+    },
+    [message, refreshUnackedReplies],
+  );
+
+  /** 一键将全部未读 AI 回复标为已读。 */
+  const handleAckAllReplies = react.useCallback(async (): Promise<void> => {
+    setAckingAllReplies(true);
+    try {
+      const res = await api.ackAllReplies();
+      setUnackedReplies([]);
+      setUnackedTotalCount(0);
+      setActiveSessionReplyAcks((prev) =>
+        prev.map((ref) => ({
+          ...ref,
+          acked: true,
+          ackedAt: ref.ackedAt ?? Date.now(),
+        })),
+      );
+      if (res.ackedCount > 0) {
+        void message.success(`已将 ${String(res.ackedCount)} 条待阅回复标为已读`);
+      }
+      await refreshUnackedReplies({ silent: true, sessionId: activeSessionIdRef.current });
+    } catch (err: unknown) {
+      void message.error(`全部标为已读失败：${sharedUi.getReadableError(err)}`);
+    } finally {
+      setAckingAllReplies(false);
+    }
+  }, [message, refreshUnackedReplies]);
+
+  /** 打开「待阅回复」侧滑抽屉并立即刷新最新列表。 */
+  const handleOpenReplyAckDrawer = react.useCallback((): void => {
+    setReplyAckDrawerOpen(true);
+    void refreshUnackedReplies({ sessionId: activeSessionIdRef.current });
+  }, [refreshUnackedReplies]);
+
+  /** 从「待阅回复」抽屉一键跳转定位到对应会话。 */
+  const handleJumpToUnackedSession = react.useCallback(
+    (targetSessionId: string): void => {
+      setReplyAckDrawerOpen(false);
+      setMobileSettingsActive(false);
+      setActiveMode('bots');
+      if (isCompactViewport) {
+        setMobileChatOpen(true);
+      }
+      void handleLoadSession(targetSessionId);
+    },
+    [handleLoadSession, isCompactViewport],
+  );
+
+  //M 登录就绪后加载一次「待阅回复」配置开关状态（关闭态不做任何后台轮询）。
+  react.useEffect(() => {
+    if (!authChecked || authRequired) return;
+
+    void refreshReplyAckSettings().then((enabled) => {
+      if (enabled) {
+        void refreshUnackedReplies({ silent: true, sessionId: activeSessionIdRef.current });
+      }
+    });
+  }, [authChecked, authRequired, refreshReplyAckSettings, refreshUnackedReplies]);
+
+  //M 仅在开启「待阅回复」模式时，随会话切换/消息轨迹更新刷新已读映射，并每 12 秒轻轮询捕获外部 Relay 新回信。
+  react.useEffect(() => {
+    if (!authChecked || authRequired || !replyAckEnabled) return;
+
+    void refreshUnackedReplies({ silent: true, sessionId: activeSessionId });
+    const timer = window.setInterval(() => {
+      void refreshUnackedReplies({ silent: true, sessionId: activeSessionIdRef.current });
+    }, 12_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [authChecked, authRequired, replyAckEnabled, activeSessionId, activeTranscript.length, refreshUnackedReplies]);
+
   /** 触发服务端重读磁盘 config.yaml 并同步刷新前端机器人与程序列表。 */
   const handleReloadDiskConfig = async (): Promise<void> => {
     setReloadingSettings(true);
@@ -6609,6 +6840,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       await refreshPrograms();
       await refreshHealth();
       await refreshApprovals({ silent: true });
+      await refreshReplyAckSettings();
     } catch (reloadError: unknown) {
       void message.error(`重载配置失败：${sharedUi.getReadableError(reloadError)}`);
     } finally {
@@ -6629,6 +6861,12 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const turnDisplayItems = react.useMemo(() => {
     return buildTurnDisplayItems(activeTranscript, activeSessionState, activeReply);
   }, [activeTranscript, activeSessionState, activeReply]);
+
+  const assistantReplyAckMap = react.useMemo(() => {
+    if (!replyAckEnabled) return new Map<string, types.SessionReplyAckRef>();
+
+    return replyAckDrawer.matchAssistantTurnsToReplyAcks(turnDisplayItems, activeSessionReplyAcks);
+  }, [replyAckEnabled, turnDisplayItems, activeSessionReplyAcks]);
 
   const chatStreamItems = react.useMemo<ChatStreamItem[]>(() => {
     const streamItems: ChatStreamItem[] = turnDisplayItems.map((turnItem) => ({
@@ -6859,6 +7097,9 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       onRefreshPrograms={refreshPrograms}
       onControlProgram={handleControlProgram}
       onLaunchProgramWindow={handleOpenProgramWindow}
+      replyAckEnabled={replyAckEnabled}
+      unackedReplyCount={unackedTotalCount}
+      onOpenReplyAckDrawer={handleOpenReplyAckDrawer}
     />
   );
 
@@ -7080,6 +7321,26 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
               </div>
 
               <div className="jb-context-bar__drawers">
+                {replyAckEnabled && (
+                  <antd.Tooltip title="查看尚未人工确认已读的内部 Bot 与外部 AI 回复">
+                    <button
+                      type="button"
+                      className="jb-topbar-ack-btn"
+                      data-has-unread={unackedTotalCount > 0}
+                      aria-label="打开待阅回复列表"
+                      onClick={handleOpenReplyAckDrawer}
+                    >
+                      <antdIcons.InboxOutlined />
+                      <span className="jb-btn-label">待阅回复</span>
+                      <span
+                        className="jb-topbar-ack-btn__badge"
+                        data-has-unread={unackedTotalCount > 0}
+                      >
+                        {String(unackedTotalCount)}
+                      </span>
+                    </button>
+                  </antd.Tooltip>
+                )}
                 <antd.Tooltip title="导出当前会话为 Obsidian Markdown">
                   <antd.Button
                     size="small"
@@ -7291,6 +7552,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
                     const hasTraces = turnItem.toolTraces.length > 0;
                     const splitReply = splitAssistantDebugAppendix(turnItem.text);
+                    const matchedAckRef = assistantReplyAckMap.get(turnItem.id);
                     const parsedReplyMedia = api.parseMessageInlineMedia({
                       text: splitReply.mainMarkdown,
                       attachments: turnItem.attachments,
@@ -7326,6 +7588,42 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                                 </span>
 
                                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                  {replyAckEnabled && matchedAckRef !== undefined && !matchedAckRef.acked && (
+                                    <button
+                                      type="button"
+                                      className="jb-reply-ack-chip jb-reply-ack-chip--unread"
+                                      disabled={ackingMessageId === matchedAckRef.messageId}
+                                      aria-label="确认该条回复已读"
+                                      onClick={() =>
+                                        void handleAckSingleReply(
+                                          matchedAckRef.messageId,
+                                          true,
+                                          matchedAckRef.sessionId,
+                                        )
+                                      }
+                                    >
+                                      <span>未读 · ✓ 确认已读</span>
+                                    </button>
+                                  )}
+                                  {replyAckEnabled && matchedAckRef !== undefined && matchedAckRef.acked && (
+                                    <antd.Tooltip title="已确认已读（点击可撤销回未读）">
+                                      <button
+                                        type="button"
+                                        className="jb-reply-ack-chip jb-reply-ack-chip--read"
+                                        disabled={ackingMessageId === matchedAckRef.messageId}
+                                        aria-label="撤销该条回复已读标记"
+                                        onClick={() =>
+                                          void handleAckSingleReply(
+                                            matchedAckRef.messageId,
+                                            false,
+                                            matchedAckRef.sessionId,
+                                          )
+                                        }
+                                      >
+                                        <span>✓ 已读</span>
+                                      </button>
+                                    </antd.Tooltip>
+                                  )}
                                   <span style={{ fontSize: 11, color: 'var(--jb-text-muted)' }}>
                                     {sharedUi.formatClockTime(turnItem.timestamp)}
                                   </span>
@@ -7771,6 +8069,9 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
             onOpenPeerNodeModal={() => setPeerNodeModalOpen(true)}
             onControlProgram={handleControlProgram}
             onOpenProgramWindow={handleOpenProgramWindow}
+            replyAckEnabled={replyAckEnabled}
+            togglingReplyAck={togglingReplyAck}
+            onToggleReplyAck={handleToggleReplyAck}
           />
         )}
       </div>
@@ -7832,6 +8133,26 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         onOpenPeerNodeModal={() => setPeerNodeModalOpen(true)}
         onControlProgram={handleControlProgram}
         onOpenProgramWindow={handleOpenProgramWindow}
+        replyAckEnabled={replyAckEnabled}
+        togglingReplyAck={togglingReplyAck}
+        onToggleReplyAck={handleToggleReplyAck}
+      />
+
+      {/* 「待阅回复」侧滑收件箱抽屉（仅在开启人工已读确认时激活） */}
+      <replyAckDrawer.ReplyAckDrawer
+        open={replyAckEnabled && replyAckDrawerOpen}
+        drawerSize={opsDrawerSize}
+        items={unackedReplies}
+        totalCount={unackedTotalCount}
+        loading={loadingUnackedReplies}
+        ackingMessageId={ackingMessageId}
+        ackingAll={ackingAllReplies}
+        errorText={replyAckError}
+        onClose={() => setReplyAckDrawerOpen(false)}
+        onRefresh={() => refreshUnackedReplies({ sessionId: activeSessionIdRef.current })}
+        onJumpToSession={handleJumpToUnackedSession}
+        onAckReply={handleAckSingleReply}
+        onAckAll={handleAckAllReplies}
       />
 
       {/* 节点互联 / 添加外部渠道 Bot 弹窗 */}

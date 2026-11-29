@@ -19,6 +19,7 @@ import * as schema from './BotsSchema.ts';
 import type { BotMessageRow, BotSessionRow } from './BotsSchema.ts';
 import * as genesMod from './Genes.ts';
 import type { BotGenePromptBundle } from './Genes.ts';
+import * as harnessPromptMod from './HarnessPrompt.ts';
 import type {} from '../collab/Relay.ts';
 import type { TraceEventItem, TraceRecordPayload, TraceService } from '../trace/index.ts';
 
@@ -2208,14 +2209,28 @@ export class BotsService extends cordis.Service {
           //G PeerApi 访客物理隔离守卫：清空全量工具清单、禁止加载宿主基因/路径自知、仅保留防泄露客服护栏。
           req.tools.length = 0;
           req.system.length = 0;
+          const guestBotId = this.activeTurnBotIds.get(sid) ?? 'default';
+          const guestBot = this.getBot(guestBotId);
+          const guestHarnessEnabled = harnessPromptMod.isHarnessBasePromptEnabledForBot({
+            rawBots: this.ctx.resources.config.raw.bots,
+            botId: guestBot?.id ?? guestBotId,
+            botName: guestBot?.name,
+          });
+          if (guestHarnessEnabled) {
+            req.system.push(harnessPromptMod.DEEPSEEK_HARNESS_BASE_PROMPT);
+          }
           req.system.push(PEER_GUEST_GUARD_SYSTEM_PROMPT);
-          const rawBotPrompt = this.activeGuestRawPrompts.get(sid) ?? this.sessionPrompts.get(sid) ?? '';
-          const safeBotPrompt = sanitizeGuestPeerText(rawBotPrompt);
+          const resolvedGuestPrompt = harnessPromptMod.resolveBotConfiguredSystemPrompt({
+            dataDir: this.ctx.resources.root,
+            botId: guestBot?.id ?? guestBotId,
+            botName: guestBot?.name,
+            fallbackInlinePrompt: this.activeGuestRawPrompts.get(sid) ?? this.sessionPrompts.get(sid) ?? '',
+            rawBots: this.ctx.resources.config.raw.bots,
+          });
+          const safeBotPrompt = sanitizeGuestPeerText(resolvedGuestPrompt.text);
           if (safeBotPrompt.length > 0) {
             req.system.push(safeBotPrompt);
           }
-          const guestBotId = this.activeTurnBotIds.get(sid) ?? 'default';
-          const guestBot = this.getBot(guestBotId);
           if (guestBot !== undefined) {
             req.botId = guestBot.id;
             if (
@@ -2259,13 +2274,44 @@ export class BotsService extends cordis.Service {
           geneBundle = genesSvc.loadBotGenes({ botId: activeBotId });
         }
 
-        //M 2. 确定性拼装系统提示词（接入 ContextFit.assemblePrompt 保持前缀稳定，无 ContextFit 时零污染 meta）。
-        const hasBotPersona = (prompt !== undefined && prompt.length > 0) || geneBundle.soulText.length > 0;
+        //M 2. 解析 DeepSeek Harness 基础身份词与 Bot 磁盘/内联系统提示词（自动与 bots/<botId>/SOUL.md 去重）。
+        const harnessBaseEnabled = harnessPromptMod.isHarnessBasePromptEnabledForBot({
+          rawBots: this.ctx.resources.config.raw.bots,
+          botId: matchedBot?.id ?? activeBotId,
+          botName: matchedBot?.name,
+        });
+        let harnessBasePromptText = '';
+        if (harnessBaseEnabled) {
+          harnessBasePromptText = harnessPromptMod.DEEPSEEK_HARNESS_BASE_PROMPT;
+        }
+
+        const resolvedBotPrompt = harnessPromptMod.resolveBotConfiguredSystemPrompt({
+          dataDir: this.ctx.resources.root,
+          botId: matchedBot?.id ?? activeBotId,
+          botName: matchedBot?.name,
+          fallbackInlinePrompt: prompt ?? matchedBot?.systemPrompt ?? '',
+          rawBots: this.ctx.resources.config.raw.bots,
+        });
+        const isSameAsGeneSoulFile =
+          resolvedBotPrompt.realFilePath !== undefined
+          && geneBundle.soulFilePath !== undefined
+          && resolvedBotPrompt.realFilePath === geneBundle.soulFilePath;
+        const isDuplicateSoulContent =
+          resolvedBotPrompt.text.length > 0
+          && geneBundle.soulText.trim().length > 0
+          && resolvedBotPrompt.text.trim() === geneBundle.soulText.trim();
+        let effectiveBotPromptText = resolvedBotPrompt.text;
+        if (isSameAsGeneSoulFile || isDuplicateSoulContent) {
+          effectiveBotPromptText = '';
+        }
+
+        //M 3. 确定性拼装系统提示词（接入 ContextFit.assemblePrompt 保持前缀稳定，无 ContextFit 时零污染 meta）。
+        const hasBotPersona = effectiveBotPromptText.length > 0 || geneBundle.soulText.length > 0;
         const isManagedBotTurn = this.activeTurnChannels.has(sid);
         const includeCompanionGuide = hasBotPersona || isManagedBotTurn || geneBundle.hasGeneDocs;
         const soulSections: string[] = [];
-        if (prompt !== undefined && prompt.length > 0) {
-          soulSections.push(prompt);
+        if (effectiveBotPromptText.length > 0) {
+          soulSections.push(effectiveBotPromptText);
         }
         if (geneBundle.soulText.length > 0) {
           soulSections.push(geneBundle.soulText);
@@ -2285,6 +2331,7 @@ export class BotsService extends cordis.Service {
           }));
           const assembled = contextFitSvc.assemblePrompt({
             sessionMeta: req.session.row.meta,
+            harnessBasePrompt: harnessBasePromptText,
             soulText: combinedSoulText,
             userText: geneBundle.combinedUserAndMemoryText,
             skillCatalog: geneBundle.skillCatalog,
@@ -2300,8 +2347,11 @@ export class BotsService extends cordis.Service {
           }
         }
         if (contextFitSvc === undefined) {
-          if (prompt !== undefined && prompt.length > 0 && !req.system.includes(prompt)) {
-            req.system.push(prompt);
+          if (harnessBasePromptText.length > 0 && !req.system.includes(harnessBasePromptText)) {
+            req.system.push(harnessBasePromptText);
+          }
+          if (effectiveBotPromptText.length > 0 && !req.system.includes(effectiveBotPromptText)) {
+            req.system.push(effectiveBotPromptText);
           }
           if (geneBundle.stablePrefix.length > 0 && !req.system.includes(geneBundle.stablePrefix)) {
             req.system.push(geneBundle.stablePrefix);
@@ -2528,7 +2578,8 @@ export class BotsService extends cordis.Service {
   }
 
   /**
-   * 从 Resources 配置动态刷新机器人名单；配置为空时仅兜底通用默认名「助手」。
+   * 从 Resources 配置动态刷新机器人名单，并提前校验所有显式 `system_prompt_file` / 文件路径型 `system_prompt` 防穿越；
+   * 配置为空时仅兜底通用默认名「助手」。
    */
   syncBotsFromConfig(): void {
     this.botList.length = 0;
@@ -2538,9 +2589,34 @@ export class BotsService extends cordis.Service {
       return;
     }
 
+    const rawBots = this.ctx.resources.config.raw.bots;
     for (const bot of configured) {
+      //G 启动及热重载期即校验磁盘提示词路径安全边界（SEC-03），拦截目录穿越与符号链接逃逸。
+      harnessPromptMod.resolveBotConfiguredSystemPrompt({
+        dataDir: this.ctx.resources.root,
+        botId: bot.id,
+        botName: bot.name,
+        fallbackInlinePrompt: bot.systemPrompt,
+        rawBots,
+      });
       this.botList.push(bot);
     }
+  }
+
+  /**
+   * 解析指定机器人的配置系统提示词（支持 `system_prompt_file`、`.md` 路径与内联文本，严格遵守 SEC-03）。
+   * @param nameOrId 可选机器人 id 或名称（缺省取默认首位机器人）。
+   * @returns 结构化提示词解析结果。
+   */
+  resolveBotSystemPrompt(nameOrId?: string): harnessPromptMod.ResolvedBotSystemPrompt {
+    const bot = this.getBot(nameOrId) ?? FALLBACK_BOT;
+    return harnessPromptMod.resolveBotConfiguredSystemPrompt({
+      dataDir: this.ctx.resources.root,
+      botId: bot.id,
+      botName: bot.name,
+      fallbackInlinePrompt: bot.systemPrompt,
+      rawBots: this.ctx.resources.config.raw.bots,
+    });
   }
 
   /**
@@ -2634,19 +2710,34 @@ export class BotsService extends cordis.Service {
     const sender = (input.from ?? 'anonymous').trim();
     const messageChannel = resolveChannelFromSender(sender);
 
-    //M Web / HTTP 聊天入口支持 `@@agr` / `@@萧何` / `@@韩信` / `@@周小灵` 直接点名外部协同 AI。
-    if (messageChannel !== 'feishu' && cleanText.startsWith('@@')) {
+    //M Web / HTTP 聊天入口支持 `@@agr` / `@@萧何` / `@@韩信` / `@@周小灵` 直接点名外部协同 AI，
+    //M 以及对配置在 `relay.exclusive_bots` 中的独占机器人免 `@@` 前缀直发至对应外部助手。
+    if (messageChannel !== 'feishu') {
       const relayService = this.ctx.get('relay');
       if (relayService !== undefined) {
-        const dispatched = await relayService.tryDispatchWebMention({
-          sessionId: targetSessionId,
-          text: cleanText,
-          bot: bot.id,
-          from: sender,
-          workspace: wsInfo.name,
-          model: overrideModel,
-          attachments: normalizedAttachments,
-        });
+        let dispatched: Awaited<ReturnType<typeof relayService.tryDispatchWebMention>>;
+        if (cleanText.startsWith('@@')) {
+          dispatched = await relayService.tryDispatchWebMention({
+            sessionId: targetSessionId,
+            text: cleanText,
+            bot: bot.id,
+            from: sender,
+            workspace: wsInfo.name,
+            model: overrideModel,
+            attachments: normalizedAttachments,
+          });
+        }
+        if (dispatched === undefined) {
+          dispatched = await relayService.tryDispatchExclusiveWebBot({
+            sessionId: targetSessionId,
+            text: cleanText,
+            bot: bot.id,
+            from: sender,
+            workspace: wsInfo.name,
+            model: overrideModel,
+            attachments: normalizedAttachments,
+          });
+        }
         if (dispatched !== undefined) {
           return {
             ok: true,

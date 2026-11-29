@@ -422,6 +422,9 @@ export interface TitleBarProps {
   ) => Promise<void>;                                     /** 控制外部程序回调 */
   /** 打开外部程序窗口回调 */
   readonly onLaunchProgramWindow?: (prog: types.ProgramSnapshot) => Promise<void>;
+  readonly replyAckEnabled?: boolean;                     /** 是否开启待阅回复人工确认模式 */
+  readonly unackedReplyCount?: number;                    /** 当前未读 AI 回复条数 */
+  readonly onOpenReplyAckDrawer?: () => void;             /** 点击打开「待阅回复」侧滑抽屉回调 */
 }
 
 /**
@@ -516,6 +519,28 @@ export function TitleBar(props: TitleBarProps): react.JSX.Element | null {
         </div>
 
         <div className="jb-titlebar__spacer" data-tauri-drag-region="" />
+
+        {props.authenticated && props.replyAckEnabled === true && props.onOpenReplyAckDrawer !== undefined && (
+          <div className="jb-titlebar__programs-slot">
+            <button
+              type="button"
+              className="jb-titlebar__ack-btn"
+              data-has-unread={(props.unackedReplyCount ?? 0) > 0}
+              aria-label="打开待阅回复收件箱"
+              title="查看尚未确认已读的内部 Bot 与外部 AI 回复"
+              onClick={props.onOpenReplyAckDrawer}
+            >
+              <antdIcons.InboxOutlined />
+              <span>待阅回复</span>
+              <span
+                className="jb-titlebar__ack-count"
+                data-has-unread={(props.unackedReplyCount ?? 0) > 0}
+              >
+                {String(props.unackedReplyCount ?? 0)}
+              </span>
+            </button>
+          </div>
+        )}
 
         {props.authenticated && (
           <div className="jb-titlebar__programs-slot">

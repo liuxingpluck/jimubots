@@ -33,10 +33,12 @@ import type { RelayMessageRecord, SwarmService } from '../collab/index.ts';
 import type { TraceEventItem, TraceRecordPayload, TraceService } from '../trace/index.ts';
 import * as compressionMod from './Compression.ts';
 import * as notifyMod from './Notify.ts';
+import * as replyAckMod from './ReplyAck.ts';
 import * as sessionExportMod from './SessionExport.ts';
 
 export * from './Compression.ts';
 export * from './Notify.ts';
+export * from './ReplyAck.ts';
 export * from './SessionExport.ts';
 
 /** 插件唯一标识名称。 */
@@ -1716,6 +1718,7 @@ export class WebApiService extends cordis.Service {
     const app = server.getFastify();
     compressionMod.registerGzipCompressionHook({ server });
     notifyMod.registerNotifyRoute({ server, ctx: this.ctx });
+    replyAckMod.registerReplyAckRoutes({ server, ctx: this.ctx });
 
     //M HTTP 关停前立即关闭全部活跃 SSE 流与心跳定时器，避免 Fastify close() 被长连接挂死。
     app.addHook('preClose', () => {
@@ -2555,9 +2558,13 @@ export class WebApiService extends cordis.Service {
     app.get('/api/settings', async (req) => {
       security.requireVerified(server.getRequestAuth(req));
       const masked = security.maskSecretKeys(this.ctx.resources.config.raw);
+      const enriched = await replyAckMod.attachReplyAckToSettingsSnapshot({
+        ctx: this.ctx,
+        maskedSettings: masked,
+      });
       return {
-        ok: true,            /** 查询成功标志 */
-        settings: masked,    /** 经 SEC-02 脱敏后的配置快照 */
+        ok: true,              /** 查询成功标志 */
+        settings: enriched,    /** 经 SEC-02 脱敏后的配置快照 */
       };
     });
 

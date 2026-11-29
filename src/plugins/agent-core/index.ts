@@ -19,6 +19,7 @@ import * as subSessionsMod from './SubSessions.ts';
 export * from './BotsSchema.ts';
 export * from './Bots.ts';
 export * from './Genes.ts';
+export * from './HarnessPrompt.ts';
 export * from './ModelPi.ts';
 export * from './ContextFit.ts';
 export * from './SubSessions.ts';

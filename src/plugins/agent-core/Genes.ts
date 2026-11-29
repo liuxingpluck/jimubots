@@ -82,6 +82,7 @@ export interface SkillDirectoryEntry {
 export interface BotGenePromptBundle {
   readonly botId: string;                                /** 规范化后的目标机器人 ID */
   readonly soulText: string;                             /** 每 Bot 专属 `SOUL.md` 原文或索引摘要 */
+  readonly soulFilePath?: string;                        /** 本轮加载的 `SOUL.md` 真实物理路径（用于防重复注入） */
   readonly userText: string;                             /** 全局共享 `USER.md` 原文或索引摘要 */
   readonly sharedMemoryText: string;                     /** 全局公共 `MEMORY.md` 原文或索引摘要 */
   readonly botMemoryText: string;                        /** 每 Bot 专属 `MEMORY.md` 原文或索引摘要 */
@@ -126,6 +127,7 @@ interface LoadedDiskGeneDoc {
   readonly docLabel: string;    /** 展示名（如 SOUL.md / USER.md） */
   readonly content: string;     /** 原始 UTF-8 文档文本 */
   readonly md5: string;         /** 12 位 MD5 指纹 */
+  readonly filePath: string;    /** 通过沙箱校验后的文档真实物理路径 */
 }
 
 /**
@@ -600,12 +602,20 @@ export class GenesService extends cordis.Service {
       revisionKey: 'SKILLS',
       docLabel: 'SKILLS.md',
     });
-    const botSoulRaw = this.readGeneDocSafe({
+    let botSoulRaw = this.readGeneDocSafe({
       baseDir: genesRoot,
       relativeParts: ['bots', cleanBotId, 'SOUL.md'],
       revisionKey: `bot_${safeRevisionBot}_SOUL`,
       docLabel: 'SOUL.md',
     });
+    if (botSoulRaw === undefined) {
+      botSoulRaw = this.readGeneDocSafe({
+        baseDir: this.ctx.resources.root,
+        relativeParts: ['bots', cleanBotId, 'SOUL.md'],
+        revisionKey: `bot_${safeRevisionBot}_SOUL`,
+        docLabel: 'SOUL.md',
+      });
+    }
     const botMemoryRaw = this.readGeneDocSafe({
       baseDir: genesRoot,
       relativeParts: ['bots', cleanBotId, 'MEMORY.md'],
@@ -689,6 +699,7 @@ export class GenesService extends cordis.Service {
     return {
       botId: cleanBotId,
       soulText,
+      soulFilePath: botSoulRaw?.filePath,
       userText,
       sharedMemoryText,
       botMemoryText,
@@ -806,6 +817,7 @@ export class GenesService extends cordis.Service {
         docLabel: input.docLabel,
         content,
         md5: computeGeneMd5(content),
+        filePath: realPath,
       };
     } catch {
       //G 越界符号链接或读盘失败时静默降级忽略，保障系统主循环健壮性。

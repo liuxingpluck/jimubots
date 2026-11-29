@@ -1200,3 +1200,69 @@ export interface ImportSpokeConfigResponse {
   readonly backupPath?: string;                   /** 原配置备份路径 */
   readonly status?: SpokeStatusSnapshot;          /** 最新连接快照 */
 }
+
+/** 「待阅回复」功能配置快照（GET / PUT ./api/ui/reply-ack/settings）。 */
+export interface ReplyAckSettings {
+  readonly available: boolean;              /** 服务端是否已挂载 reply-ack 路由 */
+  readonly enabled: boolean;                /** 是否开启 AI 回复人工已读确认（默认 false） */
+  readonly enabledSince: number | null;     /** 可选起始追踪毫秒时间戳 */
+  readonly source: 'db' | 'config';         /** 生效值来源 */
+  readonly configDefault: boolean;          /** config.yaml 默认值 */
+}
+
+/** 单条未读/待阅 AI 回复问答对条目（GET ./api/replies/unacked）。 */
+export interface UnackedReplyItem {
+  readonly messageId: string;           /** 消息主键 ID（msg_xxx 或 relay_<id>） */
+  readonly sessionId: string;           /** 所属会话 ID */
+  readonly sessionTitle: string;        /** 会话摘要标题 */
+  readonly botId: string;               /** 内部 Bot ID 或外部 Relay Worker ID */
+  readonly botName: string;             /** 内部 Bot 名或外部 AI 展示名 */
+  readonly sourceLabel: string;         /** 展示来源标签（如「萧和大管家 · 外部AI」） */
+  readonly channel: string;             /** 来源渠道（http / feishu / relay） */
+  readonly questionText: string;        /** 用户提问原文 */
+  readonly replyText: string;           /** AI 回复原文 */
+  readonly createdAt: number;           /** 回复完成毫秒时间戳 */
+  readonly isExternalRelay: boolean;    /** 是否来自外部 Relay 节点 */
+  readonly workerId?: string;           /** 可选外部 Relay Worker ID */
+}
+
+/** 单会话内各条 AI 回复的已读状态引用（用于聊天消息气泡精准渲染勾选徽章）。 */
+export interface SessionReplyAckRef {
+  readonly messageId: string;           /** 消息主键 ID */
+  readonly sessionId: string;           /** 所属会话 ID */
+  readonly questionText: string;        /** 用户提问原文 */
+  readonly replyText: string;           /** AI 回复原文 */
+  readonly createdAt: number;           /** 回复完成毫秒时间戳 */
+  readonly acked: boolean;              /** 是否已人工确认已读 */
+  readonly ackedAt: number | null;      /** 确认已读毫秒时间戳 */
+  readonly isExternalRelay: boolean;    /** 是否来自外部 Relay AI */
+  readonly sourceLabel: string;         /** 来源展示标签 */
+}
+
+/** GET ./api/replies/unacked 前端查询结果。 */
+export interface UnackedRepliesResult {
+  readonly available: boolean;                                 /** 服务端是否已挂载该接口 */
+  readonly enabled: boolean;                                   /** 当前是否开启待阅确认 */
+  readonly enabledSince: number | null;                        /** 起始追踪时间戳 */
+  readonly totalCount: number;                                 /** 未读总条数 */
+  readonly items: readonly UnackedReplyItem[];                 /** 未读问答对列表（最新在前） */
+  readonly ackedMessageIds: readonly string[];                 /** 已确认已读消息 ID 集合 */
+  readonly sessionReplies?: readonly SessionReplyAckRef[];     /** 可选指定会话的全部回复已读状态 */
+}
+
+/** POST ./api/replies/:messageId/ack 响应结果。 */
+export interface AckSingleReplyResult {
+  readonly ok: boolean;                 /** 操作成功标志 */
+  readonly messageId: string;           /** 消息主键 ID */
+  readonly sessionId: string;           /** 所属会话 ID */
+  readonly acked: boolean;              /** 更新后的已读状态 */
+  readonly ackedAt: number | null;      /** 确认时间戳（撤销为 null） */
+  readonly ackedBy: string | null;      /** 操作者标识（撤销为 null） */
+}
+
+/** POST ./api/replies/ack-all 响应结果。 */
+export interface AckAllRepliesResult {
+  readonly ok: boolean;                        /** 操作成功标志 */
+  readonly ackedCount: number;                 /** 本次标记已读条数 */
+  readonly ackedMessageIds: readonly string[]; /** 本次标记已读消息 ID 列表 */
+}

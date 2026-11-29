@@ -67,6 +67,7 @@ export type PromptSegmentStatus =
 
 /** 持久化在 `sessionMeta.promptFingerprints` 中的各段 12 位 MD5 指纹与冻结前缀基线。 */
 export interface PromptFingerprintsState {
+  harnessBase?: string;          /** DeepSeek Harness 基础身份提示词 12 位 MD5 指纹 */
   soul?: string;                 /** SOUL.md 12 位 MD5 指纹 */
   user?: string;                 /** USER.md 12 位 MD5 指纹 */
   skills?: string;               /** 技能索引目录 12 位 MD5 指纹 */
@@ -109,6 +110,7 @@ export interface PromptSectionTrace {
 /** `assemblePrompt` 单对象入参（`#783`）。 */
 export interface AssemblePromptInput {
   readonly sessionMeta: SessionMeta;                                        /** 会话扩展元数据（原地读写指纹与重锚标记） */
+  readonly harnessBasePrompt?: string;                                      /** 可选置顶的 DeepSeek Harness 基础身份提示词 */
   readonly soulText?: string;                                               /** 机器人 SOUL.md 基因提示词 */
   readonly userText?: string;                                               /** 全局或用户偏好 USER.md 提示词 */
   readonly skillCatalog?: string | readonly string[];                       /** 技能极简索引目录文本或条目数组 */
@@ -653,17 +655,21 @@ function normalizeTailBlocks(
 }
 
 /**
- * 拼装第 1 轮不可变的稳定系统前缀（仅含 SOUL / USER / SKILLS 与天级日期，绝不掺入秒级时间戳或动态任务）。
+ * 拼装第 1 轮不可变的稳定系统前缀（DeepSeek Harness 基础身份置顶，随后 SOUL / USER / SKILLS 与天级日期，绝不掺入秒级时间戳或动态任务）。
  * @param parts 稳定前缀各组成部分。
  * @returns 规范化后的稳定系统前缀文本。
  */
 function buildStableSystemPrefix(parts: {
-  readonly soulText: string;       /** SOUL.md 基因文本 */
-  readonly userText: string;       /** USER.md 偏好文本 */
-  readonly skillText: string;      /** 技能索引文本 */
-  readonly dateDay: string;        /** 天级日期 YYYY-MM-DD */
+  readonly harnessBasePrompt: string;    /** 可选 DeepSeek Harness 基础身份提示词（置于最前） */
+  readonly soulText: string;             /** SOUL.md 基因文本 */
+  readonly userText: string;             /** USER.md 偏好文本 */
+  readonly skillText: string;            /** 技能索引文本 */
+  readonly dateDay: string;              /** 天级日期 YYYY-MM-DD */
 }): string {
   const sections: string[] = [];
+  if (parts.harnessBasePrompt.trim().length > 0) {
+    sections.push(parts.harnessBasePrompt.trim());
+  }
   if (parts.soulText.trim().length > 0) {
     sections.push(`# SOUL\n${parts.soulText.trim()}`);
   }
@@ -713,6 +719,7 @@ function buildPrefixTrace(
  * @returns 冻结前缀、排序工具、尾部增量块及分段指纹轨迹。
  */
 export function assemblePrompt(input: AssemblePromptInput): AssemblePromptResult {
+  const harnessBasePrompt = (input.harnessBasePrompt ?? '').trim();
   const soulText = input.soulText ?? '';
   const userText = input.userText ?? '';
   const skillText = normalizeSkillCatalogText(input.skillCatalog);
@@ -725,6 +732,7 @@ export function assemblePrompt(input: AssemblePromptInput): AssemblePromptResult
   const needsReanchor = input.sessionMeta.needsReanchor === true;
   const isColdStart = fingerprints.frozenPrefix === undefined || needsReanchor;
 
+  const harnessBaseMd5 = computeMd5Fingerprint(harnessBasePrompt);
   const soulMd5 = computeMd5Fingerprint(soulText);
   const userMd5 = computeMd5Fingerprint(userText);
   const skillsMd5 = computeMd5Fingerprint(skillText);
@@ -738,7 +746,13 @@ export function assemblePrompt(input: AssemblePromptInput): AssemblePromptResult
 
   //M 1. 稳定前缀区：首轮或触发压缩重锚时建档冻结；其余轮次严格保持头部字节不变，改动一律转尾部 Diff。
   if (isColdStart) {
-    systemPrefix = buildStableSystemPrefix({ soulText, userText, skillText, dateDay });
+    systemPrefix = buildStableSystemPrefix({ harnessBasePrompt, soulText, userText, skillText, dateDay });
+    if (harnessBasePrompt.length > 0) {
+      fingerprints.harnessBase = harnessBaseMd5;
+      sectionTraces.push(
+        buildPrefixTrace('harnessBase', 'DeepSeekHarness', harnessBasePrompt, harnessBaseMd5, 'first_inject'),
+      );
+    }
     fingerprints.soul = soulMd5;
     fingerprints.user = userMd5;
     fingerprints.skills = skillsMd5;
@@ -757,18 +771,27 @@ export function assemblePrompt(input: AssemblePromptInput): AssemblePromptResult
   if (!isColdStart) {
     systemPrefix = fingerprints.frozenPrefix ?? '';
 
-    const prefixChecks: ReadonlyArray<{
-      readonly key: 'soul' | 'user' | 'skills' | 'tools';    /** 前缀字段键名 */
-      readonly source: string;                               /** 展示来源名 */
-      readonly text: string;                                 /** 当前内容原文 */
-      readonly md5: string;                                  /** 当前 12 位 MD5 */
-      readonly prevMd5: string | undefined;                  /** 上一轮记录的 12 位 MD5 */
+    const prefixChecks: Array<{
+      readonly key: 'harnessBase' | 'soul' | 'user' | 'skills' | 'tools';    /** 前缀字段键名 */
+      readonly source: string;                                               /** 展示来源名 */
+      readonly text: string;                                                 /** 当前内容原文 */
+      readonly md5: string;                                                  /** 当前 12 位 MD5 */
+      readonly prevMd5: string | undefined;                                  /** 上一轮记录的 12 位 MD5 */
     }> = [
       { key: 'soul', source: 'SOUL.md', text: soulText, md5: soulMd5, prevMd5: fingerprints.soul },
       { key: 'user', source: 'USER.md', text: userText, md5: userMd5, prevMd5: fingerprints.user },
       { key: 'skills', source: 'SKILLS.md', text: skillText, md5: skillsMd5, prevMd5: fingerprints.skills },
       { key: 'tools', source: 'Tools', text: serializedTools, md5: toolsMd5, prevMd5: fingerprints.tools },
     ];
+    if (harnessBasePrompt.length > 0 || fingerprints.harnessBase !== undefined) {
+      prefixChecks.unshift({
+        key: 'harnessBase',
+        source: 'DeepSeekHarness',
+        text: harnessBasePrompt,
+        md5: harnessBaseMd5,
+        prevMd5: fingerprints.harnessBase,
+      });
+    }
 
     for (const seg of prefixChecks) {
       if (seg.md5 === seg.prevMd5) {

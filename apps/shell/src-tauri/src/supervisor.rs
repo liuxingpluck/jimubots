@@ -760,6 +760,14 @@ pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
     std::env::set_var("XDG_CONFIG_HOME", &xdg_config_str);
     std::env::set_var("CARGO_BUILD_JOBS", "2");
 
+    // Linux 虚拟机（VMware SVGA / VirtualBox / KVM）与部分 NVIDIA/Wayland 驱动下，
+    // WebKitGTK 2.42+ 默认开启 DMABUF 硬件渲染会导致窗口纯黑屏；在初始化 GTK/WebKit 前默认禁用
+    // DMABUF 渲染器（若用户显式设置了 WEBKIT_DISABLE_DMABUF_RENDERER 则尊重用户配置）。
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+
     let mut warnings = Vec::new();
     for (label, val) in [
         ("dataDir", &data_dir_str),

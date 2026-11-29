@@ -5055,3 +5055,205 @@ export async function fetchPeerNginxSnippet(publicBaseUrl?: string): Promise<str
   const res = await requestJson<{ readonly ok: boolean; readonly snippet: string }>(route);
   return res.snippet ?? '';
 }
+
+/**
+ * 读取「待阅回复」配置开关状态（GET ./api/ui/reply-ack/settings；旧版服务端 404 时温和降级关闭）。
+ * @param abortSignal 可选取消请求信号。
+ * @returns 待阅回复配置快照。
+ */
+export async function fetchReplyAckSettings(abortSignal?: AbortSignal): Promise<types.ReplyAckSettings> {
+  try {
+    const res = await requestJson<{
+      readonly ok?: boolean;
+      readonly enabled?: boolean;
+      readonly enabledSince?: number | null;
+      readonly source?: 'db' | 'config';
+      readonly configDefault?: boolean;
+    }>('./api/ui/reply-ack/settings', { signal: abortSignal }, true);
+    let source: 'db' | 'config' = 'config';
+    if (res.source === 'db') {
+      source = 'db';
+    }
+    let enabledSince: number | null = null;
+    if (typeof res.enabledSince === 'number' && Number.isFinite(res.enabledSince)) {
+      enabledSince = res.enabledSince;
+    }
+    return {
+      available: true,
+      enabled: res.enabled === true,
+      enabledSince,
+      source,
+      configDefault: res.configDefault === true,
+    };
+  } catch (err: unknown) {
+    if (isPluginRouteMissingError(err)) {
+      return {
+        available: false,
+        enabled: false,
+        enabledSince: null,
+        source: 'config',
+        configDefault: false,
+      };
+    }
+    throw err;
+  }
+}
+
+/**
+ * 持久化更新「待阅回复」配置开关（PUT ./api/ui/reply-ack/settings）。
+ * @param params 包含 `enabled` 与可选 `enabledSince` 的更新入参。
+ * @returns 更新后的生效配置快照。
+ */
+export async function updateReplyAckSettings(params: {
+  readonly enabled: boolean;                  /** 目标开启状态 */
+  readonly enabledSince?: number | null;      /** 可选起始追踪时间戳 */
+}): Promise<types.ReplyAckSettings> {
+  const payload: Record<string, unknown> = { enabled: params.enabled };
+  if (params.enabledSince !== undefined) {
+    payload.enabledSince = params.enabledSince;
+  }
+  const res = await requestJson<{
+    readonly ok?: boolean;
+    readonly enabled?: boolean;
+    readonly enabledSince?: number | null;
+    readonly source?: 'db' | 'config';
+    readonly configDefault?: boolean;
+  }>('./api/ui/reply-ack/settings', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  let source: 'db' | 'config' = 'db';
+  if (res.source === 'config') {
+    source = 'config';
+  }
+  let enabledSince: number | null = null;
+  if (typeof res.enabledSince === 'number' && Number.isFinite(res.enabledSince)) {
+    enabledSince = res.enabledSince;
+  }
+  return {
+    available: true,
+    enabled: res.enabled === true,
+    enabledSince,
+    source,
+    configDefault: res.configDefault === true,
+  };
+}
+
+/**
+ * 拉取全部未读 AI 回复问答对列表及可选当前会话已读引用（GET ./api/replies/unacked）。
+ * @param params 查询条数上限、可选当前会话 ID 与取消信号。
+ * @returns 未读回复列表与已读状态快照。
+ */
+export async function fetchUnackedReplies(params?: {
+  readonly limit?: number;          /** 返回条数上限（默认 100） */
+  readonly sessionId?: string;      /** 可选当前激活会话 ID（用于气泡已读徽章匹配） */
+  readonly signal?: AbortSignal;    /** 可选取消请求信号 */
+}): Promise<types.UnackedRepliesResult> {
+  const search = new URLSearchParams();
+  if (params?.limit !== undefined && Number.isInteger(params.limit) && params.limit > 0) {
+    search.set('limit', String(params.limit));
+  }
+  if (params?.sessionId !== undefined && params.sessionId.trim().length > 0) {
+    search.set('sessionId', params.sessionId.trim());
+  }
+  let route = './api/replies/unacked';
+  const queryStr = search.toString();
+  if (queryStr.length > 0) {
+    route = `./api/replies/unacked?${queryStr}`;
+  }
+  try {
+    const res = await requestJson<{
+      readonly ok?: boolean;
+      readonly enabled?: boolean;
+      readonly enabledSince?: number | null;
+      readonly totalCount?: number;
+      readonly items?: readonly types.UnackedReplyItem[];
+      readonly ackedMessageIds?: readonly string[];
+      readonly sessionReplies?: readonly types.SessionReplyAckRef[];
+    }>(route, { signal: params?.signal }, true);
+    let enabledSince: number | null = null;
+    if (typeof res.enabledSince === 'number' && Number.isFinite(res.enabledSince)) {
+      enabledSince = res.enabledSince;
+    }
+    let items: readonly types.UnackedReplyItem[] = [];
+    if (Array.isArray(res.items)) {
+      items = res.items;
+    }
+    let ackedMessageIds: readonly string[] = [];
+    if (Array.isArray(res.ackedMessageIds)) {
+      ackedMessageIds = res.ackedMessageIds;
+    }
+    let sessionReplies: readonly types.SessionReplyAckRef[] | undefined;
+    if (Array.isArray(res.sessionReplies)) {
+      sessionReplies = res.sessionReplies;
+    }
+    let totalCount = items.length;
+    if (typeof res.totalCount === 'number' && Number.isFinite(res.totalCount)) {
+      totalCount = res.totalCount;
+    }
+    return {
+      available: true,
+      enabled: res.enabled === true,
+      enabledSince,
+      totalCount,
+      items,
+      ackedMessageIds,
+      sessionReplies,
+    };
+  } catch (err: unknown) {
+    if (isPluginRouteMissingError(err)) {
+      return {
+        available: false,
+        enabled: false,
+        enabledSince: null,
+        totalCount: 0,
+        items: [],
+        ackedMessageIds: [],
+      };
+    }
+    throw err;
+  }
+}
+
+/**
+ * 标记单条 AI 回复为已读或撤销已读（POST ./api/replies/:messageId/ack）。
+ * @param params 消息主键 ID、目标已读态（默认 true）与可选会话 ID。
+ * @returns 更新后的单条已读状态。
+ */
+export async function ackSingleReply(params: {
+  readonly messageId: string;    /** 目标消息主键 ID */
+  readonly acked?: boolean;      /** true=确认已读，false=撤销已读 */
+  readonly sessionId?: string;   /** 可选所属会话 ID */
+}): Promise<types.AckSingleReplyResult> {
+  const body: Record<string, unknown> = { acked: params.acked !== false };
+  if (params.sessionId !== undefined && params.sessionId.trim().length > 0) {
+    body.sessionId = params.sessionId.trim();
+  }
+  const encodedId = encodeURIComponent(params.messageId.trim());
+  return requestJson<types.AckSingleReplyResult>(`./api/replies/${encodedId}/ack`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+/**
+ * 一键批量确认全部（或指定会话/ID 列表）待阅回复为已读（POST ./api/replies/ack-all）。
+ * @param params 可选会话 ID 或消息 ID 列表。
+ * @returns 批量确认结果。
+ */
+export async function ackAllReplies(params?: {
+  readonly sessionId?: string;                /** 可选仅确认指定会话 */
+  readonly messageIds?: readonly string[];    /** 可选显式指定消息 ID 集合 */
+}): Promise<types.AckAllRepliesResult> {
+  const body: Record<string, unknown> = {};
+  if (params?.sessionId !== undefined && params.sessionId.trim().length > 0) {
+    body.sessionId = params.sessionId.trim();
+  }
+  if (params?.messageIds !== undefined && params.messageIds.length > 0) {
+    body.messageIds = params.messageIds;
+  }
+  return requestJson<types.AckAllRepliesResult>('./api/replies/ack-all', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}

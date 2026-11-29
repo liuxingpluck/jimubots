@@ -229,6 +229,17 @@ export interface DispatchWebMentionInput {
   readonly attachments?: readonly ChatAttachment[];    /** 可选附件清单 */
 }
 
+/** Web / HTTP 聊天入口 `relay.exclusive_bots` 独占机器人免前缀直发单对象入参（`#783`）。 */
+export interface DispatchExclusiveWebBotInput {
+  readonly sessionId: string;                          /** 当前桌面/Web 会话 ID */
+  readonly text: string;                               /** 用户原始消息文本 */
+  readonly bot: string;                                /** 目标前台机器人 ID（与 `exclusive_bots[].bot` 匹配） */
+  readonly from?: string;                              /** 发送方标识 */
+  readonly workspace?: string;                         /** 当前会话绑定工作区名称 */
+  readonly model?: string;                             /** 可选模型覆盖标识 */
+  readonly attachments?: readonly ChatAttachment[];    /** 可选附件清单 */
+}
+
 /** Web / HTTP 聊天入口 `@@` 外部 AI 直发回执摘要。 */
 export interface DispatchWebMentionResult {
   readonly workerId: string;             /** 命中的目标外部 AI 节点 ID */
@@ -2759,6 +2770,51 @@ export class RelayService extends cordis.Service {
   }
 
   /**
+   * 查询指定前台机器人是否配置在 `relay.exclusive_bots` 独占直通清单中。
+   * @param botId 前台机器人配置 ID。
+   * @returns 命中时返回绑定的外部协同助手 workerId；未命中返回 undefined。
+   */
+  findExclusiveHelperForBot(botId: string): string | undefined {
+    const cleanBotId = botId.trim();
+    if (cleanBotId.length === 0) return undefined;
+
+    const exclusiveRule = this.runtimeConfig.exclusiveBots.find((rule) => rule.bot === cleanBotId);
+    if (exclusiveRule === undefined) return undefined;
+
+    return exclusiveRule.helper;
+  }
+
+  /**
+   * 识别 Web / Desktop / HTTP 聊天入口发往 `relay.exclusive_bots` 独占机器人的消息（无需 `@@` 前缀），
+   * 自动镜像写入当前桌面会话、入队目标外部助手并在 `/api/relay/reply` 到达后直接回写该桌面会话（单对象入参 `#783`）。
+   * @param input 会话 ID、原始文本、独占机器人 ID 与可选附件入参。
+   * @returns 命中独占机器人时返回派单回执；未命中返回 undefined 交由本地模型回答。
+   */
+  async tryDispatchExclusiveWebBot(
+    input: DispatchExclusiveWebBotInput,
+  ): Promise<DispatchWebMentionResult | undefined> {
+    if (this.disposed || !this.initialized) return undefined;
+
+    const helperWorkerId = this.findExclusiveHelperForBot(input.bot);
+    if (helperWorkerId === undefined) return undefined;
+
+    const cleanSessionId = input.sessionId.trim();
+    if (cleanSessionId.length === 0) return undefined;
+
+    return this.dispatchWebToWorker({
+      sessionId: cleanSessionId,
+      workerId: helperWorkerId,
+      rawText: input.text,
+      forwardText: input.text.trim(),
+      matchedPrefix: 'exclusive_bots',
+      bot: input.bot,
+      from: input.from,
+      workspace: input.workspace,
+      attachments: input.attachments,
+    });
+  }
+
+  /**
    * 识别 Web / HTTP 聊天入口的 `@@agr` / `@@萧何` / `@@韩信` / `@@周小灵` 等点名消息，
    * 自动镜像写入当前会话、入队目标外部 AI 并在回信到达后回写当前会话（单对象入参 `#783`）。
    * @param input 会话 ID、原始文本、关联机器人与可选附件入参。
@@ -2776,12 +2832,53 @@ export class RelayService extends cordis.Service {
     const cleanSessionId = input.sessionId.trim();
     if (cleanSessionId.length === 0) return undefined;
 
-    const nowMs = Date.now();
-    const senderTag = input.from?.trim() || `web:${cleanSessionId}`;
-    const relayAttachments = this.extractSafeRelayAttachmentsFromChat(input.attachments);
     let forwardText = resolved.forwardedText.trim();
     if (forwardText.length === 0) {
       forwardText = input.text.trim();
+    }
+    let matchedPrefixText = resolved.matchedAlias;
+    if (matchedPrefixText !== undefined && !matchedPrefixText.startsWith('@@')) {
+      matchedPrefixText = `@@${matchedPrefixText}`;
+    }
+
+    return this.dispatchWebToWorker({
+      sessionId: cleanSessionId,
+      workerId: resolved.workerId,
+      fallbackDisplayName: resolved.displayName,
+      rawText: input.text,
+      forwardText,
+      matchedPrefix: matchedPrefixText,
+      bot: input.bot,
+      from: input.from,
+      workspace: input.workspace,
+      attachments: input.attachments,
+    });
+  }
+
+  /**
+   * Web / Desktop / HTTP 消息统一投递至目标外部协同节点：入队 `relay_messages`、写入 `session.meta.relayPending`、
+   * 镜像记录用户消息至当前桌面会话并登记 `relayMessageId -> (sessionId, botMessageId)` 回写映射。
+   * @param params 包含会话 ID、目标节点、正文、前缀标记与可选附件的内部参数对象。
+   * @returns 外部 AI 派单即时回执摘要。
+   */
+  private async dispatchWebToWorker(params: {
+    readonly sessionId: string;                          /** 当前桌面/Web 会话 ID */
+    readonly workerId: string;                           /** 目标外部协同节点 ID */
+    readonly fallbackDisplayName?: string;               /** 可选回退展示名 */
+    readonly rawText: string;                            /** 用户输入的原始文本（镜像写入桌面会话） */
+    readonly forwardText: string;                        /** 送入 relay_messages 的转发正文 */
+    readonly matchedPrefix?: string;                     /** 命中的路由前缀或规则标识 */
+    readonly bot?: string;                               /** 关联前台机器人 ID */
+    readonly from?: string;                              /** 发送方标识 */
+    readonly workspace?: string;                         /** 绑定工作区名 */
+    readonly attachments?: readonly ChatAttachment[];    /** 可选聊天附件清单 */
+  }): Promise<DispatchWebMentionResult> {
+    const nowMs = Date.now();
+    const senderTag = params.from?.trim() || `web:${params.sessionId}`;
+    const relayAttachments = this.extractSafeRelayAttachmentsFromChat(params.attachments);
+    let forwardText = params.forwardText.trim();
+    if (forwardText.length === 0) {
+      forwardText = params.rawText.trim();
     }
 
     let relayAttachmentsArg: readonly ValidateAttachmentInput[] | undefined;
@@ -2789,23 +2886,19 @@ export class RelayService extends cordis.Service {
       relayAttachmentsArg = relayAttachments;
     }
     const enqueued = await this.enqueueInbound({
-      toWorker: resolved.workerId,
-      fromWorker: `web:${cleanSessionId}`,
-      sessionId: cleanSessionId,
+      toWorker: params.workerId,
+      fromWorker: `web:${params.sessionId}`,
+      sessionId: params.sessionId,
       text: forwardText,
       direction: 'inbound',
       attachments: relayAttachmentsArg,
       createdAt: nowMs,
     });
 
-    let matchedPrefixText = resolved.matchedAlias;
-    if (matchedPrefixText !== undefined && !matchedPrefixText.startsWith('@@')) {
-      matchedPrefixText = `@@${matchedPrefixText}`;
-    }
     const relayPending = await this.buildRelayPendingMeta({
-      workerId: resolved.workerId,
-      fallbackDisplayName: resolved.displayName,
-      matchedPrefix: matchedPrefixText,
+      workerId: params.workerId,
+      fallbackDisplayName: params.fallbackDisplayName,
+      matchedPrefix: params.matchedPrefix,
       relayMessageId: enqueued.id,
       forwardedAt: nowMs,
     });
@@ -2814,13 +2907,13 @@ export class RelayService extends cordis.Service {
     const botsSvc = this.ctx.get('bots');
     if (botsSvc !== undefined) {
       const mirrored = await botsSvc.mirrorInboundMessage({
-        sessionId: cleanSessionId,
-        bot: input.bot,
-        text: input.text.trim(),
+        sessionId: params.sessionId,
+        bot: params.bot,
+        text: params.rawText.trim(),
         from: senderTag,
         channel: 'http',
-        workspace: input.workspace,
-        attachments: input.attachments,
+        workspace: params.workspace,
+        attachments: params.attachments,
         relayPending,
         createdAt: nowMs,
       });
@@ -2829,12 +2922,12 @@ export class RelayService extends cordis.Service {
 
     this.rememberRelayBotMessageLink({
       relayMessageId: enqueued.id,
-      sessionId: cleanSessionId,
+      sessionId: params.sessionId,
       botMessageId,
     });
 
     return {
-      workerId: resolved.workerId,
+      workerId: params.workerId,
       workerDisplayName: relayPending.displayName,
       relayMessageId: enqueued.id,
       botMessageId,
