@@ -749,16 +749,69 @@ export async function fetchModelsHealth(abortSignal?: AbortSignal): Promise<type
 }
 
 /**
+ * 规整并校验 `GET /api/bots` 返回的独占机器人外部 AI 接管信息（`exclusiveHelper`）。
+ * @param rawValue 原始未知值。
+ * @returns 合法的 BotExclusiveHelperInfo 或 undefined。
+ */
+export function parseBotExclusiveHelperInfo(rawValue: unknown): types.BotExclusiveHelperInfo | undefined {
+  if (!isPlainRecord(rawValue)) return undefined;
+  if (typeof rawValue.workerId !== 'string' || rawValue.workerId.trim().length === 0) {
+    return undefined;
+  }
+
+  const workerId = rawValue.workerId.trim();
+  let displayName = workerId;
+  if (typeof rawValue.displayName === 'string' && rawValue.displayName.trim().length > 0) {
+    displayName = rawValue.displayName.trim();
+  }
+  return { workerId, displayName };
+}
+
+/**
  * 从后端动态拉取当前全部机器人清单（GET ./api/bots）。
  * @param abortSignal 可选取消信号。
- * @returns 机器人摘要数组。
+ * @returns 机器人摘要数组（含可选 `exclusiveHelper` 外部 AI 接管信息）。
  */
 export async function fetchBots(abortSignal?: AbortSignal): Promise<types.BotProfile[]> {
   const botsPayload = await requestJson<{
-    readonly ok: boolean;                  /** 请求成功标记 */
-    readonly bots: types.BotProfile[];     /** 动态机器人数组 */
+    readonly ok: boolean;                                            /** 请求成功标记 */
+    readonly bots: ReadonlyArray<Record<string, unknown>>;           /** 动态机器人数组 */
   }>('./api/bots', { signal: abortSignal });
-  return botsPayload.bots;
+  let rawList: ReadonlyArray<Record<string, unknown>> = [];
+  if (Array.isArray(botsPayload.bots)) {
+    rawList = botsPayload.bots;
+  }
+  const normalized: types.BotProfile[] = [];
+  for (const item of rawList) {
+    if (!isPlainRecord(item) || typeof item.id !== 'string') {
+      continue;
+    }
+    const botId = item.id.trim();
+    if (botId.length === 0) {
+      continue;
+    }
+    let botName = botId;
+    if (typeof item.name === 'string' && item.name.trim().length > 0) {
+      botName = item.name.trim();
+    }
+    let botModel = '';
+    if (typeof item.model === 'string') {
+      botModel = item.model.trim();
+    }
+    let botWorkspace = 'default';
+    if (typeof item.workspace === 'string' && item.workspace.trim().length > 0) {
+      botWorkspace = item.workspace.trim();
+    }
+    const exclusiveHelper = parseBotExclusiveHelperInfo(item.exclusiveHelper);
+    normalized.push({
+      id: botId,
+      name: botName,
+      model: botModel,
+      workspace: botWorkspace,
+      ...(exclusiveHelper !== undefined && { exclusiveHelper }),
+    });
+  }
+  return normalized;
 }
 
 /**

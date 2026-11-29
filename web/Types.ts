@@ -101,12 +101,19 @@ export interface HealthResponse {
   readonly shellVersion?: string;     /** 托管桌面壳子版本号（可选） */
 }
 
+/** 独占机器人被外部 AI 接管时的展示摘要（由 GET /api/bots 下发）。 */
+export interface BotExclusiveHelperInfo {
+  readonly workerId: string;       /** 目标外部协同节点 workerId（如 XiaoHe / HanXin） */
+  readonly displayName: string;    /** 展示名称（如 萧何 / 韩信） */
+}
+
 /** 机器人公开摘要（由 GET /api/bots 动态下发）。 */
 export interface BotProfile {
-  readonly id: string;           /** 机器人配置唯一 ID */
-  readonly name: string;         /** 机器人显示名称 */
-  readonly model: string;        /** 默认使用的模型标识 */
-  readonly workspace: string;    /** 绑定的工作区名称 */
+  readonly id: string;                                  /** 机器人配置唯一 ID */
+  readonly name: string;                                /** 机器人显示名称 */
+  readonly model: string;                               /** 默认使用的模型标识 */
+  readonly workspace: string;                           /** 绑定的工作区名称 */
+  readonly exclusiveHelper?: BotExclusiveHelperInfo;    /** 可选外部 AI 独占接管信息 */
 }
 
 /** 模型发起的单个工具调用结构。 */

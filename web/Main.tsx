@@ -1054,9 +1054,23 @@ function SidebarPanel(props: SidebarContentProps): react.JSX.Element {
                   </span>
                   <span className="jb-bot-item__ws">{botProfile.workspace}</span>
                 </span>
-                <span className="jb-bot-item__model" title={botProfile.model}>
-                  {botProfile.model}
-                </span>
+                {botProfile.exclusiveHelper !== undefined && (
+                  <span
+                    className="jb-bot-item__takeover"
+                    title={
+                      `由外部 AI「${botProfile.exclusiveHelper.displayName}」`
+                      + `（${botProfile.exclusiveHelper.workerId}）独占接管直通`
+                    }
+                  >
+                    <span className="jb-bot-item__takeover-dot" aria-hidden="true" />
+                    <span>被 {botProfile.exclusiveHelper.displayName} 接管</span>
+                  </span>
+                )}
+                {botProfile.exclusiveHelper === undefined && (
+                  <span className="jb-bot-item__model" title={botProfile.model}>
+                    {botProfile.model}
+                  </span>
+                )}
               </div>
             );
           })}
@@ -3348,6 +3362,9 @@ function MobileConversationsPage(props: MobileConversationsPageProps): react.JSX
             });
             const latestSession = findLatestSessionForBot(props.recentSessions, botProfile);
             let subText = botProfile.model;
+            if (botProfile.exclusiveHelper !== undefined) {
+              subText = `被 ${botProfile.exclusiveHelper.displayName} 接管`;
+            }
             if (latestSession !== undefined) {
               subText = latestSession.title;
             }
@@ -3372,7 +3389,15 @@ function MobileConversationsPage(props: MobileConversationsPageProps): react.JSX
                   <span className="jb-mobile-chat-row__top">
                     <span className="jb-mobile-chat-row__title-wrap">
                       <span className="jb-mobile-chat-row__title">{botProfile.name}</span>
-                      <span className="jb-bot-item__ws">{botProfile.workspace}</span>
+                      {botProfile.exclusiveHelper !== undefined && (
+                        <span className="jb-bot-item__takeover">
+                          <span className="jb-bot-item__takeover-dot" aria-hidden="true" />
+                          <span>被 {botProfile.exclusiveHelper.displayName} 接管</span>
+                        </span>
+                      )}
+                      {botProfile.exclusiveHelper === undefined && (
+                        <span className="jb-bot-item__ws">{botProfile.workspace}</span>
+                      )}
                     </span>
                     <span className="jb-mobile-chat-row__time">{timeText}</span>
                   </span>
@@ -3702,7 +3727,119 @@ function useIsCompactViewport(): boolean {
   return isCompact;
 }
 
-/** 主聊天消息流虚拟列表统一条目类型（已完结回合 / 发送中气泡 / 后台运行占位）。 */
+/** 连续发问模式下尚未落盘同步的乐观用户气泡条目。 */
+interface PendingUserMessageItem {
+  readonly localId: string;                                  /** 本地唯一气泡 ID */
+  readonly sessionId: string;                                /** 目标会话 ID */
+  readonly text: string;                                     /** 用户输入文本 */
+  readonly attachments?: readonly types.ChatAttachment[];    /** 可选用户附件清单 */
+  readonly createdAt: number;                                /** 发送毫秒时间戳 */
+  readonly accepted: boolean;                                /** 服务端是否已返回 202 Accepted */
+}
+
+/**
+ * 为全新对话预先生成稳定的客户端会话 ID（`ses_<8 hex>`），确保空白页快速连发多条消息归属同一会话。
+ * @returns 新会话 ID 字符串。
+ */
+function createClientSessionId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(4);
+    crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes)
+      .map((byteVal) => byteVal.toString(16).padStart(2, '0'))
+      .join('');
+    return `ses_${hex}`;
+  }
+  const fallbackHex = Math.floor(Math.random() * 0xffffffff)
+    .toString(16)
+    .padStart(8, '0');
+  return `ses_${fallbackHex}`;
+}
+
+/**
+ * 将服务端持久化轨迹中新增的用户消息与本地乐观发送队列对账去重，消除连续发问时的重复或漏显气泡。
+ * @param params 持久化轨迹、当前本地乐观队列与基线用户消息条数。
+ * @returns 剩余未确认落盘的乐观队列与更新后的基线用户消息条数。
+ */
+function reconcilePendingUserMessages(params: {
+  readonly transcript: readonly types.SessionMessage[];
+  readonly pendingList: readonly PendingUserMessageItem[];
+  readonly baselineUserCount: number;
+}): {
+  readonly remaining: readonly PendingUserMessageItem[];
+  readonly nextBaselineUserCount: number;
+} {
+  const persistedUserMsgs = params.transcript.filter((msgEntry) => msgEntry.role === 'user');
+  if (params.pendingList.length === 0) {
+    return {
+      remaining: [],
+      nextBaselineUserCount: persistedUserMsgs.length,
+    };
+  }
+
+  const safeBaseline = Math.min(Math.max(0, params.baselineUserCount), persistedUserMsgs.length);
+  const newPersistedUsers = persistedUserMsgs.slice(safeBaseline);
+  if (newPersistedUsers.length === 0) {
+    return {
+      remaining: params.pendingList,
+      nextBaselineUserCount: safeBaseline,
+    };
+  }
+
+  const consumedIndices = new Set<number>();
+  const remaining: PendingUserMessageItem[] = [];
+  let highestMatchedIdx = -1;
+
+  for (const pendingItem of params.pendingList) {
+    const cleanPendingText = pendingItem.text.trim();
+    const pendingAttCount = pendingItem.attachments?.length ?? 0;
+    let matchedIdx = -1;
+
+    for (let idx = 0; idx < newPersistedUsers.length; idx += 1) {
+      if (consumedIndices.has(idx)) {
+        continue;
+      }
+      const candidate = newPersistedUsers[idx];
+      if (candidate === undefined) {
+        continue;
+      }
+      const cleanCandidateText = candidate.text.trim();
+      const textExactMatch = cleanPendingText.length > 0 && cleanCandidateText === cleanPendingText;
+      const attachOnlyMatch =
+        cleanPendingText.length === 0
+        && pendingAttCount > 0
+        && ((candidate.attachments?.length ?? 0) === pendingAttCount || cleanCandidateText.includes('附件'));
+      if (textExactMatch || attachOnlyMatch) {
+        matchedIdx = idx;
+        break;
+      }
+    }
+
+    if (matchedIdx >= 0) {
+      consumedIndices.add(matchedIdx);
+      if (matchedIdx > highestMatchedIdx) {
+        highestMatchedIdx = matchedIdx;
+      }
+      continue;
+    }
+    remaining.push(pendingItem);
+  }
+
+  let nextBaseline = safeBaseline;
+  if (highestMatchedIdx >= 0) {
+    nextBaseline = safeBaseline + highestMatchedIdx + 1;
+  }
+  if (remaining.length === 0) {
+    nextBaseline = persistedUserMsgs.length;
+  }
+
+  return {
+    remaining,
+    nextBaselineUserCount: nextBaseline,
+  };
+}
+
+/** 主聊天消息流虚拟列表统一条目类型（已完结回合 / 乐观发送气泡 / 后台运行占位）。 */
 type ChatStreamItem =
   | {
       readonly kind: 'turn';                 /** 已持久化或已收口回合 */
@@ -3710,16 +3847,17 @@ type ChatStreamItem =
       readonly turn: types.ChatTurnDisplayItem;    /** 回合视图数据 */
     }
   | {
-      readonly kind: 'pending-user';                             /** 当前正在提交的用户气泡 */
+      readonly kind: 'pending-user';                             /** 尚未落盘同步的乐观用户气泡 */
       readonly id: string;                                       /** 稳定渲染主键 */
       readonly text: string;                                     /** 用户输入文本 */
-      readonly attachments?: readonly types.ChatAttachment[];    /** 当前正在提交的用户附件 */
+      readonly attachments?: readonly types.ChatAttachment[];    /** 用户附件清单 */
+      readonly accepted: boolean;                                /** 是否已收到后端 202 受理回执 */
     }
   | {
-      readonly kind: 'pending-assistant';    /** 助手推理/后台运行中占位卡片 */
-      readonly id: string;                   /** 稳定渲染主键 */
-      readonly liveStep?: string;            /** 实时 SSE 步骤摘要 */
-      readonly mode: 'sending' | 'running';  /** 运行模式 */
+      readonly kind: 'pending-assistant';              /** 助手推理/后台运行/外部转发占位卡片 */
+      readonly id: string;                             /** 稳定渲染主键 */
+      readonly liveStep?: string;                      /** 实时 SSE 步骤摘要 */
+      readonly mode: 'sending' | 'running' | 'relay';  /** 运行模式 */
     };
 
 /**
@@ -4272,16 +4410,26 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   recentSessionsRef.current = recentSessions;
   activeTranscriptRef.current = activeTranscript;
 
-  //M 3. 底部 Tiptap 输入框句柄、模型覆盖选择、待发附件、消息流虚拟列表控制与抽屉/弹窗开关状态。
+  //M 3. 底部 Tiptap 输入框句柄、模型覆盖选择、乐观连发气泡队列、消息流虚拟列表控制与抽屉/弹窗开关状态。
   const tiptapComposerRef = react.useRef<tiptapComposer.TiptapComposerHandle | null>(null);
   const [selectedModel, setSelectedModel] = react.useState<string>('');
-  const [sendingMessage, setSendingMessage] = react.useState<boolean>(false);
-  const [pendingUserText, setPendingUserText] = react.useState<string | undefined>(undefined);
-  const [pendingUserAttachments, setPendingUserAttachments] = react.useState<readonly types.ChatAttachment[]>([]);
+  const [submittingPostCount, setSubmittingPostCount] = react.useState<number>(0);
+  const [pendingUserMessages, setPendingUserMessages] = react.useState<readonly PendingUserMessageItem[]>([]);
+  const pendingUserMessagesRef = react.useRef<readonly PendingUserMessageItem[]>([]);
+  const pendingBaselineUserCountRef = react.useRef<number>(0);
+  const pendingMsgSeqRef = react.useRef<number>(0);
+  const sendPostChainRef = react.useRef<Promise<void>>(Promise.resolve());
+  const sseWatchSessionIdRef = react.useRef<string | undefined>(undefined);
+  const quickSyncTimerRef = react.useRef<number | undefined>(undefined);
   const [lightboxImage, setLightboxImage] = react.useState<types.LightboxImagePreview | undefined>(undefined);
   const [loadingSession, setLoadingSession] = react.useState<boolean>(false);
   const sseAbortRef = react.useRef<AbortController | null>(null);
   const sessionLoadSeqRef = react.useRef<number>(0);
+  pendingUserMessagesRef.current = pendingUserMessages;
+
+  const hasActiveInternalRun =
+    submittingPostCount > 0
+    || (activeSessionState === 'running' && api.parseRelayPendingMeta(activeMeta.relayPending) === undefined);
 
   const [mobileNavOpen, setMobileNavOpen] = react.useState<boolean>(false);
   const [authChecked, setAuthChecked] = react.useState<boolean>(false);
@@ -4516,7 +4664,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     const decision = api.evaluateAutoReloadDecision({
       loadedVersion: loadedAppVersionRef.current,
       latestVersion: hotUpdatedVersion,
-      sending: sendingMessage,
+      sending: hasActiveInternalRun,
       tasksDirty,
       reloadScheduled: autoReloadScheduledRef.current,
     });
@@ -4535,7 +4683,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     autoReloadTimerRef.current = window.setTimeout(() => {
       window.location.reload();
     }, AUTO_RELOAD_DELAY_MS);
-  }, [hotUpdatedVersion, sendingMessage, tasksDirty, message]);
+  }, [hotUpdatedVersion, hasActiveInternalRun, tasksDirty, message]);
 
   //M 卸载时清理尚未执行的自动刷新定时器。
   react.useEffect(() => {
@@ -4762,6 +4910,11 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
   /** 立即中断并清理当前活跃的 SSE 订阅或发送请求连接（零泄漏）。 */
   const abortActiveSse = react.useCallback((): void => {
+    sseWatchSessionIdRef.current = undefined;
+    if (quickSyncTimerRef.current !== undefined) {
+      window.clearTimeout(quickSyncTimerRef.current);
+      quickSyncTimerRef.current = undefined;
+    }
     if (sseAbortRef.current !== null) {
       sseAbortRef.current.abort();
       sseAbortRef.current = null;
@@ -5183,7 +5336,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     if (approvalTabOpen) {
       pollIntervalMs = 4_000;
     }
-    if (sendingMessage) {
+    if (hasActiveInternalRun) {
       pollIntervalMs = 2_000;
     }
 
@@ -5193,7 +5346,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       void refreshApprovals({ silent: true });
     }, pollIntervalMs);
     return () => window.clearInterval(approvalTimer);
-  }, [approvalPluginAvailable, approvalTabOpen, sendingMessage, refreshApprovals]);
+  }, [approvalPluginAvailable, approvalTabOpen, hasActiveInternalRun, refreshApprovals]);
 
   //M 组件卸载时立即中断任何活跃 SSE 流与未决轨迹查询，避免连接与监听器泄漏。
   react.useEffect(() => {
@@ -5368,6 +5521,15 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       activeSessionIdRef.current = sessionRecord.id;
       activeTranscriptRef.current = sessionRecord.transcript;
       activeSessionSnapshotRef.current = buildSessionSyncSnapshot(sessionRecord);
+      const pendingForSession = pendingUserMessagesRef.current.filter((item) => item.sessionId === sessionRecord.id);
+      const reconciledPending = reconcilePendingUserMessages({
+        transcript: sessionRecord.transcript,
+        pendingList: pendingForSession,
+        baselineUserCount: pendingBaselineUserCountRef.current,
+      });
+      pendingBaselineUserCountRef.current = reconciledPending.nextBaselineUserCount;
+      pendingUserMessagesRef.current = reconciledPending.remaining;
+      setPendingUserMessages(reconciledPending.remaining);
       setActiveSessionId(sessionRecord.id);
       setActiveTranscript(sessionRecord.transcript);
       setActiveSessionState(sessionRecord.state);
@@ -5433,6 +5595,31 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     [refreshApprovals],
   );
 
+  /** 温和防抖拉取当前会话最新持久化轨迹，用于连发多条消息或外部 Relay 镜像落盘后无感收敛乐观气泡。 */
+  const scheduleQuickSessionSync = react.useCallback(
+    (targetSessionId: string, delayMs = 120): void => {
+      if (quickSyncTimerRef.current !== undefined) {
+        window.clearTimeout(quickSyncTimerRef.current);
+      }
+      quickSyncTimerRef.current = window.setTimeout(() => {
+        quickSyncTimerRef.current = undefined;
+        if (activeSessionIdRef.current !== targetSessionId) return;
+
+        void api
+          .fetchSession(targetSessionId)
+          .then((freshSession) => {
+            if (activeSessionIdRef.current !== targetSessionId) return;
+
+            applyStoredSessionRecord(freshSession, undefined, false);
+          })
+          .catch(() => {
+            //G 忽略瞬时拉取波动，由 SSE 或 2.5 秒静默同步兜底。
+          });
+      }, delayMs);
+    },
+    [applyStoredSessionRecord],
+  );
+
   /** 处理实时 SSE `event: session` 状态更新帧，实时同步运行态、步数、模型、会话类型与外部 Relay 挂起态。 */
   const handleLiveSessionEvent = react.useCallback(
     (targetSessionId: string, sessionPayload: types.SseSessionEventPayload): void => {
@@ -5473,8 +5660,15 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       if (sessionPayload.steps > 0 && normalizedState === 'running') {
         setActiveLiveStep((prevStep) => prevStep ?? `推理中 · 已完成 ${String(sessionPayload.steps)} 步`);
       }
+      if (
+        pendingUserMessagesRef.current.length > 0
+        || sessionPayload.steps > 0
+        || sessionPayload.relayPending !== undefined
+      ) {
+        scheduleQuickSessionSync(targetSessionId, 120);
+      }
     },
-    [],
+    [scheduleQuickSessionSync],
   );
 
   /** 挂接并持续消费指定会话的 SSE 实时事件流，支持 ?afterSeq= 断线自动续传直至收到 done。 */
@@ -5548,6 +5742,65 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const selectedBot = botList.find((botEntry) => botEntry.id === selectedBotId) ?? botList[0];
   selectedBotRef.current = selectedBot;
 
+  /**
+   * 为指定会话确保存在唯一一条后台 SSE 实时监听流（若已监听同一会话则无缝复用，绝不打断或重连）。
+   * 收到终态 `done` 后自动拉取最新完整会话轨迹、刷新轨迹/审批并释放监听器。
+   */
+  const ensureSessionSseWatcher = react.useCallback(
+    (targetSessionId: string, initialAfterSeq = 0): void => {
+      if (sseAbortRef.current !== null && sseWatchSessionIdRef.current === targetSessionId) return;
+
+      abortActiveSse();
+      const watchController = new AbortController();
+      sseAbortRef.current = watchController;
+      sseWatchSessionIdRef.current = targetSessionId;
+
+      void watchSessionEventsUntilDone(targetSessionId, initialAfterSeq, watchController.signal)
+        .then(async (donePayload) => {
+          if (watchController.signal.aborted || activeSessionIdRef.current !== targetSessionId) {
+            return;
+          }
+
+          try {
+            const finalSnapshot = await api.fetchSession(targetSessionId, watchController.signal);
+            if (watchController.signal.aborted || activeSessionIdRef.current !== targetSessionId) {
+              return;
+            }
+
+            applyStoredSessionRecord(finalSnapshot, undefined, false);
+          } catch {
+            if (donePayload !== undefined && activeSessionIdRef.current === targetSessionId) {
+              setActiveSessionState(normalizeSessionStateValue(donePayload.state ?? donePayload.status));
+              setActiveSteps(donePayload.steps);
+              if (donePayload.reply.length > 0) {
+                setActiveReply(donePayload.reply);
+              }
+            }
+          }
+        })
+        .catch((watchError: unknown) => {
+          if (watchController.signal.aborted || activeSessionIdRef.current !== targetSessionId) {
+            return;
+          }
+
+          void message.warning(`实时事件追踪中断：${sharedUi.getReadableError(watchError)}`);
+        })
+        .finally(() => {
+          if (sseAbortRef.current === watchController) {
+            sseAbortRef.current = null;
+            sseWatchSessionIdRef.current = undefined;
+          }
+          if (!watchController.signal.aborted && activeSessionIdRef.current === targetSessionId) {
+            setActiveLiveStep(undefined);
+            setTraceRefreshNonce((prevNonce) => prevNonce + 1);
+            approvalAuthBlockedRef.current = false;
+            void refreshApprovals({ silent: true });
+          }
+        });
+    },
+    [abortActiveSse, applyStoredSessionRecord, message, refreshApprovals, watchSessionEventsUntilDone],
+  );
+
   /** 重置右侧主聊天区为空白待发起状态并断开当前活跃 SSE 连接（不单独标记用户主动新建）。 */
   const resetToBlankSession = react.useCallback((): void => {
     sessionLoadSeqRef.current += 1;
@@ -5562,6 +5815,8 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     activeSessionIdRef.current = undefined;
     activeTranscriptRef.current = [];
     activeSessionSnapshotRef.current = undefined;
+    pendingBaselineUserCountRef.current = 0;
+    pendingUserMessagesRef.current = [];
     highestTraceSeqRef.current = 0;
     atBottomRef.current = true;
     setShowScrollToBottom(false);
@@ -5581,9 +5836,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     setActiveForkFromNodeId('');
     setActiveTaskId('');
     setActiveLiveStep(undefined);
-    setSendingMessage(false);
-    setPendingUserText(undefined);
-    setPendingUserAttachments([]);
+    setPendingUserMessages([]);
     setTraceDebugEnabled(false);
     setPendingNewSessionTraceEnabled(false);
     setTogglingTraceDebugMode(false);
@@ -5614,9 +5867,9 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       exportSessionAbortRef.current = null;
       setExportingSessionMd(false);
       abortActiveSse();
-      setSendingMessage(false);
-      setPendingUserText(undefined);
-      setPendingUserAttachments([]);
+      pendingBaselineUserCountRef.current = 0;
+      pendingUserMessagesRef.current = [];
+      setPendingUserMessages([]);
       setActiveLiveStep(undefined);
 
       if (switchingSession) {
@@ -5651,33 +5904,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         applyStoredSessionRecord(sessionRecord, undefined, options?.syncBotSelection !== false);
 
         if (sessionRecord.state === 'running') {
-          const watchController = new AbortController();
-          sseAbortRef.current = watchController;
-          setActiveLiveStep('后台运行中，正在接收实时事件…');
-          void watchSessionEventsUntilDone(sessionRecord.id, 0, watchController.signal)
-            .then(async (donePayload) => {
-              if (watchController.signal.aborted || donePayload === undefined) return;
-
-              const finalSnapshot = await api.fetchSession(sessionRecord.id, watchController.signal);
-              if (watchController.signal.aborted) return;
-
-              applyStoredSessionRecord(finalSnapshot, undefined, false);
-            })
-            .catch((watchError: unknown) => {
-              if (watchController.signal.aborted) return;
-
-              void message.warning(`实时事件追踪中断：${sharedUi.getReadableError(watchError)}`);
-            })
-            .finally(() => {
-              if (sseAbortRef.current === watchController) {
-                sseAbortRef.current = null;
-              }
-              if (!watchController.signal.aborted) {
-                setActiveLiveStep(undefined);
-                setTraceRefreshNonce((prevNonce) => prevNonce + 1);
-                void refreshApprovals({ silent: true });
-              }
-            });
+          if (api.parseRelayPendingMeta(sessionRecord.meta?.relayPending) === undefined) {
+            setActiveLiveStep('后台运行中，正在接收实时事件…');
+          }
+          ensureSessionSseWatcher(sessionRecord.id, 0);
         }
       } catch (loadError: unknown) {
         if (sessionLoadSeqRef.current === loadSeq) {
@@ -5689,7 +5919,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         }
       }
     },
-    [abortActiveSse, applyStoredSessionRecord, watchSessionEventsUntilDone, refreshApprovals, message],
+    [abortActiveSse, applyStoredSessionRecord, ensureSessionSseWatcher, message],
   );
 
   /** 点击切换目标机器人：自动汇聚进入该 Bot 最新活跃会话；仅无历史会话时进入空白待发起状态。 */
@@ -5745,7 +5975,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
     autoOpenedInitialSessionRef.current = true;
     if (activeSessionIdRef.current !== undefined || userExplicitNewSessionRef.current) return;
-    if (sendingMessage || loadingSession) return;
+    if (submittingPostCount > 0 || pendingUserMessages.length > 0 || loadingSession) return;
 
     const latestForBot = findLatestSessionForBot(recentSessionsRef.current, selectedBot);
     if (latestForBot !== undefined) {
@@ -5757,15 +5987,16 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     loadingBots,
     serverSessionsInitialized,
     selectedBot,
-    sendingMessage,
+    submittingPostCount,
+    pendingUserMessages.length,
     loadingSession,
     handleLoadSession,
   ]);
 
-  //M 聊天视图静止期 2.5 秒低开销静默同步：实时汇聚飞书等外部渠道新消息与新会话，绝不打断输入草稿。
+  //M 聊天视图 2.5 秒低开销静默同步：实时汇聚飞书/外部 Relay 新消息与连发回执，绝不打断输入草稿。
   react.useEffect(() => {
     if (!authChecked || authRequired) return;
-    if (activeMode !== 'bots' || sendingMessage || loadingSession) return;
+    if (activeMode !== 'bots' || loadingSession) return;
 
     const controller = new AbortController();
     let syncInFlight = false;
@@ -5829,13 +6060,16 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           }
         }
 
-        //M 当前已选中会话且未被 SSE 锁定：若服务端摘要有变动或处于 running，静默拉取增量消息并滚到底部。
-        if (currentSid === undefined || sseAbortRef.current !== null) return;
+        //M 当前已选中会话：若存在待确认乐观气泡或服务端摘要有变动/处于 running，静默拉取增量消息并滚到底部。
+        const hasPendingOptimistic = pendingUserMessagesRef.current.length > 0;
+        if (currentSid === undefined) return;
+        if (sseAbortRef.current !== null && !hasPendingOptimistic) return;
 
         const prevSnap = activeSessionSnapshotRef.current;
         const matchedServerItem = serverRes.sessions.find((item) => item.id === currentSid);
         if (
-          matchedServerItem !== undefined
+          !hasPendingOptimistic
+          && matchedServerItem !== undefined
           && prevSnap !== undefined
           && prevSnap.id === currentSid
           && prevSnap.state !== 'running'
@@ -5851,7 +6085,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
         const freshRecord = await api.fetchSession(currentSid, controller.signal);
         if (controller.signal.aborted || activeSessionIdRef.current !== currentSid) return;
-        if (!hasSessionRecordChanged(activeSessionSnapshotRef.current, freshRecord)) return;
+
+        if (!hasPendingOptimistic && !hasSessionRecordChanged(activeSessionSnapshotRef.current, freshRecord)) {
+          return;
+        }
 
         const prevTranscriptLen = activeTranscriptRef.current.length;
         const hasNewMessages = freshRecord.transcript.length > prevTranscriptLen;
@@ -5886,7 +6123,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       window.clearInterval(syncTimer);
       document.removeEventListener('visibilitychange', handleVisibilityLiveSync);
     };
-  }, [authChecked, authRequired, activeMode, sendingMessage, loadingSession, applyStoredSessionRecord]);
+  }, [authChecked, authRequired, activeMode, loadingSession, applyStoredSessionRecord]);
 
   /** 从本地最近会话列表中移除一条条目。 */
   const handleDeleteLocalSession = (sessionId: string): void => {
@@ -5969,7 +6206,11 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     });
   };
 
-  /** 发送一条用户消息（支持仅发附件、模型临时覆盖与单轮 #调试 开关）：优先走 POST ./api/message/async (202) + SSE。 */
+  /**
+   * 非阻塞发送用户消息（像飞书/微信一样支持无限连续发问，永不锁死输入框）：
+   * 立即追加乐观用户气泡并按 FIFO 顺序投递 POST ./api/message/async (202 Accepted)，
+   * 返回 202 后即刻返回 true 释放发送周期，后台共享单条 SSE 流持续同步状态与回信。
+   */
   const handleSendMessage = async (
     draftMarkdownText: string,
     attachedFiles?: readonly types.ChatAttachment[],
@@ -5978,19 +6219,15 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     const cleanedDraft = draftMarkdownText.trim();
     const normalizedAttachments = attachedFiles ?? [];
     const hasMessageInput = cleanedDraft.length > 0 || normalizedAttachments.length > 0;
-    if (!hasMessageInput || sendingMessage) return false;
+    if (!hasMessageInput) return false;
 
     userExplicitNewSessionRef.current = false;
-    abortActiveSse();
-    const runController = new AbortController();
-    sseAbortRef.current = runController;
-
-    const currentSessionId = activeSessionId;
-    let initialAfterSeq = 0;
-    if (currentSessionId !== undefined) {
-      initialAfterSeq = highestTraceSeqRef.current;
-    }
-    if (currentSessionId === undefined) {
+    const isBrandNewSession = activeSessionIdRef.current === undefined;
+    let targetSessionId = activeSessionIdRef.current;
+    if (targetSessionId === undefined) {
+      targetSessionId = createClientSessionId();
+      activeSessionIdRef.current = targetSessionId;
+      setActiveSessionId(targetSessionId);
       highestTraceSeqRef.current = 0;
       setTraceEvents([]);
       setTraceLatestSeq(0);
@@ -5999,8 +6236,19 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       setLoadingOlderTrace(false);
     }
 
+    let initialAfterSeq = 0;
+    if (!isBrandNewSession) {
+      initialAfterSeq = highestTraceSeqRef.current;
+    }
+
+    const activeBotSnapshot = selectedBotRef.current ?? selectedBot;
+    const targetBotArg = activeBotSnapshot?.id;
+    const targetWorkspace = activeBotSnapshot?.workspace;
+    const exclusiveHelperInfo = activeBotSnapshot?.exclusiveHelper;
+    const isRelayBoundTurn = exclusiveHelperInfo !== undefined || cleanedDraft.startsWith('@@');
+
     let overrideModel: string | undefined;
-    if (selectedModel.trim().length > 0) {
+    if (selectedModel.trim().length > 0 && exclusiveHelperInfo === undefined) {
       overrideModel = selectedModel.trim();
     }
     let attachmentsPayload: readonly types.ChatAttachment[] | undefined;
@@ -6012,169 +6260,180 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       fallbackSessionTitle = `[附件] ${normalizedAttachments[0]?.name ?? '文件'}`;
     }
 
+    pendingMsgSeqRef.current += 1;
+    const localBubbleId = `opt_${String(Date.now())}_${String(pendingMsgSeqRef.current)}`;
+    const nowTimestamp = Date.now();
+    if (pendingUserMessagesRef.current.length === 0) {
+      pendingBaselineUserCountRef.current = activeTranscriptRef.current.filter((entry) => entry.role === 'user').length;
+    }
+    const optimisticBubble: PendingUserMessageItem = {
+      localId: localBubbleId,
+      sessionId: targetSessionId,
+      text: cleanedDraft,
+      attachments: attachmentsPayload,
+      createdAt: nowTimestamp,
+      accepted: false,
+    };
+    const nextPendingList = [...pendingUserMessagesRef.current, optimisticBubble];
+    pendingUserMessagesRef.current = nextPendingList;
+    setPendingUserMessages(nextPendingList);
+
     atBottomRef.current = true;
     setShowScrollToBottom(false);
-    setSendingMessage(true);
-    setPendingUserText(cleanedDraft);
-    setPendingUserAttachments(normalizedAttachments);
-    setActiveLiveStep('正在提交消息…');
+    setActiveSessionState('running');
+    if (exclusiveHelperInfo !== undefined) {
+      setActiveMeta((prevMeta) => {
+        if (api.parseRelayPendingMeta(prevMeta.relayPending) !== undefined) return prevMeta;
+
+        return {
+          ...prevMeta,
+          relayPending: {
+            workerId: exclusiveHelperInfo.workerId,
+            displayName: exclusiveHelperInfo.displayName,
+            matchedPrefix: 'exclusive_bots',
+            forwardedAt: nowTimestamp,
+          },
+        };
+      });
+    }
+    if (!isRelayBoundTurn) {
+      setActiveLiveStep((prevStep) => prevStep ?? '已发送，等待回复…');
+    }
     window.requestAnimationFrame(() => {
       chatVirtuosoRef.current?.scrollToIndex({ index: 'LAST', align: 'end', behavior: 'smooth' });
     });
 
-    try {
-      const targetBotArg = selectedBot?.id;
-      const targetWorkspace = selectedBot?.workspace;
-      let debugFlag: boolean | undefined;
-      if (sendOptions?.debug === true) {
-        debugFlag = true;
-      }
-      let initialTraceFlag: boolean | undefined;
-      if (currentSessionId === undefined && pendingNewSessionTraceEnabledRef.current) {
-        initialTraceFlag = true;
-      }
-      const messagePayload: types.SendMessagePayload = {
-        text: cleanedDraft,
-        bot: targetBotArg,
-        from: 'web-ui',
-        workspace: targetWorkspace,
-        sessionId: currentSessionId,
-        model: overrideModel,
-        attachments: attachmentsPayload,
-        debug: debugFlag,
-        traceEnabled: initialTraceFlag,
-      };
+    let debugFlag: boolean | undefined;
+    if (sendOptions?.debug === true) {
+      debugFlag = true;
+    }
+    let initialTraceFlag: boolean | undefined;
+    if (isBrandNewSession && pendingNewSessionTraceEnabledRef.current) {
+      initialTraceFlag = true;
+      setPendingNewSessionTraceEnabled(false);
+    }
 
-      let asyncAccepted: types.SendMessageAsyncResponse | undefined;
+    const messagePayload: types.SendMessagePayload = {
+      text: cleanedDraft,
+      bot: targetBotArg,
+      from: 'web-ui',
+      workspace: targetWorkspace,
+      sessionId: targetSessionId,
+      model: overrideModel,
+      attachments: attachmentsPayload,
+      debug: debugFlag,
+      traceEnabled: initialTraceFlag,
+    };
+
+    const runHttpPost = async (): Promise<boolean> => {
+      setSubmittingPostCount((prevCount) => prevCount + 1);
       try {
-        asyncAccepted = await api.sendMessageAsync(messagePayload, runController.signal);
-      } catch (asyncError: unknown) {
-        if (runController.signal.aborted) return false;
-
-        const isUnsupportedAsync =
-          asyncError instanceof api.JimuApiError
-          && asyncError.statusCode === 404
-          && (asyncError.code === 'HTTP_404' || asyncError.code === 'FST_ERR_NOT_FOUND');
-        if (!isUnsupportedAsync) {
-          throw asyncError;
-        }
-      }
-
-      if (runController.signal.aborted) return false;
-
-      if (asyncAccepted === undefined) {
-        setActiveLiveStep('同步推理执行中…');
-        const syncResult = await api.sendMessage(messagePayload, runController.signal);
-        if (runController.signal.aborted) return true;
-
-        if (currentSessionId === undefined) {
-          setPendingNewSessionTraceEnabled(false);
-        }
-
-        activeSessionIdRef.current = syncResult.sessionId;
-        setActiveSessionId(syncResult.sessionId);
+        let asyncAccepted: types.SendMessageAsyncResponse | undefined;
         try {
-          const persistedSession = await api.fetchSession(syncResult.sessionId, runController.signal);
-          if (runController.signal.aborted) return true;
+          asyncAccepted = await api.sendMessageAsync(messagePayload);
+        } catch (asyncError: unknown) {
+          const isUnsupportedAsync =
+            asyncError instanceof api.JimuApiError
+            && asyncError.statusCode === 404
+            && (asyncError.code === 'HTTP_404' || asyncError.code === 'FST_ERR_NOT_FOUND');
+          if (!isUnsupportedAsync) {
+            throw asyncError;
+          }
+        }
 
-          applyStoredSessionRecord(persistedSession, fallbackSessionTitle, false);
-        } catch {
-          if (runController.signal.aborted) return true;
+        if (asyncAccepted === undefined) {
+          //G 兼容不支持 /api/message/async 的极早期服务端，后台回退同步端点不阻塞后续输入。
+          const syncResult = await api.sendMessage(messagePayload);
+          if (activeSessionIdRef.current === targetSessionId) {
+            try {
+              const persistedSession = await api.fetchSession(syncResult.sessionId);
+              if (activeSessionIdRef.current === targetSessionId) {
+                applyStoredSessionRecord(persistedSession, fallbackSessionTitle, false);
+              }
+            } catch {
+              applyFallbackTurnResult({
+                sessionId: syncResult.sessionId,
+                userText: cleanedDraft,
+                attachments: attachmentsPayload,
+                model: overrideModel,
+                replyText: syncResult.reply,
+                status: syncResult.status,
+                steps: syncResult.steps,
+                botName: syncResult.bot,
+                toolRecords: syncResult.toolRecords,
+              });
+            }
+          }
+          return true;
+        }
 
-          applyFallbackTurnResult({
-            sessionId: syncResult.sessionId,
-            userText: cleanedDraft,
-            attachments: attachmentsPayload,
-            model: overrideModel,
-            replyText: syncResult.reply,
-            status: syncResult.status,
-            steps: syncResult.steps,
-            botName: syncResult.bot,
-            toolRecords: syncResult.toolRecords,
+        const acceptedSessionId = asyncAccepted.sessionId;
+        if (activeSessionIdRef.current === targetSessionId) {
+          activeSessionIdRef.current = acceptedSessionId;
+          setActiveSessionId(acceptedSessionId);
+          setActiveSessionBotLabel(asyncAccepted.botName);
+          setPendingUserMessages((prevItems) => {
+            const updated = prevItems.map((item) => {
+              if (item.localId !== localBubbleId) return item;
+
+              return { ...item, sessionId: acceptedSessionId, accepted: true };
+            });
+            pendingUserMessagesRef.current = updated;
+            return updated;
           });
         }
-        return true;
-      }
 
-      if (currentSessionId === undefined) {
-        setPendingNewSessionTraceEnabled(false);
-      }
-      activeSessionIdRef.current = asyncAccepted.sessionId;
-      setActiveSessionId(asyncAccepted.sessionId);
-      setActiveSessionState('running');
-      setActiveSessionBotLabel(asyncAccepted.botName);
-      setActiveLiveStep('已受理，正在监听实时事件流…');
-      upsertLocalSession({
-        id: asyncAccepted.sessionId,
-        title: buildSessionTitle(fallbackSessionTitle),
-        botId: asyncAccepted.botId,
-        botName: asyncAccepted.botName,
-        model: overrideModel ?? selectedBot?.model ?? '',
-        workspace: targetWorkspace ?? 'default',
-        state: 'running',
-        steps: activeSteps,
-        kind: activeSessionKind,
-        channel: activeSessionChannel,
-        originSessionId: activeOriginSessionId,
-        updatedAt: Date.now(),
-      });
-
-      const donePayload = await watchSessionEventsUntilDone(
-        asyncAccepted.sessionId,
-        initialAfterSeq,
-        runController.signal,
-      );
-      if (runController.signal.aborted) return true;
-
-      try {
-        const persistedSession = await api.fetchSession(asyncAccepted.sessionId, runController.signal);
-        if (runController.signal.aborted) return true;
-
-        applyStoredSessionRecord(persistedSession, fallbackSessionTitle, false);
-      } catch {
-        if (runController.signal.aborted) return true;
-
-        applyFallbackTurnResult({
-          sessionId: asyncAccepted.sessionId,
-          userText: cleanedDraft,
-          attachments: attachmentsPayload,
-          model: overrideModel,
-          replyText: donePayload?.reply ?? donePayload?.error ?? activeReply,
-          status: donePayload?.state ?? 'done',
-          steps: donePayload?.steps ?? activeSteps,
-          botName: donePayload?.botName ?? asyncAccepted.botName,
-          toolRecords: [],
+        upsertLocalSession({
+          id: acceptedSessionId,
+          title: buildSessionTitle(fallbackSessionTitle),
+          botId: asyncAccepted.botId,
+          botName: asyncAccepted.botName,
+          model: overrideModel ?? activeBotSnapshot?.model ?? '',
+          workspace: targetWorkspace ?? 'default',
+          state: 'running',
+          steps: activeSteps,
+          kind: activeSessionKind,
+          channel: activeSessionChannel,
+          originSessionId: activeOriginSessionId,
+          updatedAt: Date.now(),
         });
-      }
-      return true;
-    } catch (sendError: unknown) {
-      if (runController.signal.aborted) return false;
 
-      void message.error(`发送失败：${sharedUi.getReadableError(sendError)}`);
-      return false;
-    } finally {
-      if (sseAbortRef.current === runController) {
-        sseAbortRef.current = null;
+        if (activeSessionIdRef.current === acceptedSessionId) {
+          ensureSessionSseWatcher(acceptedSessionId, initialAfterSeq);
+          //M 外部独占 Relay 或 @@ 点名约 10ms 落盘：温和补拉一次会话快照以即时收敛乐观气泡与 relayMessageId。
+          if (isRelayBoundTurn) {
+            scheduleQuickSessionSync(acceptedSessionId, 100);
+          }
+        }
+        return true;
+      } catch (sendError: unknown) {
+        setPendingUserMessages((prevItems) => {
+          const filtered = prevItems.filter((item) => item.localId !== localBubbleId);
+          pendingUserMessagesRef.current = filtered;
+          return filtered;
+        });
+        void message.error(`发送失败：${sharedUi.getReadableError(sendError)}`);
+        return false;
+      } finally {
+        setSubmittingPostCount((prevCount) => Math.max(0, prevCount - 1));
       }
-      if (!runController.signal.aborted) {
-        setPendingUserText(undefined);
-        setPendingUserAttachments([]);
-        setSendingMessage(false);
-        setActiveLiveStep(undefined);
-        setTraceRefreshNonce((prevNonce) => prevNonce + 1);
-        approvalAuthBlockedRef.current = false;
-        void refreshApprovals({ silent: true });
-      }
-    }
+    };
+
+    //M 仅串行化极速 HTTP POST（~5ms），确保连发多条按按下回车顺序入队，绝不等待模型或外部 AI 回复。
+    let postResultPromise: Promise<boolean> = Promise.resolve(false);
+    const prevChain = sendPostChainRef.current;
+    sendPostChainRef.current = prevChain.then(async () => {
+      postResultPromise = runHttpPost();
+      await postResultPromise;
+    });
+    await sendPostChainRef.current;
+    return postResultPromise;
   };
 
-  /** 主动停止正在运行的会话：调用 POST ./api/sessions/:id/stop 并中止当前 SSE 订阅。 */
+  /** 主动停止正在运行的内部模型会话：调用 POST ./api/sessions/:id/stop 并中止当前 SSE 订阅。 */
   const handleStopSending = react.useCallback((): void => {
     const targetSessionId = activeSessionIdRef.current;
     abortActiveSse();
-    setSendingMessage(false);
-    setPendingUserText(undefined);
-    setPendingUserAttachments([]);
     setActiveLiveStep(undefined);
 
     if (targetSessionId === undefined) {
@@ -6872,6 +7131,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const activeRelayPending = react.useMemo(() => {
     return api.parseRelayPendingMeta(activeMeta.relayPending);
   }, [activeMeta]);
+  const activeExclusiveHelper = selectedBot?.exclusiveHelper;
+  const isExternalRelaySession = activeExclusiveHelper !== undefined || activeRelayPending !== undefined;
+  const isInternalLlmRunning =
+    activeSessionId !== undefined && activeSessionState === 'running' && !isExternalRelaySession;
 
   const activeChatWorkspace = activeSessionWorkspace ?? selectedBot?.workspace;
 
@@ -6896,29 +7159,40 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       turn: turnItem,
     }));
 
-    if (pendingUserText !== undefined) {
-      let pendingAttachments: readonly types.ChatAttachment[] | undefined;
-      if (pendingUserAttachments.length > 0) {
-        pendingAttachments = pendingUserAttachments;
-      }
+    for (const pendingItem of pendingUserMessages) {
       streamItems.push({
         kind: 'pending-user',
-        id: 'pending-user-bubble',
-        text: pendingUserText,
-        attachments: pendingAttachments,
+        id: pendingItem.localId,
+        text: pendingItem.text,
+        attachments: pendingItem.attachments,
+        accepted: pendingItem.accepted,
       });
-      if (activeRelayPending === undefined) {
+    }
+
+    if (activeExclusiveHelper !== undefined) {
+      if ((pendingUserMessages.length > 0 || activeSessionState === 'running') && activeRelayPending === undefined) {
         streamItems.push({
           kind: 'pending-assistant',
-          id: 'pending-assistant-card',
-          liveStep: activeLiveStep,
-          mode: 'sending',
+          id: 'relay-pending-assistant-card',
+          mode: 'relay',
         });
       }
       return streamItems;
     }
 
-    if (activeSessionId !== undefined && activeSessionState === 'running' && activeRelayPending === undefined) {
+    if (activeRelayPending !== undefined) return streamItems;
+
+    if (pendingUserMessages.length > 0) {
+      streamItems.push({
+        kind: 'pending-assistant',
+        id: 'pending-assistant-card',
+        liveStep: activeLiveStep,
+        mode: 'sending',
+      });
+      return streamItems;
+    }
+
+    if (activeSessionId !== undefined && activeSessionState === 'running') {
       streamItems.push({
         kind: 'pending-assistant',
         id: 'running-assistant-card',
@@ -6929,8 +7203,8 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     return streamItems;
   }, [
     turnDisplayItems,
-    pendingUserText,
-    pendingUserAttachments,
+    pendingUserMessages,
+    activeExclusiveHelper,
     activeLiveStep,
     activeSessionId,
     activeSessionState,
@@ -6964,6 +7238,12 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const displayBotName = activeSessionBotLabel ?? selectedBot?.name ?? '助手';
   const displayModel = activeSessionModelLabel ?? selectedBot?.model ?? 'mock/echo';
   const displayWorkspace = activeSessionWorkspace ?? selectedBot?.workspace ?? 'default';
+  let composerPlaceholder = `给 ${displayBotName}（${selectedModel || displayModel}）发消息…`;
+  let contextPanelBotModel = displayModel;
+  if (activeExclusiveHelper !== undefined) {
+    composerPlaceholder = `给 ${displayBotName}（被 ${activeExclusiveHelper.displayName} 接管）发消息...`;
+    contextPanelBotModel = `被 ${activeExclusiveHelper.displayName} 接管`;
+  }
   const activeBotAvatar = api.resolveBotAvatarEmoji({
     botId: selectedBot?.id ?? selectedBotId,
     botName: displayBotName,
@@ -7078,7 +7358,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const upgradeReloadDecision = api.evaluateAutoReloadDecision({
     loadedVersion: loadedAppVersionRef.current,
     latestVersion: hotUpdatedVersion,
-    sending: sendingMessage,
+    sending: hasActiveInternalRun,
     tasksDirty,
     reloadScheduled: autoReloadScheduledRef.current,
   });
@@ -7334,10 +7614,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                   </>
                 )}
 
-                {activeSessionId !== undefined
-                  && activeSessionState === 'running'
-                  && activeRelayPending === undefined
-                  && activeLiveStep !== undefined && (
+                {isInternalLlmRunning && activeLiveStep !== undefined && (
                     <span className="jb-live-step-pill" title={activeLiveStep}>
                       <antdIcons.SyncOutlined spin />
                       <span className="jb-live-step-pill__text">{activeLiveStep}</span>
@@ -7427,9 +7704,16 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                         </div>
                         <div>
                           <h2 className="jb-welcome__title">开始与 {displayBotName} 对话</h2>
-                          <p className="jb-welcome__sub">
-                            当前模型：{displayModel} · 工作区：{displayWorkspace}
-                          </p>
+                          {activeExclusiveHelper !== undefined && (
+                            <p className="jb-welcome__sub">
+                              当前由外部 AI「{activeExclusiveHelper.displayName}」接管直通 · 工作区：{displayWorkspace}
+                            </p>
+                          )}
+                          {activeExclusiveHelper === undefined && (
+                            <p className="jb-welcome__sub">
+                              当前模型：{displayModel} · 工作区：{displayWorkspace}
+                            </p>
+                          )}
                         </div>
                       </div>
                       <div className="jb-starter-grid">
@@ -7493,7 +7777,8 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                               </div>
                               <div className="jb-turn__foot">
                                 <span>你</span>
-                                <span>发送中…</span>
+                                {streamItem.accepted && <span>已发送</span>}
+                                {!streamItem.accepted && <span>发送中…</span>}
                               </div>
                             </div>
                           </div>
@@ -7505,6 +7790,9 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                       let pendingTitle = `${displayBotName} 正在后台运行中…`;
                       if (streamItem.mode === 'sending') {
                         pendingTitle = `${displayBotName} 正在推理并执行工具循环…`;
+                      }
+                      if (streamItem.mode === 'relay' && activeExclusiveHelper !== undefined) {
+                        pendingTitle = `已转发给 ${activeExclusiveHelper.displayName}，可继续连续发问…`;
                       }
                       return (
                         <div className="jb-turn-vrow">
@@ -7750,7 +8038,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                   <div className="jb-relay-pending-bar__main">
                     <span className="jb-relay-pending-dot" aria-hidden="true" />
                     <span className="jb-relay-pending-bar__text">
-                      已转发给外部 AI：{api.formatRelayPendingLabel(activeRelayPending)}，等待回复中...
+                      已转发给外部 AI：{api.formatRelayPendingLabel(activeRelayPending)}，等待回复中（可继续连续发问）…
                     </span>
                   </div>
                   <div className="jb-relay-pending-bar__chips">
@@ -7774,7 +8062,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
               </div>
             )}
 
-            {/* 底部 Tiptap 富文本输入栏（含模型切换、附件上传/截图粘贴/拖拽与高度封顶） */}
+            {/* 底部 Tiptap 富文本输入栏（非阻塞无限连续发问 + 独占接管状态展示 + 附件/拖拽/语音） */}
             <div className="jb-composer-wrap" data-tour="bots-composer-stop">
               <tiptapComposer.TiptapComposer
                 composerRef={tiptapComposerRef}
@@ -7782,8 +8070,11 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                 draftKey={chatDraftKey}
                 draftIdleMs={tasksView.AUTO_SAVE_IDLE_MS}
                 botLabel={displayBotName}
-                placeholder={`给 ${displayBotName}（${selectedModel || displayModel}）发消息…`}
-                sending={sendingMessage}
+                placeholder={composerPlaceholder}
+                sending={false}
+                allowContinuousSend={true}
+                showStopButton={isInternalLlmRunning}
+                exclusiveHelper={activeExclusiveHelper}
                 modelOptions={availableModels}
                 defaultModel={selectedBot?.model ?? displayModel}
                 selectedModel={selectedModel}
@@ -7819,7 +8110,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
               activeBotId={selectedBot?.id ?? ''}
               activeBotName={displayBotName}
               activeBotAvatar={activeBotAvatar}
-              activeBotModel={displayModel}
+              activeBotModel={contextPanelBotModel}
               activeChannel={activeSessionChannel}
               activeSessionKind={activeSessionKind}
               activeSessionState={activeSessionState}

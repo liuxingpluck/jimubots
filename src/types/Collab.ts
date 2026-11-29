@@ -32,6 +32,12 @@ export interface RelayFeishuMeta {
   readonly matchedRule?: string;     /** 本条消息命中的五级路由规则标识 */
 }
 
+/** `relay.exclusive_bots` 独占机器人绑定的外部 AI 接管身份摘要。 */
+export interface RelayExclusiveHelperInfo {
+  readonly workerId: string;       /** 目标外部协同节点 workerId（如 XiaoHe / HanXin） */
+  readonly displayName: string;    /** 展示名称（如 萧何 / 韩信） */
+}
+
 /** 经 SEC-03 与 SEC-05 校验后的协同附件元数据记录。 */
 export interface RelayAttachmentRecord {
   readonly name: string;         /** 安全相对文件名 */

@@ -1533,6 +1533,33 @@ body,
   white-space: nowrap;
 }
 
+.jb-bot-item__takeover {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(45, 212, 191, 0.34);
+  background: rgba(45, 212, 191, 0.12);
+  color: var(--jb-feishu);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jb-bot-item__takeover-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--jb-feishu);
+  flex: 0 0 6px;
+}
+
 /* 按 ID 加载会话框 */
 .jb-session-lookup {
   display: flex;
@@ -3008,6 +3035,34 @@ body,
 .jb-composer__model-select option {
   background: var(--jb-bg-surface);
   color: var(--jb-text-primary);
+}
+
+.jb-composer__takeover-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  max-width: 280px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(45, 212, 191, 0.36);
+  background: rgba(45, 212, 191, 0.12);
+  color: var(--jb-feishu);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jb-composer__takeover-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--jb-feishu);
+  flex: 0 0 6px;
 }
 
 .jb-composer__debug-pill {

@@ -29,7 +29,7 @@ import type {
   StoredSessionRecord,
   ThinkingEffort,
 } from '../../types/AgentCore.ts';
-import type { RelayMessageRecord } from '../../types/Collab.ts';
+import type { RelayExclusiveHelperInfo, RelayMessageRecord } from '../../types/Collab.ts';
 import type { TraceEventItem, TraceRecordPayload } from '../../types/Trace.ts';
 import type { SwarmService } from '../collab/index.ts';
 import type { TraceService } from '../trace/index.ts';
@@ -1794,12 +1794,22 @@ export class WebApiService extends cordis.Service {
       this.closeAllSseStreams();
     });
 
-    //M 1. GET /api/bots：返回动态机器人名单（受 SEC-01 requireVerified 保护）。
+    //M 1. GET /api/bots：返回动态机器人名单（受 SEC-01 requireVerified 保护），自动附带 exclusive_bots 接管元信息。
     app.get('/api/bots', async (req) => {
       security.requireVerified(server.getRequestAuth(req));
+      const relaySvc = this.ctx.get('relay');
+      const bots = this.ctx.bots.listBots().map((botItem) => {
+        const exclusiveHelper: RelayExclusiveHelperInfo | undefined = relaySvc?.getExclusiveHelperInfo(botItem.id);
+        if (exclusiveHelper === undefined) return botItem;
+
+        return {
+          ...botItem,
+          exclusiveHelper,
+        };
+      });
       return {
-        ok: true,                           /** 请求成功标志 */
-        bots: this.ctx.bots.listBots(),     /** 配置中已注册的机器人列表 */
+        ok: true,    /** 请求成功标志 */
+        bots,        /** 配置中已注册的机器人列表（独占机器人含 exclusiveHelper） */
       };
     });
 
@@ -2125,6 +2135,10 @@ export class WebApiService extends cordis.Service {
         }
         const memSession = this.ctx.sessions.get(asyncRun.sessionId);
         const relayPending = readRelayPendingFromSessions(memSession, undefined);
+        let asyncLiveState: SessionState = memSession?.row.state ?? asyncRun.status;
+        if (asyncRun.activeCount > 0) {
+          asyncLiveState = 'running';
+        }
         summaryMap.set(asyncRun.sessionId, {
           id: asyncRun.sessionId,
           botId: asyncRun.botId,
@@ -2133,7 +2147,7 @@ export class WebApiService extends cordis.Service {
           model: memSession?.row.model ?? '',
           kind: asyncRun.kind,
           channel: asyncRun.channel,
-          state: memSession?.row.state ?? asyncRun.status,
+          state: asyncLiveState,
           steps: memSession?.row.steps ?? asyncRun.lastResult?.steps ?? 0,
           reply: memSession?.row.reply ?? asyncRun.lastResult?.reply ?? asyncRun.lastError ?? '',
           taskId: '',
@@ -2213,6 +2227,10 @@ export class WebApiService extends cordis.Service {
         }
       }
     }
+        let asyncDetailState: SessionState = memSession?.row.state ?? asyncRun.status;
+        if (asyncRun.activeCount > 0) {
+          asyncDetailState = 'running';
+        }
         await reply.code(200).send({
           ok: true,
           session: {
@@ -2221,7 +2239,7 @@ export class WebApiService extends cordis.Service {
             botName: asyncRun.botName,
             workspace: asyncRun.workspace,
             model: memSession?.row.model ?? '',
-            state: memSession?.row.state ?? asyncRun.status,
+            state: asyncDetailState,
             steps: memSession?.row.steps ?? asyncRun.lastResult?.steps ?? 0,
             reply: memSession?.row.reply ?? asyncRun.lastResult?.reply ?? asyncRun.lastError ?? '',
             transcript: memSession?.messages ?? [],
@@ -2986,13 +3004,14 @@ export class WebApiService extends cordis.Service {
    */
   private async executeAsyncMessage(runState: AsyncRunState, input: ReceiveMessageInput): Promise<void> {
     let handedOffToRelay = false;
+    let turnTerminalState: SessionState = 'done';
     try {
       const result = await this.ctx.bots.receiveMessage(input);
       if (this.disposed) return;
 
       runState.lastResult = result;
       runState.lastError = undefined;
-      runState.status = toNormalizedState(result.status);
+      turnTerminalState = toNormalizedState(result.status);
       runState.updatedAt = Date.now();
 
       if (result.status === 'running' && result.relayMessageId !== undefined) {
@@ -3004,7 +3023,7 @@ export class WebApiService extends cordis.Service {
 
         if (currentRelay !== undefined && currentRelay.state === 'replied') {
           this.pendingRelayRuns.delete(result.relayMessageId);
-          runState.status = 'done';
+          turnTerminalState = 'done';
           runState.lastResult = {
             ...result,
             ok: true,
@@ -3016,26 +3035,35 @@ export class WebApiService extends cordis.Service {
         }
         if (currentRelay === undefined || currentRelay.state === 'pending') {
           handedOffToRelay = true;
+          runState.status = 'running';
         }
       }
     } catch (error: unknown) {
       if (this.disposed) return;
 
       runState.lastError = getErrorMessage(error);
-      runState.status = 'failed';
+      turnTerminalState = 'failed';
       runState.updatedAt = Date.now();
     } finally {
       if (!handedOffToRelay) {
         runState.activeCount = Math.max(0, runState.activeCount - 1);
-        if (!this.disposed && runState.activeCount === 0) {
-          await this.finalizeStreamsForSession(runState.sessionId);
+        runState.updatedAt = Date.now();
+        if (runState.activeCount > 0) {
+          //M 同会话仍有排队中的后续轮次或待回信 Relay，保持 running 绝不提前翻转终态。
+          runState.status = 'running';
+        }
+        if (runState.activeCount === 0) {
+          runState.status = turnTerminalState;
+          if (!this.disposed) {
+            await this.finalizeStreamsForSession(runState.sessionId);
+          }
         }
       }
     }
   }
 
   /**
-   * 响应 Relay 外部 AI 回信事件：若存在挂起的异步 `@@` 运行追踪，更新终态回复并收尾全部 SSE 订阅流。
+   * 响应 Relay 外部 AI 回信事件：若存在挂起的异步 `@@` / `exclusive_bots` 运行追踪，更新终态回复并收尾全部 SSE 订阅流。
    * @param repliedMessage 已回执的协同消息记录。
    */
   private handleRelayMessageReplied(repliedMessage: RelayMessageRecord): void {
@@ -3045,7 +3073,6 @@ export class WebApiService extends cordis.Service {
     this.pendingRelayRuns.delete(repliedMessage.id);
     const prevResult = runState.lastResult;
     const replyText = repliedMessage.replyText ?? '';
-    runState.status = 'done';
     runState.lastError = undefined;
     runState.updatedAt = Date.now();
     runState.lastResult = {
@@ -3063,8 +3090,58 @@ export class WebApiService extends cordis.Service {
       relayMessageId: repliedMessage.id,
     };
     runState.activeCount = Math.max(0, runState.activeCount - 1);
-    if (!this.disposed && runState.activeCount === 0) {
-      void this.finalizeStreamsForSession(runState.sessionId);
+    if (runState.activeCount === 0) {
+      runState.status = 'done';
+      if (!this.disposed) {
+        void this.finalizeStreamsForSession(runState.sessionId);
+      }
+      return;
+    }
+
+    runState.status = 'running';
+    void this.reconcileClosedPendingRelayRuns(runState);
+  }
+
+  /**
+   * 核对同会话名下其余挂起的 Relay 协同消息：若已被 `alsoCloseIds` 批量关单，立即回收计数并在归零时收尾 SSE。
+   * @param runState 所属会话的异步运行状态引用。
+   */
+  private async reconcileClosedPendingRelayRuns(runState: AsyncRunState): Promise<void> {
+    const relaySvc = this.ctx.get('relay');
+    if (relaySvc === undefined || this.disposed) return;
+
+    const siblingRelayIds: number[] = [];
+    for (const [relayMsgId, linkedRun] of this.pendingRelayRuns.entries()) {
+      if (linkedRun === runState) {
+        siblingRelayIds.push(relayMsgId);
+      }
+    }
+    if (siblingRelayIds.length === 0) return;
+
+    let settledCount = 0;
+    for (const siblingId of siblingRelayIds) {
+      if (this.disposed || !this.pendingRelayRuns.has(siblingId)) {
+        continue;
+      }
+      try {
+        const msgRecord = await relaySvc.getMessage({ id: siblingId });
+        if (msgRecord === undefined || msgRecord.state !== 'pending') {
+          if (this.pendingRelayRuns.delete(siblingId)) {
+            settledCount += 1;
+          }
+        }
+      } catch {
+        //G 忽略单条状态核查异常，留待后续回信或轮询同步。
+      }
+    }
+
+    if (settledCount === 0 || this.disposed) return;
+
+    runState.activeCount = Math.max(0, runState.activeCount - settledCount);
+    runState.updatedAt = Date.now();
+    if (runState.activeCount === 0) {
+      runState.status = 'done';
+      await this.finalizeStreamsForSession(runState.sessionId);
     }
   }
 
@@ -3133,12 +3210,17 @@ export class WebApiService extends cordis.Service {
 
     const asyncRun = this.asyncRuns.get(sessionId);
     const currentState = session.row.state;
-    const isTerminal = TERMINAL_SESSION_STATES.has(currentState);
+    const hasQueuedAsyncSibling = asyncRun !== undefined && asyncRun.activeCount > 1;
+    let broadcastState: SessionState = currentState;
+    if (hasQueuedAsyncSibling && TERMINAL_SESSION_STATES.has(currentState)) {
+      broadcastState = 'running';
+    }
+    const isTerminal = TERMINAL_SESSION_STATES.has(broadcastState);
     const relayPending = readRelayPendingFromSessions(session, undefined) ?? null;
     const sessionPayload: SseSessionEventPayload = {
       sessionId,
-      state: currentState,
-      status: currentState,
+      state: broadcastState,
+      status: broadcastState,
       prevState,
       botId: asyncRun?.botId,
       botName: asyncRun?.botName,
@@ -3207,6 +3289,9 @@ export class WebApiService extends cordis.Service {
     }
     if (asyncRun !== undefined) {
       state = asyncRun.status;
+      if (asyncRun.activeCount > 0) {
+        state = 'running';
+      }
     }
     if (asyncRun !== undefined && asyncRun.activeCount === 0 && asyncRun.lastResult !== undefined) {
       state = asyncRun.lastResult.status;

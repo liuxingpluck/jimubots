@@ -134,6 +134,9 @@ export interface TiptapComposerProps {
   readonly botLabel?: string;                                /** 目标机器人或主体显示名 */
   readonly placeholder: string;                              /** 空输入占位提示文案 */
   readonly sending: boolean;                                 /** 是否正在提交或等待后端响应 */
+  readonly allowContinuousSend?: boolean;                    /** 是否允许非阻塞无限连续发问（永不锁死输入框与发送按钮） */
+  readonly showStopButton?: boolean;                         /** 连续发问模式下是否在发送按钮旁显示「停止」按钮（仅内部 LLM 生成中展示） */
+  readonly exclusiveHelper?: types.BotExclusiveHelperInfo;   /** 若当前 Bot 被外部 AI 独占接管，底部栏展示接管徽章替代本地模型选择器 */
   readonly disabled?: boolean;                               /** 是否禁用编辑与提交 */
   readonly syncKey?: string;                                 /** 外部正文同步主键（变更同步） */
   readonly initialContent?: string;                          /** 初始 Markdown 正文内容 */
@@ -661,6 +664,7 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
   //M 使用 ref 持有最新回调函数、草稿键、附件队列与 IME 组字标志，避免重建编辑器导致输入焦点或撤销栈丢失。
   const placeholderRef = react.useRef<string>(props.placeholder);
   const sendingRef = react.useRef<boolean>(props.sending);
+  const allowContinuousSendRef = react.useRef<boolean>(props.allowContinuousSend === true);
   const disabledRef = react.useRef<boolean>(props.disabled === true);
   const clearOnSubmitRef = react.useRef<boolean>(props.clearOnSubmit !== false);
   const allowEmptyRef = react.useRef<boolean>(props.allowEmptySubmit === true);
@@ -702,6 +706,7 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
 
   placeholderRef.current = props.placeholder;
   sendingRef.current = props.sending;
+  allowContinuousSendRef.current = props.allowContinuousSend === true;
   disabledRef.current = props.disabled === true;
   clearOnSubmitRef.current = props.clearOnSubmit !== false;
   allowEmptyRef.current = props.allowEmptySubmit === true;
@@ -766,7 +771,8 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
     setAttachments((prevList) => prevList.filter((item) => item.id !== attachmentId));
   }, []);
 
-  const isInputBlocked = props.sending || props.disabled === true;
+  const isContinuousMode = props.allowContinuousSend === true;
+  const isInputBlocked = props.disabled === true || (!isContinuousMode && props.sending);
 
   const editor = tiptapReact.useEditor({
     extensions: [
@@ -823,7 +829,10 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
       /** 拦截剪贴板截图/图片与文件粘贴并转入预览队列；粘贴纯文本时完全放行不干扰。 */
       handlePaste: (_view, event) => {
         if (!enableAttachmentsRef.current) return false;
-        if (sendingRef.current || disabledRef.current) return false;
+
+        if (disabledRef.current || (!allowContinuousSendRef.current && sendingRef.current)) {
+          return false;
+        }
 
         const clipboard = event.clipboardData;
         if (clipboard === null) return false;
@@ -863,7 +872,10 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
       /** 拦截拖拽落入编辑区的本地图片与文件，统一加入附件队列并阻止浏览器默认跳转。 */
       handleDrop: (_view, event) => {
         if (!enableAttachmentsRef.current) return false;
-        if (sendingRef.current || disabledRef.current) return false;
+
+        if (disabledRef.current || (!allowContinuousSendRef.current && sendingRef.current)) {
+          return false;
+        }
 
         const droppedFiles = event.dataTransfer?.files;
         if (droppedFiles === undefined || droppedFiles.length === 0) return false;
@@ -1302,7 +1314,7 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
   /** 提取干净 Markdown 与附件后提交：支持仅发附件不写字，失败时自动恢复文本与附件。 */
   const submitCurrentMarkdown = react.useCallback((): void => {
     if (editor === null || onSendRef.current === undefined) return;
-    if (sendingRef.current || disabledRef.current) return;
+    if (disabledRef.current || (!allowContinuousSendRef.current && sendingRef.current)) return;
 
     const markdownText = extractEditorMarkdown(editor);
     const submittedAttachments = [...attachmentsRef.current];
@@ -1503,7 +1515,8 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
     resolvedHint = props.hintText;
   }
 
-  const showModelSelector = props.onChangeModel !== undefined;
+  const hasExclusiveTakeover = props.exclusiveHelper !== undefined;
+  const showModelSelector = props.onChangeModel !== undefined && !hasExclusiveTakeover;
   const normalizedSelectedModel = (props.selectedModel ?? '').trim();
   const modelSelectOptions: string[] = [];
   const seenModels = new Set<string>();
@@ -1536,7 +1549,12 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
     || props.submitDisabled === true
     || (!hasContent && !hasAttachments && props.allowEmptySubmit !== true);
 
-  const showStopButton = props.sending && props.onStop !== undefined;
+  let showStopButton = props.sending && props.onStop !== undefined;
+  if (isContinuousMode) {
+    showStopButton = props.showStopButton === true && props.onStop !== undefined;
+  }
+  const showSendButton = props.hideSubmitButton !== true && (isContinuousMode || !showStopButton);
+  const showStopAction = props.hideSubmitButton !== true && showStopButton;
 
   return (
     <div
@@ -1700,6 +1718,16 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
             </antd.Tooltip>
           )}
 
+          {props.exclusiveHelper !== undefined && (
+            <span
+              className="jb-composer__takeover-pill"
+              title={`该机器人已由外部 AI「${props.exclusiveHelper.displayName}」（${props.exclusiveHelper.workerId}）独占接管直通`}
+            >
+              <span className="jb-composer__takeover-dot" aria-hidden="true" />
+              <span>已由 {props.exclusiveHelper.displayName} 接管（外部 AI 直通）</span>
+            </span>
+          )}
+
           {showModelSelector && (
             <select
               className="jb-composer__model-select"
@@ -1736,7 +1764,7 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
 
           <div className="jb-composer__hint">
             {props.extraFooterLeft}
-            {!showModelSelector && <span>{resolvedHint}</span>}
+            {!showModelSelector && !hasExclusiveTakeover && <span>{resolvedHint}</span>}
             {showSubmitShortcut && (
               <span className="jb-composer__shortcut">
                 Enter 发送 · Shift+Enter 换行 · 支持末尾加 #调试
@@ -1749,7 +1777,7 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
         </div>
 
         <div className="jb-composer__actions-right">
-          {props.hideSubmitButton !== true && showStopButton && (
+          {showStopAction && (
             <antd.Button
               type="primary"
               danger
@@ -1761,12 +1789,12 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
               停止
             </antd.Button>
           )}
-          {props.hideSubmitButton !== true && !showStopButton && (
+          {showSendButton && (
             <antd.Button
               type="primary"
               size="small"
               icon={<antdIcons.SendOutlined />}
-              loading={props.sending}
+              loading={!isContinuousMode && props.sending}
               disabled={submitBlocked}
               onClick={submitCurrentMarkdown}
             >

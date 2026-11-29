@@ -17,6 +17,7 @@ import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
 import type { ChatAttachment, RelayPendingMeta } from '../agent-core/Bots.ts';
+import type { RelayExclusiveHelperInfo } from '../../types/Collab.ts';
 import type {} from '../feishu/index.ts';
 import * as schema from './RelaySchema.ts';
 import type {
@@ -48,6 +49,7 @@ export type {
   RelayWorkerRow,
   RelayWorkerStatus,
 } from './RelaySchema.ts';
+export type { RelayExclusiveHelperInfo } from '../../types/Collab.ts';
 
 /** 跨中控点对点直发最大允许跳数硬上限（maxHops = 1，彻底防止乒乓死循环）。 */
 export const RELAY_MAX_HOPS = 1;
@@ -1622,6 +1624,7 @@ export class RelayService extends cordis.Service {
   private readonly feishuReplyMap = new Map<number, FeishuReplyContext>();         /** 飞书回发 LRU */
   private readonly feishuModeByChat = new Map<string, FeishuRelayModeState>();     /** 飞书直通开关 */
   private readonly relayBotMessageMap = new Map<number, RelayBotSessionLink>();    /** 会话回写索引 */
+  private readonly workerDisplayNameCache = new Map<string, string>();             /** 已注册节点展示名缓存 */
   private sweepTimer: ReturnType<typeof setInterval> | undefined;                  /** 租约巡检定时器 */
   private initialized = false;                                                     /** 初始化完成标志 */
   private toolsRegistered = false;                                                 /** 工具注册标志 */
@@ -1685,6 +1688,18 @@ export class RelayService extends cordis.Service {
       this.nextMessageId = maxStoredId + 1;
     }
 
+    //M 预热已注册外部节点展示名缓存，供 GET /api/bots 同步返回 exclusiveHelper 接管信息。
+    const existingWorkers = await this.ctx.db.findMany(schema.relayWorkersTable, {
+      limit: 200,
+    });
+    for (const workerRow of existingWorkers) {
+      const cleanId = workerRow.workerId.trim();
+      const cleanName = workerRow.displayName.trim();
+      if (cleanId.length > 0 && cleanName.length > 0) {
+        this.workerDisplayNameCache.set(cleanId, cleanName);
+      }
+    }
+
     this.registerTools();
     this.startSweepTimerIfConfigured();
     this.initialized = true;
@@ -1745,6 +1760,7 @@ export class RelayService extends cordis.Service {
     });
 
     const workerRecord = toRelayWorkerRecord(savedRow);
+    this.workerDisplayNameCache.set(workerRecord.workerId, workerRecord.displayName);
     if (!this.disposed) {
       this.ctx.emit('relay/worker-registered', workerRecord);
     }
@@ -2782,6 +2798,52 @@ export class RelayService extends cordis.Service {
     if (exclusiveRule === undefined) return undefined;
 
     return exclusiveRule.helper;
+  }
+
+  /**
+   * 查询指定前台机器人在 `relay.exclusive_bots` 中绑定的外部 AI 接管身份摘要（含 workerId 与友好中文展示名）。
+   * 展示名优先级：已注册 worker 展示名（若非裸 ID） → `relay.helpers[].title` → 内置常用别名 → 原始 workerId。
+   * @param botId 前台机器人配置 ID。
+   * @returns 命中独占接管时返回 `{ workerId, displayName }`；普通机器人返回 undefined。
+   */
+  getExclusiveHelperInfo(botId: string): RelayExclusiveHelperInfo | undefined {
+    const helperWorkerId = this.findExclusiveHelperForBot(botId);
+    if (helperWorkerId === undefined) return undefined;
+
+    const lowerTarget = helperWorkerId.toLowerCase();
+    const helperRule = this.runtimeConfig.helpersMeta.find(
+      (entry) => entry.name === helperWorkerId || entry.name.toLowerCase() === lowerTarget,
+    );
+
+    let displayName = helperWorkerId;
+    const defaultAlias = DEFAULT_WEB_MENTION_ALIASES.find(
+      (entry) =>
+        entry.workerId.toLowerCase() === lowerTarget
+        || entry.alias.toLowerCase() === lowerTarget,
+    );
+    if (defaultAlias !== undefined && defaultAlias.displayName.trim().length > 0) {
+      displayName = defaultAlias.displayName.trim();
+    }
+    if (helperRule !== undefined && helperRule.title.trim().length > 0 && helperRule.title.trim() !== helperRule.name) {
+      displayName = helperRule.title.trim();
+    }
+
+    const cachedDisplayName = this.workerDisplayNameCache.get(helperWorkerId)?.trim() ?? '';
+    if (cachedDisplayName.length > 0) {
+      const hasRicherHelperTitle =
+        cachedDisplayName === helperWorkerId
+        && helperRule !== undefined
+        && helperRule.title.trim().length > 0
+        && helperRule.title.trim() !== helperRule.name;
+      if (!hasRicherHelperTitle && (cachedDisplayName !== helperWorkerId || displayName === helperWorkerId)) {
+        displayName = cachedDisplayName;
+      }
+    }
+
+    return {
+      workerId: helperWorkerId,
+      displayName,
+    };
   }
 
   /**
