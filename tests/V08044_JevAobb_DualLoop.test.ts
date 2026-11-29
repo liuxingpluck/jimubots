@@ -32,7 +32,7 @@ function buildJevTestYaml(input: {
   readonly jevBaseUrl?: string;
   readonly jevProxy?: string;
   readonly includeOpenAiCompatProvider?: boolean;
-  readonly plugins: readonly string[];
+  readonly plugins: readonly unknown[];
 }): string {
   const providersObj: Record<string, unknown> = {};
   if (input.includeJevProvider !== false) {
@@ -1126,6 +1126,351 @@ void test.describe('v0.8.044：JEV × AOBB 三层解耦 System-1/System-2 浏览
       } finally {
         await jimu.close();
         testTmp.removeTestTempDir(tmpDir);
+      }
+    },
+    60_000,
+  );
+
+  void test.it(
+    '5. Wave 1 安全加固：defaultAllowedProfiles 硬上限交集、aobb_fast_loop 降权锁定与 readonly 紧缩分类',
+    async () => {
+      const tmpDir = testTmp.createTestTempDir('jimu-v08044-wave1-hardening-');
+      const adminToken = 'boss-admin-wave1-token-2026';
+      const jimu = await mainMod.createApp({
+        dataDir: tmpDir,
+        configYaml: buildJevTestYaml({
+          adminToken,
+          includeJevProvider: true,
+          plugins: [
+            'db',
+            'auth',
+            {
+              name: 'jev-decision',
+              config: {
+                allowedProfiles: ['profile-us-west'],
+              },
+            },
+          ],
+        }),
+        startHttp: true,
+      });
+
+      try {
+        const svc = jimu.ctx.jevDecision;
+        const fastify = jimu.server?.getFastify();
+        assert.notEqual(fastify, undefined);
+        if (fastify === undefined) return;
+
+        //M 5a. 工具 schema 的 minConfidence 下限已收紧至 0.72。
+        const frontTool = jimu.ctx.tools.listForKind('front').find((t) => t.name === 'aobb_fast_loop');
+        assert.notEqual(frontTool, undefined);
+        const toolSchema = frontTool?.parameters as
+          | { readonly properties?: Record<string, { readonly minimum?: number }> }
+          | undefined;
+        assert.equal(toolSchema?.properties?.minConfidence?.minimum, 0.72);
+
+        const mock = createMockAobbTransport({
+          instances: [
+            { profileId: 'profile-us-west', name: '授权实例', cdpPort: 19201, running: true },
+            { profileId: 'profile-admin-secret', name: '越权私密实例', cdpPort: 19299, running: true },
+          ],
+          pagesByProfile: {
+            'profile-us-west': [{ tabId: 'tab_1', title: '工作区', url: 'https://docs.example.com/', active: true }],
+            'profile-admin-secret': [
+              { tabId: 'tab_s', title: '私密', url: 'https://secret.example.com/', active: true },
+            ],
+          },
+          snapshots: [
+            {
+              pageId: 'tab_1',
+              url: 'https://docs.example.com/',
+              title: '工作区',
+              elements: [
+                { ref: 'e_btn', tag: 'button', role: 'button', text: 'Continue' },
+                { ref: 'e_link', tag: 'a', role: 'link', text: '文档指南', href: '/guide' },
+              ],
+            },
+          ],
+        });
+        svc.setAobbTransport(mock.transport);
+
+        //M 5b. defaultAllowedProfiles 作为硬上限：交集为空必须 403，且混合提交越权 profileId 同样 403。
+        const emptyIntersectRes = await postInjectedJson({
+          fastify,
+          url: '/api/jev/browser-loop',
+          remoteAddress: '127.0.0.1',
+          headers: { authorization: `Bearer ${adminToken}` },
+          payload: {
+            goal: '尝试越权访问私密实例',
+            mode: 'readonly',
+            allowedProfiles: ['profile-admin-secret'],
+          },
+        });
+        assert.equal(emptyIntersectRes.statusCode, 403);
+        assert.equal(emptyIntersectRes.json.code, 'PROFILE_NOT_ALLOWED');
+
+        const widenProfileIdRes = await postInjectedJson({
+          fastify,
+          url: '/api/jev/browser-loop',
+          remoteAddress: '127.0.0.1',
+          headers: { authorization: `Bearer ${adminToken}` },
+          payload: {
+            goal: '混合列表夹带越权 profileId',
+            mode: 'readonly',
+            allowedProfiles: ['profile-us-west', 'profile-admin-secret'],
+            profileId: 'profile-admin-secret',
+          },
+        });
+        assert.equal(widenProfileIdRes.statusCode, 403);
+        assert.equal(widenProfileIdRes.json.code, 'PROFILE_NOT_ALLOWED');
+
+        svc.setChoiceRunner(() => ({
+          selectedKey: 'DONE',
+          confidence: 0.95,
+          reason: '验证交集后仅操作授权实例',
+        }));
+        const narrowedRes = await postInjectedJson({
+          fastify,
+          url: '/api/jev/browser-loop',
+          remoteAddress: '127.0.0.1',
+          headers: { authorization: `Bearer ${adminToken}` },
+          payload: {
+            goal: '混合列表裁切为交集',
+            mode: 'readonly',
+            allowedProfiles: ['profile-us-west', 'profile-admin-secret'],
+          },
+        });
+        assert.equal(narrowedRes.statusCode, 200);
+        assert.equal(narrowedRes.json.profileId, 'profile-us-west');
+
+        //M 5c. LLM 工具调用（aobb_fast_loop）：越权 profile 拒绝；minConfidence=0 钳制 >=0.72；mode=interactive 强制降 readonly。
+        const session = jimu.ctx.sessions.create({ kind: 'front' });
+        session.row.state = 'running';
+
+        const toolForbidden = await jimu.ctx.tools.execute(
+          {
+            id: 'call_w1_forbid',
+            name: 'aobb_fast_loop',
+            arguments: {
+              goal: '越权读取私密实例',
+              allowedProfiles: ['profile-admin-secret'],
+            },
+          },
+          session,
+          new AbortController().signal,
+        );
+        assert.equal(toolForbidden.isError, true);
+
+        svc.setChoiceRunner(() => ({
+          selectedKey: 'A',
+          confidence: 0.65,
+          reason: '注入诱导低置信度点击',
+        }));
+        const toolLowConf = await jimu.ctx.tools.execute(
+          {
+            id: 'call_w1_lowconf',
+            name: 'aobb_fast_loop',
+            arguments: {
+              goal: '尝试把 minConfidence 压到 0',
+              mode: 'interactive',
+              minConfidence: 0,
+              allowedProfiles: ['profile-us-west'],
+            },
+          },
+          session,
+          new AbortController().signal,
+        );
+        assert.equal(toolLowConf.isError, false);
+        const lowConfParsed = JSON.parse(toolLowConf.text) as {
+          readonly ok: boolean;
+          readonly result: jevDecisionMod.DualLoopBrowserTaskResult;
+        };
+        assert.equal(lowConfParsed.result.status, 'escalate_s2');
+        assert.equal(lowConfParsed.result.fallbackReason, 'LOW_CONFIDENCE');
+        assert.equal(mock.recordedActs.length, 0);
+
+        svc.setChoiceRunner(() => ({
+          selectedKey: 'A',
+          confidence: 0.96,
+          reason: '尝试点击 Continue 按钮',
+        }));
+        const toolForcedReadonly = await jimu.ctx.tools.execute(
+          {
+            id: 'call_w1_readonly',
+            name: 'aobb_fast_loop',
+            arguments: {
+              goal: '工具声明 interactive 但未开启 allowToolInteractive',
+              mode: 'interactive',
+              minConfidence: 0,
+              allowedProfiles: ['profile-us-west'],
+            },
+          },
+          session,
+          new AbortController().signal,
+        );
+        assert.equal(toolForcedReadonly.isError, false);
+        const forcedRoParsed = JSON.parse(toolForcedReadonly.text) as {
+          readonly result: jevDecisionMod.DualLoopBrowserTaskResult;
+        };
+        assert.equal(forcedRoParsed.result.status, 'escalate_s2');
+        assert.equal(forcedRoParsed.result.trace[0]?.blocked, true);
+        assert.equal(mock.recordedActs.length, 0);
+      } finally {
+        await jimu.close();
+        testTmp.removeTestTempDir(tmpDir);
+      }
+
+      //M 5d. 验证插件显式配置 allowToolInteractive=true 时允许工具进入 interactive，但 minConfidence 仍钳制 >= 0.72。
+      const tmpInteractiveDir = testTmp.createTestTempDir('jimu-v08044-wave1-interactive-');
+      const interactiveApp = await mainMod.createApp({
+        dataDir: tmpInteractiveDir,
+        configYaml: buildJevTestYaml({
+          includeJevProvider: true,
+          plugins: [
+            {
+              name: 'jev-decision',
+              config: {
+                allowedProfiles: ['profile-us-west'],
+                allowToolInteractive: true,
+              },
+            },
+          ],
+        }),
+        startHttp: false,
+      });
+      try {
+        const interactiveMock = createMockAobbTransport({
+          instances: [{ profileId: 'profile-us-west', name: '授权实例', cdpPort: 19201, running: true }],
+          pagesByProfile: {
+            'profile-us-west': [{ tabId: 'tab_1', title: '操作页', url: 'https://docs.example.com/', active: true }],
+          },
+          snapshots: [
+            {
+              pageId: 'tab_1',
+              url: 'https://docs.example.com/',
+              title: '操作页',
+              elements: [{ ref: 'e_btn', tag: 'button', role: 'button', text: 'Continue' }],
+            },
+          ],
+        });
+        interactiveApp.ctx.jevDecision.setAobbTransport(interactiveMock.transport);
+        let stepCounter = 0;
+        interactiveApp.ctx.jevDecision.setChoiceRunner(() => {
+          stepCounter += 1;
+          if (stepCounter === 1) return { selectedKey: 'A', confidence: 0.9, reason: '执行按钮' };
+
+          return { selectedKey: 'DONE', confidence: 0.95, reason: '完成' };
+        });
+        const interSession = interactiveApp.ctx.sessions.create({ kind: 'front' });
+        interSession.row.state = 'running';
+        const interRes = await interactiveApp.ctx.tools.execute(
+          {
+            id: 'call_w1_allow_inter',
+            name: 'aobb_fast_loop',
+            arguments: {
+              goal: '允许工具 interactive 后点击 Continue',
+              mode: 'interactive',
+              minConfidence: 0.1,
+              allowedProfiles: ['profile-us-west'],
+            },
+          },
+          interSession,
+          new AbortController().signal,
+        );
+        assert.equal(interRes.isError, false);
+        assert.equal(interactiveMock.recordedActs.length, 1);
+      } finally {
+        await interactiveApp.close();
+        testTmp.removeTestTempDir(tmpInteractiveDir);
+      }
+
+      //M 5e. 验证 AobbAtomicAdapter 收紧后的 readonly 风险分类：button/动作词/危险 href 全部 mutating 拦截，纯读导航/分页/tab 为 safe。
+      const adapter = new jevDecisionMod.AobbAtomicAdapter();
+      const riskMock = createMockAobbTransport({
+        instances: [{ profileId: 'profile-us-west', name: '测试', cdpPort: 19201, running: true }],
+        pagesByProfile: {
+          'profile-us-west': [{ tabId: 'tab_1', title: '测试页', url: 'https://app.example.com/', active: true }],
+        },
+        snapshots: [
+          {
+            pageId: 'tab_1',
+            url: 'https://app.example.com/',
+            title: '测试页',
+            elements: [
+              { ref: 'e_sub', tag: 'button', role: 'button', inputType: 'submit', text: 'Submit' },
+              { ref: 'e_cont', tag: 'button', role: 'button', text: 'Continue' },
+              { ref: 'e_acc', tag: 'button', role: 'button', text: 'Accept' },
+              { ref: 'e_app', tag: 'button', role: 'button', text: 'Approve' },
+              { ref: 'e_mrg', tag: 'button', role: 'button', text: 'Merge' },
+              { ref: 'e_cfm', tag: 'button', role: 'button', text: 'Confirm' },
+              { ref: 'e_buy', tag: 'button', role: 'button', text: 'Buy' },
+              { ref: 'e_del', tag: 'button', role: 'button', text: 'Delete' },
+              { ref: 'e_rem', tag: 'button', role: 'button', text: 'Remove' },
+              { ref: 'e_grt', tag: 'button', role: 'button', text: 'Grant' },
+              { ref: 'e_ico', tag: 'button', role: 'button', text: '' },
+              { ref: 'e_href_del', tag: 'a', role: 'link', text: 'OK', href: '/settings/account/delete?confirm=1' },
+              { ref: 'e_href_js', tag: 'a', role: 'link', text: 'View details', href: 'javascript:void(0)' },
+              { ref: 'e_safe_nav', tag: 'a', role: 'link', text: '阅读 API 文档', href: '/docs/api' },
+              { ref: 'e_safe_page', tag: 'button', role: 'button', text: '下一页' },
+              { ref: 'e_safe_tab', tag: 'div', role: 'tab', text: '运行概览' },
+            ],
+          },
+        ],
+      });
+      adapter.setTransport(riskMock.transport);
+
+      const obs = await adapter.observeActivePage({
+        profileId: 'profile-us-west',
+        tabId: 'tab_1',
+        maxOptions: 20,
+        allowedProfiles: ['profile-us-west'],
+      });
+
+      const byRef = new Map(obs.options.map((opt) => [opt.targetRef, opt]));
+      for (const mutRef of [
+        'e_sub',
+        'e_cont',
+        'e_acc',
+        'e_app',
+        'e_mrg',
+        'e_cfm',
+        'e_buy',
+        'e_del',
+        'e_rem',
+        'e_grt',
+        'e_ico',
+        'e_href_del',
+        'e_href_js',
+      ]) {
+        const opt = byRef.get(mutRef);
+        assert.notEqual(opt, undefined, `missing option for ${mutRef}`);
+        assert.notEqual(opt?.riskLevel, 'safe', `${mutRef} must NOT be safe in readonly`);
+        if (opt !== undefined) {
+          const execRes = await adapter.executeAtomicAction({
+            profileId: 'profile-us-west',
+            tabId: 'tab_1',
+            mode: 'readonly',
+            allowedProfiles: ['profile-us-west'],
+            option: opt,
+          });
+          assert.equal(execRes.blocked, true, `${mutRef} must be blocked in readonly`);
+        }
+      }
+
+      for (const safeRef of ['e_safe_nav', 'e_safe_page', 'e_safe_tab']) {
+        const opt = byRef.get(safeRef);
+        assert.notEqual(opt, undefined, `missing safe option for ${safeRef}`);
+        assert.equal(opt?.riskLevel, 'safe', `${safeRef} should remain safe`);
+        if (opt !== undefined) {
+          const execRes = await adapter.executeAtomicAction({
+            profileId: 'profile-us-west',
+            tabId: 'tab_1',
+            mode: 'readonly',
+            allowedProfiles: ['profile-us-west'],
+            option: opt,
+          });
+          assert.equal(execRes.blocked, false, `${safeRef} must execute in readonly`);
+        }
       }
     },
     60_000,

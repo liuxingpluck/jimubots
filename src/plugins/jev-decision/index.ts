@@ -68,6 +68,13 @@ export interface MountJevDecisionInput {
 interface JevDecisionPluginConfig {
   readonly aobbBaseUrl?: string;                         /** 可选 AOBB 本机控制端口基址 */
   readonly defaultAllowedProfiles: readonly string[];    /** 可选默认授权 AOBB 实例白名单 */
+  readonly allowToolInteractive: boolean;                /** 是否显式允许 LLM 工具调用开启 interactive 模式 */
+}
+
+/** `parseBrowserLoopPayload` 调用来源与权限控制选项。 */
+interface ParseBrowserLoopOptions {
+  readonly fromTool: boolean;                /** 是否来自 LLM 工具调用（aobb_fast_loop） */
+  readonly allowToolInteractive: boolean;    /** 插件配置是否显式授权工具使用 interactive 模式 */
 }
 
 /** HTTP 请求体大小硬上限（512 KiB）。 */
@@ -81,6 +88,7 @@ const JEV_ROUTE_BODY_LIMIT = 512 * 1024;
 function parseJevPluginConfig(rawConfig: unknown): JevDecisionPluginConfig {
   let aobbBaseUrl: string | undefined;
   const defaultAllowedProfiles: string[] = [];
+  let allowToolInteractive = false;
 
   if (checks.isRecord(rawConfig)) {
     const rawUrl = rawConfig.aobbBaseUrl ?? rawConfig.aobb_base_url;
@@ -95,11 +103,15 @@ function parseJevPluginConfig(rawConfig: unknown): JevDecisionPluginConfig {
         }
       }
     }
+    if (rawConfig.allowToolInteractive === true || rawConfig.allow_tool_interactive === true) {
+      allowToolInteractive = true;
+    }
   }
 
   return {
     ...(aobbBaseUrl !== undefined && { aobbBaseUrl }),
     defaultAllowedProfiles,
+    allowToolInteractive,
   };
 }
 
@@ -188,8 +200,8 @@ function parseHttpChoicePayload(rawBody: unknown): JevChoiceRequest {
 
   let minConfidence: number | undefined;
   if (rawBody.minConfidence !== undefined) {
-    if (typeof rawBody.minConfidence !== 'number') {
-      throw new jevChoiceMod.JevChoiceError(400, 'BAD_INPUT', 'minConfidence 必须为数值');
+    if (typeof rawBody.minConfidence !== 'number' || !Number.isFinite(rawBody.minConfidence)) {
+      throw new jevChoiceMod.JevChoiceError(400, 'BAD_INPUT', 'minConfidence 必须为有限数值');
     }
     minConfidence = rawBody.minConfidence;
   }
@@ -209,13 +221,17 @@ function parseHttpChoicePayload(rawBody: unknown): JevChoiceRequest {
 
 /**
  * 校验并提取来自 HTTP 请求体或 Agent 工具调用的 `DualLoopBrowserTaskInput` 载荷。
+ * 当插件配置了非空 `defaultProfiles` 时作为硬上限，任何 caller 传入的 `allowedProfiles` 必须求交集（交集为空直接 403）；
+ * 来自 LLM 工具调用时强制 `minConfidence >= 0.72` 且强制 `mode: 'readonly'`（除非配置显式开启 `allowToolInteractive`）。
  * @param rawBody 原始参数对象。
- * @param defaultProfiles 插件配置中可选的兜底白名单。
+ * @param defaultProfiles 插件配置中可选的白名单硬上限。
+ * @param options 调用来源与交互权限选项。
  * @returns 校验通过的 `DualLoopBrowserTaskInput`。
  */
 function parseBrowserLoopPayload(
   rawBody: unknown,
   defaultProfiles: readonly string[],
+  options: ParseBrowserLoopOptions,
 ): DualLoopBrowserTaskInput {
   if (!checks.isRecord(rawBody)) {
     throw new jevChoiceMod.JevChoiceError(400, 'BAD_INPUT', '请求载荷必须为 JSON 对象');
@@ -231,20 +247,50 @@ function parseBrowserLoopPayload(
     }
     mode = rawBody.mode;
   }
+  //G 来自 LLM 工具调用时，除非插件配置显式开启 allowToolInteractive，否则强制降级为 readonly 只读安全锁。
+  if (options.fromTool && !options.allowToolInteractive) {
+    mode = 'readonly';
+  }
 
-  let allowedProfiles: string[] = [...defaultProfiles];
+  const ceilingProfiles: string[] = [];
+  const ceilingSet = new Set<string>();
+  for (const cfgEntry of defaultProfiles) {
+    const cleanCfg = cfgEntry.trim();
+    if (cleanCfg.length > 0 && !ceilingSet.has(cleanCfg)) {
+      ceilingSet.add(cleanCfg);
+      ceilingProfiles.push(cleanCfg);
+    }
+  }
+
+  let allowedProfiles: string[] = [...ceilingProfiles];
   if (rawBody.allowedProfiles !== undefined) {
     if (!Array.isArray(rawBody.allowedProfiles)) {
       throw new aobbMod.AobbAdapterError(400, 'BAD_INPUT', 'allowedProfiles 必须为字符串数组');
     }
-    allowedProfiles = [];
+    const requestedProfiles: string[] = [];
+    const seenRequested = new Set<string>();
     for (const entry of rawBody.allowedProfiles) {
       if (typeof entry !== 'string') {
         throw new aobbMod.AobbAdapterError(400, 'BAD_INPUT', 'allowedProfiles 数组元素必须为字符串');
       }
-      if (entry.trim().length > 0) {
-        allowedProfiles.push(entry.trim());
+      const cleanEntry = entry.trim();
+      if (cleanEntry.length > 0 && !seenRequested.has(cleanEntry)) {
+        seenRequested.add(cleanEntry);
+        requestedProfiles.push(cleanEntry);
       }
+    }
+    if (ceilingSet.size > 0) {
+      allowedProfiles = requestedProfiles.filter((entry) => ceilingSet.has(entry));
+      if (allowedProfiles.length === 0) {
+        throw new aobbMod.AobbAdapterError(
+          403,
+          'PROFILE_NOT_ALLOWED',
+          '请求的 allowedProfiles 与插件配置白名单交集为空，已拒绝访问',
+        );
+      }
+    }
+    if (ceilingSet.size === 0) {
+      allowedProfiles = requestedProfiles;
     }
   }
 
@@ -306,10 +352,14 @@ function parseBrowserLoopPayload(
 
   let minConfidence: number | undefined;
   if (rawBody.minConfidence !== undefined) {
-    if (typeof rawBody.minConfidence !== 'number') {
-      throw new jevChoiceMod.JevChoiceError(400, 'BAD_INPUT', 'minConfidence 必须为数值');
+    if (typeof rawBody.minConfidence !== 'number' || !Number.isFinite(rawBody.minConfidence)) {
+      throw new jevChoiceMod.JevChoiceError(400, 'BAD_INPUT', 'minConfidence 必须为有限数值');
     }
     minConfidence = rawBody.minConfidence;
+  }
+  //G 来自 LLM 工具调用时，禁止通过 prompt 注入把最低置信度压低到 0.72 以下。
+  if (options.fromTool && (minConfidence === undefined || minConfidence < jevChoiceMod.DEFAULT_JEV_MIN_CONFIDENCE)) {
+    minConfidence = jevChoiceMod.DEFAULT_JEV_MIN_CONFIDENCE;
   }
 
   let maxOptions: number | undefined;
@@ -343,7 +393,8 @@ export class JevDecisionService extends cordis.Service {
   readonly choiceEngine: jevChoiceMod.JevChoiceEngine;           /** Layer 1 独立多选快决策引擎 */
   readonly aobbAdapter: aobbMod.AobbAtomicAdapter;               /** Layer 2 纯原子 AOBB 浏览器适配器 */
   readonly orchestrator: dualLoopMod.DualLoopOrchestrator;       /** Layer 3 System-1/System-2 双环编排器 */
-  private readonly defaultAllowedProfiles: readonly string[];    /** 可选默认配置白名单 */
+  private readonly defaultAllowedProfiles: readonly string[];    /** 可选默认配置白名单硬上限 */
+  private readonly allowToolInteractive: boolean;                /** 是否显式授权工具使用 interactive 模式 */
   private toolsRegistered = false;                               /** 幂等工具注册标志 */
 
   /**
@@ -355,6 +406,7 @@ export class JevDecisionService extends cordis.Service {
     super(ctx, 'jevDecision');
     const pluginCfg = parseJevPluginConfig(rawConfig);
     this.defaultAllowedProfiles = pluginCfg.defaultAllowedProfiles;
+    this.allowToolInteractive = pluginCfg.allowToolInteractive;
 
     this.choiceEngine = new jevChoiceMod.JevChoiceEngine(ctx);
     this.aobbAdapter = new aobbMod.AobbAtomicAdapter({
@@ -470,12 +522,13 @@ export class JevDecisionService extends cordis.Service {
           mode: {
             type: 'string',
             enum: ['readonly', 'interactive'],
-            description: '安全执行模式：readonly 硬禁写与输入；interactive 允许可撤销交互（默认 readonly）',
+            description:
+              '安全执行模式：readonly 硬禁写与输入；interactive 需插件显式配置 allowToolInteractive=true，否则强制 readonly',
           },
           allowedProfiles: {
             type: 'array',
             items: { type: 'string' },
-            description: '允许操控的已开 AOBB 配置白名单（如 profile-us-west）',
+            description: '允许操控的已开 AOBB 配置白名单（受插件配置白名单硬上限交集约束）',
           },
           maxSteps: {
             type: 'integer',
@@ -496,9 +549,9 @@ export class JevDecisionService extends cordis.Service {
           },
           minConfidence: {
             type: 'number',
-            minimum: 0,
+            minimum: jevChoiceMod.DEFAULT_JEV_MIN_CONFIDENCE,
             maximum: 1,
-            description: '快决策最低放行置信度（默认 0.72）',
+            description: '快决策最低放行置信度（工具路径硬下限 0.72）',
           },
         },
         required: ['goal', 'allowedProfiles'],
@@ -508,7 +561,10 @@ export class JevDecisionService extends cordis.Service {
       sessionKinds: ['front', 'work', 'background'],
       /** 执行 aobb_fast_loop 工具调用。 */
       run: async (args, _session, signal) => {
-        const parsedLoopInput = parseBrowserLoopPayload(args, this.defaultAllowedProfiles);
+        const parsedLoopInput = parseBrowserLoopPayload(args, this.defaultAllowedProfiles, {
+          fromTool: true,
+          allowToolInteractive: this.allowToolInteractive,
+        });
         const loopResult = await this.runBrowserLoop({
           ...parsedLoopInput,
           signal,
@@ -590,7 +646,10 @@ export class JevDecisionService extends cordis.Service {
 
       let parsedLoopInput: DualLoopBrowserTaskInput;
       try {
-        parsedLoopInput = parseBrowserLoopPayload(req.body, this.defaultAllowedProfiles);
+        parsedLoopInput = parseBrowserLoopPayload(req.body, this.defaultAllowedProfiles, {
+          fromTool: false,
+          allowToolInteractive: true,
+        });
       } catch (err: unknown) {
         if (err instanceof jevChoiceMod.JevChoiceError || err instanceof aobbMod.AobbAdapterError) {
           await reply.code(err.statusCode).send({ ok: false, code: err.code, error: err.message });

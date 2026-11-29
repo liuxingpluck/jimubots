@@ -167,10 +167,15 @@ bunTest.describe('V08044 macOS 适配、零泄露导出与 CI 工作流验收', 
       const leakedLines = [
         `win_root=${['F:', 'ai' + 'data', 'source'].join('\\')}`,
         `win_home=${['C:', 'Users', 'devhost', 'notes.txt'].join('\\')}`,
+        `win_cjk_home=${['C:', 'Users', '张三', 'notes.txt'].join('\\')}`,
+        `mac_home=${['', 'Users', 'alice', 'workspace'].join('/')}`,
         `linux_home=${['', 'home', 'devhost', 'work'].join('/')}`,
         `lan_host=http://${['192', '168', '200', '130'].join('.')}:30186`,
         `dsh_ca=${['dsh-desktop', 'ca'].join('-')}`,
         `gh_tok=${['ghp', 'AbCdEfGhIjKlMnOpQrSt123456'].join('_')}`,
+        `gh_pat=${['github', 'pat', '11XYZ9876543210RealProdToken'].join('_')}`,
+        `aws_ak=${['AKIA', 'IOSFODNN7EXAMPLE'].join('')}`,
+        `json_api_key={"${['api', 'key'].join('_')}": "${['liveProdKey', '998877665544'].join('')}"}`,
         `model_key=${['sk', 'projRealLeakToken9988776655'].join('-')}`,
         ['-----BEGIN', ' RSA PRIVATE KEY-----'].join(''),
       ].join('\n');
@@ -180,13 +185,28 @@ bunTest.describe('V08044 macOS 适配、零泄露导出与 CI 工作流验收', 
       const ruleIds = new Set(leakyScan.hits.map((hit) => hit.ruleId));
       assert.equal(ruleIds.has('host-aidata-path'), true);
       assert.equal(ruleIds.has('host-win-user-path'), true);
+      assert.equal(ruleIds.has('host-mac-user-path'), true);
       assert.equal(ruleIds.has('host-linux-user-path'), true);
       assert.equal(ruleIds.has('internal-lan-subnet'), true);
       assert.equal(ruleIds.has('internal-dsh-ca'), true);
       assert.equal(ruleIds.has('secret-ghp-token'), true);
+      assert.equal(ruleIds.has('secret-github-pat'), true);
+      assert.equal(ruleIds.has('secret-aws-access-key'), true);
+      assert.equal(ruleIds.has('secret-api-key-assignment'), true);
       assert.equal(ruleIds.has('secret-sk-key'), true);
       assert.equal(ruleIds.has('secret-private-key'), true);
       assert.equal(leakyScan.hits.every((hit) => hit.line >= 1), true);
+
+      //M 验证排除占位用户名（macOS runner/Shared/example/user、Windows Public/Default）不误报。
+      const safeUserDir = path.join(sandboxDir, 'safe-user-paths');
+      const safeUserLines = [
+        ['', 'Users', 'runner', 'work', 'jimubots'].join('/'),
+        ['', 'Users', 'Shared', 'cache', 'tool'].join('/'),
+        ['C:', 'Users', 'Public', 'Documents'].join('\\'),
+      ].join('\n');
+      writeTreeFile({ rootDir: safeUserDir, relativePath: 'docs/ci.md', content: safeUserLines });
+      const safeUserScan = exportScript.scanDirectoryForLeaks({ rootDir: safeUserDir });
+      assert.equal(safeUserScan.hits.length, 0);
     });
   });
 
@@ -286,6 +306,100 @@ bunTest.describe('V08044 macOS 适配、零泄露导出与 CI 工作流验收', 
     //G 工作流自身通过零泄露扫描，确保零硬编码密钥或内网路径。
     withTempDir('workflow-leak-check', (sandboxDir) => {
       writeTreeFile({ rootDir: sandboxDir, relativePath: '.github/workflows/build-macos.yml', content: rawYaml });
+      const scan = exportScript.scanDirectoryForLeaks({ rootDir: sandboxDir, allowSyntheticFixtures: false });
+      assert.equal(scan.hits.length, 0);
+    });
+  });
+
+  bunTest.test('6. Export_Clean_Release --out 拒绝根目录、源目录、父目录及内部子目录以防误删', () => {
+    withTempDir('export-out-guard', (sandboxDir) => {
+      const parentGuardFile = path.join(sandboxDir, 'keep-parent.txt');
+      fs.writeFileSync(parentGuardFile, 'parent-must-survive', 'utf8');
+
+      const fakeRepo = path.join(sandboxDir, 'repo');
+      writeTreeFile({ rootDir: fakeRepo, relativePath: 'src/Main.ts', content: 'export const ok = 1;\n' });
+      writeTreeFile({ rootDir: fakeRepo, relativePath: 'cache/keep.txt', content: 'keep\n' });
+
+      const unsafeOutDirs: readonly string[] = [
+        path.parse(fakeRepo).root,
+        sandboxDir,
+        fakeRepo,
+        path.join(fakeRepo, 'src'),
+        path.join(fakeRepo, 'cache', 'clean-out'),
+      ];
+      for (const badOut of unsafeOutDirs) {
+        assert.throws(() => {
+          exportScript.exportCleanRelease({ sourceDir: fakeRepo, outDir: badOut });
+        }, /安全拦截/u);
+      }
+
+      assert.equal(fs.readFileSync(parentGuardFile, 'utf8'), 'parent-must-survive');
+      assert.equal(fs.existsSync(path.join(fakeRepo, 'src/Main.ts')), true);
+      assert.equal(fs.existsSync(path.join(fakeRepo, 'cache/keep.txt')), true);
+    });
+  });
+
+  bunTest.test('7. .github/workflows/release.yml 最小权限、无凭证持久化、tag 防注入及安全发布策略校验', () => {
+    const releaseWorkflowPath = path.join(REPO_ROOT, '.github', 'workflows', 'release.yml');
+    assert.equal(fs.existsSync(releaseWorkflowPath), true, '缺少 .github/workflows/release.yml');
+
+    const rawYaml = fs.readFileSync(releaseWorkflowPath, 'utf8');
+    const parsed = yaml.parse(rawYaml) as {
+      readonly on?: {
+        readonly workflow_dispatch?: {
+          readonly inputs?: { readonly publish_release?: { readonly default?: unknown } };
+        };
+      };
+      readonly permissions?: { readonly contents?: unknown };
+      readonly jobs?: Readonly<
+        Record<
+          string,
+          {
+            readonly permissions?: { readonly contents?: unknown };
+            readonly steps?: ReadonlyArray<{
+              readonly id?: string;
+              readonly uses?: string;
+              readonly with?: Readonly<Record<string, unknown>>;
+              readonly env?: Readonly<Record<string, unknown>>;
+              readonly run?: string;
+            }>;
+          }
+        >
+      >;
+    };
+
+    assert.equal(parsed.permissions?.contents, 'read');
+    assert.equal(parsed.on?.workflow_dispatch?.inputs?.publish_release?.default, false);
+
+    const jobs = parsed.jobs ?? {};
+    for (const [jobId, jobSpec] of Object.entries(jobs)) {
+      if (jobId === 'publish-release') {
+        assert.equal(jobSpec.permissions?.contents, 'write');
+      }
+      if (jobId !== 'publish-release') {
+        assert.equal(jobSpec.permissions?.contents, undefined);
+      }
+      for (const step of jobSpec.steps ?? []) {
+        if (typeof step.uses === 'string' && step.uses.startsWith('actions/checkout@')) {
+          assert.equal(step.with?.['persist-credentials'], false, `${jobId} checkout must disable persist-credentials`);
+        }
+      }
+    }
+
+    const metaStep = jobs['quality-gate']?.steps?.find((step) => step.id === 'meta');
+    assert.notEqual(metaStep, undefined);
+    assert.equal(metaStep?.env?.INPUT_RELEASE_TAG, '${{ inputs.release_tag }}');
+    assert.equal(metaStep?.run?.includes('${{ inputs.release_tag }}'), false);
+    assert.equal(metaStep?.run?.includes('^v[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z.-]+)?$'), true);
+
+    const ghReleaseStep = jobs['publish-release']?.steps?.find(
+      (step) => typeof step.uses === 'string' && step.uses.startsWith('softprops/action-gh-release@'),
+    );
+    assert.notEqual(ghReleaseStep, undefined);
+    assert.equal(ghReleaseStep?.with?.target_commitish, '${{ github.sha }}');
+
+    withTempDir('release-wf-leak-check', (sandboxDir) => {
+      writeTreeFile({ rootDir: sandboxDir, relativePath: '.github/workflows/release.yml', content: rawYaml });
       const scan = exportScript.scanDirectoryForLeaks({ rootDir: sandboxDir, allowSyntheticFixtures: false });
       assert.equal(scan.hits.length, 0);
     });

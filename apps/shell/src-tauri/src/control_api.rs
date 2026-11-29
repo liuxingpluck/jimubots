@@ -191,7 +191,9 @@ impl Drop for ControlApiHandle {
 pub struct ControlHttpRequest {
     pub method: String,
     pub path: String,
+    pub host: Option<String>,
     pub origin: Option<String>,
+    pub sec_fetch_site: Option<String>,
     pub body: String,
 }
 
@@ -442,6 +444,48 @@ pub fn is_loopback_peer(addr: &SocketAddr) -> bool {
     addr.ip().is_loopback()
 }
 
+fn is_valid_host_port_suffix(suffix: &str) -> bool {
+    let Some(port_str) = suffix.strip_prefix(':') else {
+        return false;
+    };
+    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    port_str.parse::<u16>().map(|p| p > 0).unwrap_or(false)
+}
+
+/// 严格校验 `Host` 请求头白名单（仅放行 `127.0.0.1`、`localhost`、`[::1]` 及可选有效 `:port`），阻断 DNS rebinding。
+pub fn is_allowed_loopback_host(raw_host: &str) -> bool {
+    let trimmed = raw_host.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '@' | '/' | '\\' | '?' | '#'))
+    {
+        return false;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(after_bracket) = lower.strip_prefix("[::1]") {
+        return after_bracket.is_empty() || is_valid_host_port_suffix(after_bracket);
+    }
+    if let Some((host, port_str)) = lower.split_once(':') {
+        if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        let port_ok = port_str.parse::<u16>().map(|p| p > 0).unwrap_or(false);
+        return port_ok && (host == "127.0.0.1" || host == "localhost");
+    }
+    lower == "127.0.0.1" || lower == "localhost"
+}
+
+/// 判断 `Sec-Fetch-Site` 请求头是否标明来自跨站请求（`cross-site`）。
+pub fn is_cross_site_fetch(raw_sec_fetch_site: &str) -> bool {
+    raw_sec_fetch_site
+        .split(',')
+        .any(|part| part.trim().eq_ignore_ascii_case("cross-site"))
+}
+
 /// 校验控制 API 请求携带的 `Origin` 是否属于受信任的 JimuBots 壳子或主服务源（防止外链页 CSRF）。
 pub fn is_trusted_shell_origin(raw_origin: &str, server_port: u16) -> bool {
     let norm = raw_origin.trim().trim_end_matches('/').to_ascii_lowercase();
@@ -474,7 +518,7 @@ fn normalize_request_path(target: &str) -> String {
     }
 }
 
-/// 解析 HTTP/1.1 请求头，提取规范化后的请求方法、路径与可选 `Origin` 头。
+/// 解析 HTTP/1.1 请求头，提取规范化后的请求方法、路径、`Host`、`Origin` 与 `Sec-Fetch-Site` 头。
 pub fn parse_http_request(raw_head: &[u8]) -> Result<ControlHttpRequest, &'static str> {
     let text = String::from_utf8_lossy(raw_head);
     let mut lines = text.lines();
@@ -492,15 +536,40 @@ pub fn parse_http_request(raw_head: &[u8]) -> Result<ControlHttpRequest, &'stati
         return Err("invalid_request_line");
     }
 
-    let mut origin = None;
+    let mut host: Option<String> = None;
+    let mut origin: Option<String> = None;
+    let mut sec_fetch_site: Option<String> = None;
     for header_line in lines {
         if let Some((name, val)) = header_line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("origin") {
-                let cleaned = val.trim();
-                if !cleaned.is_empty() && !cleaned.contains(['\r', '\n', '\0']) {
-                    origin = Some(cleaned.to_string());
+            let cleaned_name = name.trim();
+            let cleaned_val = val.trim();
+            if cleaned_val.contains(['\r', '\n', '\0']) {
+                continue;
+            }
+            if cleaned_name.eq_ignore_ascii_case("host") {
+                if host.is_some() {
+                    return Err("duplicate_host");
                 }
-                break;
+                if !cleaned_val.is_empty() {
+                    host = Some(cleaned_val.to_string());
+                }
+            } else if cleaned_name.eq_ignore_ascii_case("origin") {
+                if origin.is_some() {
+                    return Err("duplicate_origin");
+                }
+                if !cleaned_val.is_empty() {
+                    origin = Some(cleaned_val.to_string());
+                }
+            } else if cleaned_name.eq_ignore_ascii_case("sec-fetch-site") && !cleaned_val.is_empty() {
+                match sec_fetch_site {
+                    Some(ref mut prev) => {
+                        prev.push(',');
+                        prev.push_str(cleaned_val);
+                    }
+                    None => {
+                        sec_fetch_site = Some(cleaned_val.to_string());
+                    }
+                }
             }
         }
     }
@@ -508,7 +577,9 @@ pub fn parse_http_request(raw_head: &[u8]) -> Result<ControlHttpRequest, &'stati
     Ok(ControlHttpRequest {
         method: method.to_ascii_uppercase(),
         path: normalize_request_path(target),
+        host,
         origin,
+        sec_fetch_site,
         body: String::new(),
     })
 }
@@ -563,7 +634,8 @@ pub fn route_request(method: &str, path: &str) -> ControlRoute {
     }
 }
 
-/// 统一执行对端回环校验、受信任 Origin 校验、路由分派与控制响应生成；返回 `(响应, 是否触发延迟优雅退出)`。
+/// 统一执行对端回环校验、Host 白名单校验、Sec-Fetch-Site 跨站拦截、受信任 Origin 校验、路由分派与响应生成；
+/// 返回 `(响应, 是否触发延迟优雅退出)`。
 pub fn dispatch_for_peer(
     peer_addr: &SocketAddr,
     req: &ControlHttpRequest,
@@ -574,6 +646,27 @@ pub fn dispatch_for_peer(
             ControlHttpResponse::error(403, "Forbidden", "forbidden"),
             false,
         );
+    }
+
+    let host_ok = req
+        .host
+        .as_deref()
+        .map(is_allowed_loopback_host)
+        .unwrap_or(false);
+    if !host_ok {
+        return (
+            ControlHttpResponse::error(403, "Forbidden", "forbidden_host"),
+            false,
+        );
+    }
+
+    if let Some(ref fetch_site) = req.sec_fetch_site {
+        if is_cross_site_fetch(fetch_site) {
+            return (
+                ControlHttpResponse::error(403, "Forbidden", "forbidden_cross_site"),
+                false,
+            );
+        }
     }
 
     let server_port = (ctx.callbacks.server_port)();
@@ -1111,7 +1204,9 @@ mod tests {
         let req = ControlHttpRequest {
             method: "POST".to_string(),
             path: "/shell/shutdown".to_string(),
+            host: Some("127.0.0.1:30185".to_string()),
             origin: None,
+            sec_fetch_site: None,
             body: String::new(),
         };
         let (resp, should_shutdown) = dispatch_for_peer(&lan_v4, &req, &ctx);
@@ -1593,6 +1688,115 @@ mod tests {
         assert_eq!(status, 405);
 
         assert_eq!(captured.lock().expect("lock captured").len(), 1);
+        drop(handle);
+    }
+
+    #[test]
+    fn host_allowlist_and_sec_fetch_site_block_dns_rebinding_and_csrf() {
+        assert!(is_allowed_loopback_host("127.0.0.1:30185"));
+        assert!(is_allowed_loopback_host("127.0.0.1"));
+        assert!(is_allowed_loopback_host("localhost:30185"));
+        assert!(is_allowed_loopback_host("LOCALHOST"));
+        assert!(is_allowed_loopback_host("[::1]:30185"));
+        assert!(is_allowed_loopback_host("[::1]"));
+
+        assert!(!is_allowed_loopback_host("evil.com:30185"));
+        assert!(!is_allowed_loopback_host("127.0.0.1.evil.com:30185"));
+        assert!(!is_allowed_loopback_host("127.0.0.1:0"));
+        assert!(!is_allowed_loopback_host("127.0.0.1:abc"));
+        assert!(!is_allowed_loopback_host(""));
+        assert!(!is_allowed_loopback_host("192.168.1.10:30185"));
+
+        let reload_hits = Arc::new(AtomicUsize::new(0));
+        let handle = try_start_control_api(
+            0,
+            ControlCallbacks {
+                shell_version: "0.8.046".to_string(),
+                server_port: Arc::new(|| 30186),
+                on_reload: {
+                    let c = Arc::clone(&reload_hits);
+                    Arc::new(move || {
+                        c.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+                on_shutdown: Arc::new(|| {}),
+                on_notify: Arc::new(|_| true),
+                on_open_window: Arc::new(|_| OpenWindowOutcome {
+                    ok: true,
+                    label: None,
+                    kind: None,
+                    url: None,
+                    reused: None,
+                    reason: None,
+                }),
+                on_theme: Arc::new(|p| ThemeOutcome {
+                    ok: true,
+                    theme: p.theme,
+                    backdrop: p.backdrop,
+                    applied: "fallback".to_string(),
+                    degraded: false,
+                    changed: false,
+                    forced: None,
+                    reason: None,
+                }),
+            },
+        )
+        .expect("start control api for host & sec-fetch-site test");
+
+        let port = handle.port();
+
+        // 1. 合法 Host: 127.0.0.1:30185 / localhost / [::1] + same-site 正常放行 200
+        for valid_host in [
+            "127.0.0.1:30185",
+            &format!("127.0.0.1:{port}"),
+            "localhost:30185",
+            "[::1]:30185",
+        ] {
+            let (status, body) = send_loopback_http(
+                port,
+                &format!(
+                    "GET /shell/health HTTP/1.1\r\nHost: {valid_host}\r\nSec-Fetch-Site: same-site\r\n\r\n"
+                ),
+            );
+            assert_eq!(status, 200, "valid host must pass: {valid_host}");
+            assert!(body.contains(r#""ok":true"#));
+        }
+
+        // 2. DNS Rebinding 伪造 Host: evil.com:30185 -> 403 forbidden_host，且绝不执行回调
+        let (status, body) = send_loopback_http(
+            port,
+            "POST /shell/reload HTTP/1.1\r\nHost: evil.com:30185\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert_eq!(status, 403);
+        assert_eq!(body, r#"{"ok":false,"error":"forbidden_host"}"#);
+        assert_eq!(reload_hits.load(Ordering::SeqCst), 0);
+
+        // 3. 缺失 Host 头 -> 403 forbidden_host
+        let (status, body) = send_loopback_http(port, "GET /shell/health HTTP/1.1\r\n\r\n");
+        assert_eq!(status, 403);
+        assert_eq!(body, r#"{"ok":false,"error":"forbidden_host"}"#);
+
+        // 4. 跨站 CSRF Sec-Fetch-Site: cross-site（即使 Host 为合法回环）-> 403 forbidden_cross_site
+        let (status, body) = send_loopback_http(
+            port,
+            &format!(
+                "POST /shell/reload HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nSec-Fetch-Site: cross-site\r\nContent-Length: 0\r\n\r\n"
+            ),
+        );
+        assert_eq!(status, 403);
+        assert_eq!(body, r#"{"ok":false,"error":"forbidden_cross_site"}"#);
+        assert_eq!(reload_hits.load(Ordering::SeqCst), 0);
+
+        // 5. GET 请求带 Sec-Fetch-Site: cross-site 同样拦截 -> 403
+        let (status, body) = send_loopback_http(
+            port,
+            &format!(
+                "GET /shell/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nSec-Fetch-Site: cross-site\r\n\r\n"
+            ),
+        );
+        assert_eq!(status, 403);
+        assert_eq!(body, r#"{"ok":false,"error":"forbidden_cross_site"}"#);
+
         drop(handle);
     }
 }

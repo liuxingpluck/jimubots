@@ -9850,3 +9850,74 @@ body,
 [data-theme="eyecare-green"] .jb-split-handle::after {
   background: rgba(15, 23, 42, 0.06);
 }
+
+/* PeerNodeModal 节点互联与多供应商指南样式 */
+.jb-peer-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.jb-peer-panel__tab {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.jb-peer-msg-list {
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--jb-border);
+  background: var(--jb-bg-elevated);
+}
+
+.jb-peer-msg-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--jb-bg-surface);
+  border: 1px solid var(--jb-border);
+}
+
+.jb-peer-msg-item[data-dir="outbound"] {
+  border-left: 3px solid var(--jb-accent, #3b82f6);
+}
+
+.jb-peer-msg-item[data-dir="inbound"] {
+  border-left: 3px solid #10b981;
+}
+
+.jb-peer-msg-meta {
+  font-size: 11px;
+  color: var(--jb-text-muted);
+}
+
+.jb-peer-msg-text {
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.jb-peer-audit-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--jb-border);
+  background: var(--jb-code-bg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  max-height: 200px;
+  overflow: auto;
+}
+
+.jb-provider-guide {
+  gap: 6px;
+}

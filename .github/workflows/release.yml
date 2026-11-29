@@ -13,10 +13,10 @@ on:
       publish_release:
         description: "编译完成后自动生成/更新 GitHub Release 下载页"
         type: boolean
-        default: true
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -34,6 +34,8 @@ jobs:
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: 2. Setup Bun & Node.js
         uses: oven-sh/setup-bun@v2
@@ -48,18 +50,31 @@ jobs:
       - name: 3. Resolve version & release tag
         id: meta
         shell: bash
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
           APP_VER="$(node -p "JSON.parse(require('fs').readFileSync('version.json','utf8')).appVersion")"
-          if [ -n "${{ inputs.release_tag }}" ]; then
-            TAG="${{ inputs.release_tag }}"
+          if [[ ! "$APP_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: Invalid appVersion in version.json: $APP_VER" >&2
+            exit 1
+          fi
+          if [ -n "${INPUT_RELEASE_TAG}" ]; then
+            TAG="${INPUT_RELEASE_TAG}"
           elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
           else
             TAG="v${APP_VER}"
           fi
-          echo "app_version=${APP_VER}" >> "$GITHUB_OUTPUT"
-          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if [[ "$TAG" == *$'\n'* || "$TAG" == *$'\r'* ]]; then
+            echo "ERROR: release_tag contains illegal newline characters" >&2
+            exit 1
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: Invalid release_tag format: $TAG" >&2
+            exit 1
+          fi
+          printf 'app_version=%s\nrelease_tag=%s\n' "$APP_VER" "$TAG" >> "$GITHUB_OUTPUT"
           echo "Resolved app_version=${APP_VER}, release_tag=${TAG}"
 
       - name: 4. Zero-Leak Gate
@@ -101,6 +116,8 @@ jobs:
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: 2. Setup Bun & Node.js
         uses: oven-sh/setup-bun@v2
@@ -253,6 +270,8 @@ jobs:
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: 2. Setup Bun & Node.js
         uses: oven-sh/setup-bun@v2
@@ -382,6 +401,8 @@ jobs:
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: 2. Install Tauri v2 Linux system dependencies
         shell: bash
@@ -515,6 +536,8 @@ jobs:
     name: Publish GitHub Release (${{ needs.quality-gate.outputs.release_tag }})
     needs: [quality-gate, build-macos, build-windows, build-linux]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+    permissions:
+      contents: write
     runs-on: ubuntu-22.04
     timeout-minutes: 15
 
@@ -572,6 +595,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.quality-gate.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
           name: "JimuBots (积木AI) ${{ needs.quality-gate.outputs.release_tag }}"
           body_path: RELEASE_NOTES.md
           draft: false

@@ -4818,3 +4818,240 @@ export async function fetchArchSnapshots(
     return fallback;
   }
 }
+
+/**
+ * 判断 API 异常是否为扩展插件未挂载引起的 HTTP 404。
+ * @param err 捕获的错误对象。
+ * @returns 属于 404 未挂载返回 true。
+ */
+function isPluginRouteMissingError(err: unknown): boolean {
+  return err instanceof JimuApiError && err.statusCode === 404;
+}
+
+/**
+ * 查询本机 Spoke 外部渠道节点连接状态（插件未启用时优雅降级返回 `available: false`）。
+ * @param abortSignal 可选取消请求信号。
+ * @returns 插件可用标记及当前 Spoke 状态快照。
+ */
+export async function fetchPeerSpokeStatus(
+  abortSignal?: AbortSignal,
+): Promise<{ readonly available: boolean; readonly status?: types.SpokeStatusSnapshot }> {
+  try {
+    const res = await requestJson<{ readonly ok?: boolean; readonly status?: types.SpokeStatusSnapshot }>(
+      './api/peer/spoke/status',
+      { signal: abortSignal },
+      true,
+    );
+    return { available: true, status: res.status };
+  } catch (err: unknown) {
+    if (isPluginRouteMissingError(err)) return { available: false };
+
+    throw err;
+  }
+}
+
+/**
+ * 查询本机 Spoke 近期本地对话历史（GET ./api/peer/spoke/messages）。
+ * @param limit 最大返回条数。
+ * @param abortSignal 可选取消请求信号。
+ * @returns 插件可用状态与本地消息数组。
+ */
+export async function fetchPeerSpokeMessages(
+  limit = 100,
+  abortSignal?: AbortSignal,
+): Promise<{ readonly available: boolean; readonly messages: readonly types.SpokeMessageEntry[] }> {
+  try {
+    const res = await requestJson<{ readonly ok?: boolean; readonly messages?: readonly types.SpokeMessageEntry[] }>(
+      `./api/peer/spoke/messages?limit=${String(limit)}`,
+      { signal: abortSignal },
+      true,
+    );
+    let list: readonly types.SpokeMessageEntry[] = [];
+    if (Array.isArray(res.messages)) {
+      list = res.messages;
+    }
+    return { available: true, messages: list };
+  } catch (err: unknown) {
+    if (isPluginRouteMissingError(err)) return { available: false, messages: [] };
+
+    throw err;
+  }
+}
+
+/**
+ * 通过本机 Spoke 隧道向 Hub 发送一条文本消息（POST ./api/peer/spoke/send）。
+ * @param text 发送文本正文。
+ * @returns 落盘后的消息记录及即时投递状态。
+ */
+export async function sendPeerSpokeMessage(
+  text: string,
+): Promise<{ readonly ok: boolean; readonly message: types.SpokeMessageEntry; readonly sentOverWs: boolean }> {
+  return requestJson<{ readonly ok: boolean; readonly message: types.SpokeMessageEntry; readonly sentOverWs: boolean }>(
+    './api/peer/spoke/send',
+    {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    },
+  );
+}
+
+/**
+ * 导入 Hub 下发的一次性邀请链接或 `.yaml` 文本并合并进本机 `config.yaml`（绝不覆盖已有供应商与 Bot 配置）。
+ * @param params 包含可选 `inviteUrl` 或 `yamlText` 的单对象入参。
+ * @returns 导入结果摘要与最新连接状态。
+ */
+export async function importPeerSpokeConfig(params: {
+  readonly inviteUrl?: string;
+  readonly yamlText?: string;
+}): Promise<types.ImportSpokeConfigResponse> {
+  return requestJson<types.ImportSpokeConfigResponse>('./api/peer/spoke/import-config', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+/**
+ * 列出 Hub 侧登记的所有友机节点列表（GET ./api/peer/nodes）。
+ * @param abortSignal 可选取消请求信号。
+ * @returns 插件可用标记及节点摘要数组。
+ */
+export async function fetchPeerNodes(
+  abortSignal?: AbortSignal,
+): Promise<{ readonly available: boolean; readonly nodes: readonly types.PeerNodeSummary[] }> {
+  try {
+    const res = await requestJson<{ readonly ok?: boolean; readonly nodes?: readonly types.PeerNodeSummary[] }>(
+      './api/peer/nodes',
+      { signal: abortSignal },
+      true,
+    );
+    let nodes: readonly types.PeerNodeSummary[] = [];
+    if (Array.isArray(res.nodes)) {
+      nodes = res.nodes;
+    }
+    return { available: true, nodes };
+  } catch (err: unknown) {
+    if (isPluginRouteMissingError(err)) return { available: false, nodes: [] };
+
+    throw err;
+  }
+}
+
+/**
+ * 在 Hub 侧登记新的友机节点（POST ./api/peer/nodes）。
+ * @param params 节点 ID、可选展示名、Worker ID 与工具白名单。
+ * @returns 创建后的节点安全摘要。
+ */
+export async function createPeerNode(params: {
+  readonly nodeId: string;
+  readonly displayName?: string;
+  readonly workerId?: string;
+  readonly allowedTools?: readonly types.PeerToolName[];
+}): Promise<types.PeerNodeSummary> {
+  const res = await requestJson<{ readonly ok: boolean; readonly node: types.PeerNodeSummary }>('./api/peer/nodes', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+  return res.node;
+}
+
+/**
+ * 切换 Hub 侧友机节点的启停/吊销状态（POST ./api/peer/nodes/:nodeId/status）。
+ * @param params 包含 `nodeId` 与 `status` 的入参。
+ * @returns 更新后节点摘要。
+ */
+export async function updatePeerNodeStatus(params: {
+  readonly nodeId: string;
+  readonly status: types.PeerNodeStatus;
+}): Promise<types.PeerNodeSummary> {
+  const res = await requestJson<{ readonly ok: boolean; readonly node: types.PeerNodeSummary }>(
+    `./api/peer/nodes/${encodeURIComponent(params.nodeId)}/status`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ status: params.status }),
+    },
+  );
+  return res.node;
+}
+
+/**
+ * 列出 Hub 侧友机邀请记录（GET ./api/peer/invites）。
+ * @param abortSignal 可选取消请求信号。
+ * @returns 邀请记录数组。
+ */
+export async function fetchPeerInvites(abortSignal?: AbortSignal): Promise<readonly types.PeerInviteRecord[]> {
+  const res = await requestJson<{ readonly ok?: boolean; readonly invites?: readonly types.PeerInviteRecord[] }>(
+    './api/peer/invites',
+    { signal: abortSignal },
+    true,
+  );
+  let invites: readonly types.PeerInviteRecord[] = [];
+  if (Array.isArray(res.invites)) {
+    invites = res.invites;
+  }
+  return invites;
+}
+
+/**
+ * 为指定友机节点生成限时限次配置邀请链接（POST ./api/peer/invites）。
+ * @param params 节点 ID、公开地址、有效期小时数与最大使用次数。
+ * @returns 生成的邀请记录。
+ */
+export async function createPeerInvite(params: {
+  readonly nodeId: string;
+  readonly publicBaseUrl?: string;
+  readonly ttlHours?: number;
+  readonly maxUses?: number;
+}): Promise<types.PeerInviteRecord> {
+  const res = await requestJson<{ readonly ok: boolean; readonly invite: types.PeerInviteRecord }>(
+    './api/peer/invites',
+    {
+      method: 'POST',
+      body: JSON.stringify(params),
+    },
+  );
+  return res.invite;
+}
+
+/**
+ * 读取指定友机节点的工具调用与对话审计摘要（GET ./api/peer/nodes/:nodeId/audit）。
+ * @param nodeId 目标节点 ID。
+ * @param limit 返回条目数上限。
+ * @returns 脱敏审计快照。
+ */
+export async function fetchPeerNodeAudit(nodeId: string, limit = 30): Promise<types.PeerNodeAuditSnapshot> {
+  const res = await requestJson<{ readonly ok: boolean } & types.PeerNodeAuditSnapshot>(
+    `./api/peer/nodes/${encodeURIComponent(nodeId)}/audit?limit=${String(limit)}`,
+  );
+  let toolAudits: readonly types.PeerToolAuditEntry[] = [];
+  if (Array.isArray(res.toolAudits)) {
+    toolAudits = res.toolAudits;
+  }
+  let chatFiles: readonly string[] = [];
+  if (Array.isArray(res.chatFiles)) {
+    chatFiles = res.chatFiles;
+  }
+  let recentChatLines: readonly string[] = [];
+  if (Array.isArray(res.recentChatLines)) {
+    recentChatLines = res.recentChatLines;
+  }
+  return {
+    nodeId: res.nodeId,
+    toolAudits,
+    chatFiles,
+    recentChatLines,
+  };
+}
+
+/**
+ * 获取可直接复制使用的 Nginx HTTPS + WebSocket 反向代理配置片段（GET ./api/peer/nginx-snippet）。
+ * @param publicBaseUrl 可选 Hub 公开根地址。
+ * @returns Nginx `server {}` 配置字符串。
+ */
+export async function fetchPeerNginxSnippet(publicBaseUrl?: string): Promise<string> {
+  let route = './api/peer/nginx-snippet';
+  if (publicBaseUrl !== undefined && publicBaseUrl.trim().length > 0) {
+    route = `./api/peer/nginx-snippet?publicBaseUrl=${encodeURIComponent(publicBaseUrl.trim())}`;
+  }
+  const res = await requestJson<{ readonly ok: boolean; readonly snippet: string }>(route);
+  return res.snippet ?? '';
+}

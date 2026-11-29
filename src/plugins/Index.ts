@@ -21,6 +21,7 @@ import * as jevDecisionPlugin from './jev-decision/index.ts';
 import * as memoryPlugin from './memory/index.ts';
 import * as mockEchoPlugin from './mock-echo/index.ts';
 import * as modelPiPlugin from './model-pi/index.ts';
+import * as peerNodePlugin from './peer-node/index.ts';
 import * as programsPlugin from './programs/index.ts';
 import * as relayPlugin from './relay/index.ts';
 import * as runtimeToolsPlugin from './runtime-tools/index.ts';
@@ -75,6 +76,7 @@ const LEGACY_PLUGIN_ALIASES = new Map<string, BuiltinPluginModule>([
 /** 第三层：可选按需启用的扩展能力插件注册表（保持核心 12 生产插件基线纯净）。 */
 const EXTENSION_PLUGINS = new Map<string, BuiltinPluginModule>([
   ['jev-decision', jevDecisionPlugin],    /** JEV × AOBB 三层解耦极速决策与双环控制插件 */
+  ['peer-node', peerNodePlugin],          /** Hub-and-Spoke 远端友机节点安全互联扩展插件 */
 ]);
 
 /** 第四层：仅供自动化测试按需启用的辅助插件注册表（绝不进入生产默认配置）。 */
@@ -105,6 +107,7 @@ const SERVICE_TO_PLUGINS = new Map<string, readonly string[]>([
   ['ctlist', ['ctlist', 'checklist']],                 /** ctlist 服务 -> ctlist 主插件或旧别名 checklist */
   ['checklist', ['ctlist', 'checklist']],              /** checklist 服务 -> ctlist 主插件或旧别名 checklist */
   ['jevDecision', ['jev-decision']],                   /** jevDecision 服务 -> jev-decision 扩展插件 */
+  ['peerNode', ['peer-node']],                         /** peerNode 服务 -> peer-node 扩展插件 */
 ]);
 
 /**

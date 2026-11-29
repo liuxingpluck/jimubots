@@ -394,8 +394,12 @@ export function normalizeStrictRoutePath(rawUrl: string): string | null {
   return decodedPath;
 }
 
+/** worker_relay 令牌允许额外访问的同节点远端友机收发与远程工具执行子路径（路由自身强制核验 node.workerId 绑定一致）。 */
+const WORKER_RELAY_PEER_NODE_SUBPATH_RE = /^\/api\/peer\/nodes\/[a-z0-9][a-z0-9_-]{0,63}\/(?:send|exec)$/u;
+
 /**
- * 判断规范化后的请求路径是否落在 `worker_relay` 令牌授权白名单（`/api/relay/*`、`/api/ctlist/*`、`/api/checklist/*` 与 `/api/decisions*`）。
+ * 判断规范化后的请求路径是否落在 `worker_relay` 令牌授权白名单（`/api/relay/*`、`/api/ctlist/*`、
+ * `/api/checklist/*`、`/api/decisions*` 及受 `node.workerId` 绑定的 `/api/peer/nodes/:nodeId/(send|exec)`）。
  * @param rawUrl 原始请求 URL。
  * @returns 允许外部协同令牌访问返回 true，其余一律拒绝返回 false。
  */
@@ -404,8 +408,10 @@ export function isWorkerRelayAllowedPath(rawUrl: string): boolean {
   if (cleanPath === null) return false;
 
   const lowerPath = cleanPath.toLowerCase();
+  const matchesPeerNodeExecOrSend = WORKER_RELAY_PEER_NODE_SUBPATH_RE.test(lowerPath);
   const matchesAllowed =
-    WORKER_RELAY_ALLOWED_EXACT_PATHS.has(lowerPath)
+    matchesPeerNodeExecOrSend
+    || WORKER_RELAY_ALLOWED_EXACT_PATHS.has(lowerPath)
     || WORKER_RELAY_ALLOWED_ROUTE_PREFIXES.some((prefix) => lowerPath.startsWith(prefix));
   if (!matchesAllowed) return false;
 
@@ -509,6 +515,9 @@ const INLINE_BEARER_RE = /\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/giu;
 /** 裸露 sk-* 密钥串正则（SEC-02）。 */
 const INLINE_SK_RE = /\bsk-[A-Za-z0-9._-]{8,}\b/gu;
 
+/** 裸露 jbp_* 友机令牌正则（SEC-02）。 */
+const INLINE_JBP_RE = /\bjbp_[A-Za-z0-9_-]{8,}\b/gu;
+
 /** PEM 私钥块正则（SEC-02）。 */
 const INLINE_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/gu;
 
@@ -535,6 +544,7 @@ export function maskInlineSecrets(rawText: string): string {
   let scrubbed = rawText.replace(INLINE_PEM_RE, '[REDACTED_PRIVATE_KEY]');
   scrubbed = scrubbed.replace(INLINE_BEARER_RE, '$1 ***');
   scrubbed = scrubbed.replace(INLINE_SK_RE, '***');
+  scrubbed = scrubbed.replace(INLINE_JBP_RE, 'jbp_***');
   return scrubbed.replace(
     INLINE_KV_SECRET_RE,
     (

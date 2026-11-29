@@ -1099,3 +1099,104 @@ export interface ArchSnapshotsResult {
   readonly patrols: readonly ArchSnapshotRecord[];         /** 链路 3：历次巡检与派单历史 */
   readonly streams: readonly ArchSnapshotRecord[];         /** 链路 4：历次日志追踪与推流摘要 */
 }
+
+/** 远端友机安全工具枚举。 */
+export type PeerToolName =
+  | 'list_dir'
+  | 'read_file'
+  | 'write_file'
+  | 'edit_file'
+  | 'run_command'
+  | 'memory_search'
+  | 'memory_save'
+  | 'kb_search';
+
+/** 远端友机生命周期状态枚举。 */
+export type PeerNodeStatus = 'active' | 'paused' | 'revoked';
+
+/** Hub 侧友机节点安全摘要。 */
+export interface PeerNodeSummary {
+  readonly nodeId: string;                        /** 友机节点唯一 ID */
+  readonly displayName: string;                   /** 展示名称 */
+  readonly workerId: string;                      /** 绑定协同 Worker ID */
+  readonly status: PeerNodeStatus;                /** 节点启停状态 */
+  readonly allowedTools: readonly PeerToolName[]; /** 授权开放工具清单 */
+  readonly createdAt: number;                     /** 创建时间戳 */
+  readonly updatedAt: number;                     /** 更新时间戳 */
+  readonly lastSeenAt: number | null;             /** 最近心跳时间戳 */
+  readonly online: boolean;                       /** 是否在线连接 */
+  readonly queuedMessages: number;                /** 离线积压消息数 */
+}
+
+/** 限时/限次邀请记录。 */
+export interface PeerInviteRecord {
+  readonly code: string;            /** 随机邀请码 */
+  readonly nodeId: string;          /** 目标友机节点 ID */
+  readonly publicBaseUrl: string;   /** Hub 公开根地址 */
+  readonly inviteUrl: string;       /** 完整导入邀请 URL */
+  readonly expiresAt: number;       /** 过期时间戳 */
+  readonly maxUses: number;         /** 最大消费次数 */
+  readonly usedCount: number;       /** 已消费次数 */
+  readonly revoked: boolean;        /** 是否已作废 */
+  readonly createdAt: number;       /** 创建时间戳 */
+}
+
+/** Hub 侧工具审计单条记录。 */
+export interface PeerToolAuditEntry {
+  readonly timestamp: string;                     /** UTC ISO 时间戳 */
+  readonly ts: number;                            /** 毫秒时间戳 */
+  readonly callId: string;                        /** 调用 ID */
+  readonly nodeId: string;                        /** 友机节点 ID */
+  readonly tool: PeerToolName;                    /** 调用工具名 */
+  readonly args: Record<string, unknown>;         /** 脱敏入参 */
+  readonly ok: boolean;                           /** 执行结果状态 */
+  readonly durationMs: number;                    /** 执行耗时 */
+  readonly outputSnippet: string;                 /** 脱敏结果摘要 */
+  readonly error?: string;                        /** 可选错误说明 */
+}
+
+/** Hub 侧审计快照响应。 */
+export interface PeerNodeAuditSnapshot {
+  readonly nodeId: string;                            /** 节点 ID */
+  readonly toolAudits: readonly PeerToolAuditEntry[]; /** 工具执行审计条目 */
+  readonly chatFiles: readonly string[];              /** 每日聊天 Markdown 文件名 */
+  readonly recentChatLines: readonly string[];        /** 最新聊天行列表 */
+}
+
+/** Spoke 本地运行态快照。 */
+export interface SpokeStatusSnapshot {
+  readonly configured: boolean;                   /** 是否已配置有效 Spoke 凭证 */
+  readonly mode: 'spoke' | 'unconfigured';        /** 运行模式 */
+  readonly nodeId: string;                        /** 当前节点 ID */
+  readonly hubUrl: string;                        /** 目标 Hub 地址 */
+  readonly connected: boolean;                    /** 底层 WS 连接状态 */
+  readonly authenticated: boolean;                /** 认证通过状态 */
+  readonly reconnectAttempts: number;             /** 重连计数 */
+  readonly allowedTools: readonly PeerToolName[]; /** 授权本地工具白名单 */
+  readonly workspaceRoot: string;                 /** 授权工作区路径 */
+  readonly lastConnectedAt: number | null;        /** 最近连通时间戳 */
+  readonly lastError: string;                     /** 最近错误文本 */
+  readonly queuedOutboundCount: number;           /** 待发消息队列条数 */
+}
+
+/** Spoke 本地聊天消息条目。 */
+export interface SpokeMessageEntry {
+  readonly id: string;                       /** 消息 ID */
+  readonly direction: 'outbound' | 'inbound';/** 消息方向 */
+  readonly text: string;                     /** 正文 */
+  readonly timestamp: number;                /** 时间戳 */
+  readonly delivered: boolean;               /** 投递标志 */
+  readonly fromWorker?: string;              /** 来源 Worker */
+  readonly replyToMessageId?: string;        /** 关联消息 ID */
+}
+
+/** 导入 Spoke 配置结果。 */
+export interface ImportSpokeConfigResponse {
+  readonly ok: boolean;                           /** 导入成功标志 */
+  readonly nodeId: string;                        /** 节点 ID */
+  readonly hubUrl: string;                        /** Hub 地址 */
+  readonly allowedTools: readonly PeerToolName[]; /** 工具白名单 */
+  readonly configPath: string;                    /** 写入路径 */
+  readonly backupPath?: string;                   /** 原配置备份路径 */
+  readonly status?: SpokeStatusSnapshot;          /** 最新连接快照 */
+}

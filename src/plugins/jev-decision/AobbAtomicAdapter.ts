@@ -394,14 +394,47 @@ const HIGH_RISK_GATE_RE = new RegExp(
   'iu',
 );
 
-/** 只读模式写操作拦截正则（含常见提交/保存/发送/发布/修改/删除/确认动作词）。 */
+/** 只读模式写操作拦截正则（含提交/保存/发送/发布/编辑/删除/确认/继续/接受/审批/合并/购买/授权等动作词）。 */
 const MUTATING_CONTROL_RE = new RegExp(
   '(?:\\bsubmit\\b|\\bsave\\b|\\bsend\\b|\\bpost\\b|\\bpublish\\b|\\bcreate\\b|\\bupdate\\b|'
     + '\\bedit\\b|\\bdelete\\b|\\bremove\\b|\\bconfirm\\b|\\bapply\\b|\\breply\\b|\\bcheckout\\b|'
-    + '\\bpay\\b|\\blogin\\b|\\bsign\\s*in\\b|'
-    + '提交|保存|发送|回复|发布|创建|新建|更新|修改|编辑|删除|移除|确认|下单|支付|付款|登录)',
+    + '\\bpay\\b|\\blogin\\b|\\bsign\\s*in\\b|\\bcontinue\\b|\\baccept\\b|\\bagree\\b|\\ballow\\b|'
+    + '\\bapprove\\b|\\bmerge\\b|\\bbuy\\b|\\bpurchase\\b|\\border\\b|\\bgrant\\b|\\bauthorize\\b|'
+    + '\\brevoke\\b|\\barchive\\b|\\bsubscribe\\b|\\bunsubscribe\\b|\\bfollow\\b|\\bunfollow\\b|'
+    + '\\breset\\b|\\bupload\\b|\\binstall\\b|\\buninstall\\b|\\benable\\b|\\bdisable\\b|'
+    + '\\btoggle\\b|\\bok\\b|\\byes\\b|'
+    + '提交|保存|发送|回复|发布|创建|新建|更新|修改|编辑|删除|移除|确认|下单|支付|付款|登录|'
+    + '继续|接受|同意|允许|批准|审批|合并|购买|授权|撤销|归档|订阅|关注|取消关注|重置|上传|安装|卸载|启用|禁用)',
   'iu',
 );
+
+/** 只读模式下明确可放行的纯分页文案正则（仅用于非 submit 的分页控件白名单）。 */
+const READONLY_PAGINATION_RE = new RegExp(
+  '^(?:上一页|下一页|首页|末页|尾页|previous\\s+page|next\\s+page|prev\\s+page|'
+    + 'first\\s+page|last\\s+page|go\\s+to\\s+page\\s+\\d+|page\\s+\\d+|第\\s*\\d+\\s*页)$',
+  'iu',
+);
+
+/** 只读模式下允许直接判定为安全读导航的元素标签或 ARIA 角色集合。 */
+const READONLY_NAV_TAG_SET = new Set<string>(['a']);
+const READONLY_NAV_ROLE_SET = new Set<string>(['link', 'tab']);
+
+/** 默认视为变更操作的控件标签与角色集合（含所有 button / menuitem / switch / 表单勾选控件）。 */
+const DEFAULT_MUTATING_CLICK_TAG_SET = new Set<string>(['button', 'input', 'form', 'select', 'textarea']);
+const DEFAULT_MUTATING_CLICK_ROLE_SET = new Set<string>([
+  'button',
+  'submit',
+  'menuitem',
+  'menuitemcheckbox',
+  'menuitemradio',
+  'switch',
+  'checkbox',
+  'radio',
+  'option',
+]);
+
+/** 仅允许无危险伪协议的安全导航 href（允许 http/https 与相对站内路径）。 */
+const UNSAFE_HREF_PROTOCOL_RE = /^(?:javascript|vbscript|data|file|blob):/iu;
 
 /**
  * 计算自起始高精度时间戳以来的非负耗时毫秒数。
@@ -450,7 +483,7 @@ function prepareGateScanText(rawText: string | undefined): string {
 /**
  * 校验并归一化允许访问的 AOBB 配置名白名单集合（缺省为空集合，严守最小权限）。
  * @param allowedProfiles 调用方传入的配置名列表。
- * @returns 去重后的小写与原始配置名匹配集合。
+ * @returns 去重后的配置名匹配集合。
  */
 function buildAllowedProfileSet(allowedProfiles: readonly string[] | undefined): Set<string> {
   const allowedSet = new Set<string>();
@@ -469,17 +502,47 @@ function buildAllowedProfileSet(allowedProfiles: readonly string[] | undefined):
 }
 
 /**
- * 核验目标 `profileId` 是否属于显式授权的 AOBB 配置白名单。
+ * 将请求级白名单与默认配置上限求交集（当默认白名单非空时作为硬上限，严禁越界扩展）。
+ * @param requestedProfiles 调用方传入的白名单。
+ * @param ceilingProfiles 配置级硬上限白名单。
+ * @returns 生效的白名单数组。
+ */
+function resolveAllowedProfilesWithCeiling(
+  requestedProfiles: readonly string[] | undefined,
+  ceilingProfiles: readonly string[],
+): string[] {
+  const ceilingSet = buildAllowedProfileSet(ceilingProfiles);
+  if (ceilingSet.size === 0) return [...buildAllowedProfileSet(requestedProfiles)];
+  if (requestedProfiles === undefined) return [...ceilingSet];
+
+  const requestedSet = buildAllowedProfileSet(requestedProfiles);
+  const intersected: string[] = [];
+  for (const entry of requestedSet) {
+    if (ceilingSet.has(entry)) {
+      intersected.push(entry);
+    }
+  }
+  return intersected;
+}
+
+/**
+ * 核验目标 `profileId` 是否属于显式授权的 AOBB 配置白名单（受默认白名单硬上限约束）。
  * @param profileId 待操作实例 ID。
  * @param allowedProfiles 授权配置列表。
+ * @param ceilingProfiles 可选配置级硬上限白名单。
  */
-function assertProfileAllowed(profileId: string, allowedProfiles: readonly string[]): void {
+function assertProfileAllowed(
+  profileId: string,
+  allowedProfiles: readonly string[],
+  ceilingProfiles: readonly string[] = [],
+): void {
   const cleanId = profileId.trim();
   if (cleanId.length === 0) {
     throw new AobbAdapterError(400, 'BAD_INPUT', 'profileId 必须为非空字符串');
   }
 
-  const allowedSet = buildAllowedProfileSet(allowedProfiles);
+  const effectiveProfiles = resolveAllowedProfilesWithCeiling(allowedProfiles, ceilingProfiles);
+  const allowedSet = buildAllowedProfileSet(effectiveProfiles);
   if (allowedSet.size === 0 || !allowedSet.has(cleanId)) {
     throw new AobbAdapterError(
       403,
@@ -526,6 +589,26 @@ function isSensitiveSignalText(signals: string): boolean {
 }
 
 /**
+ * 判断候选链接 href 是否属于安全只读跳转地址（拦截 javascript / data / vbscript 等伪协议）。
+ * @param rawHref 元素可选 href 属性值。
+ * @returns 安全只读地址返回 true。
+ */
+function isSafeNavigationHref(rawHref: string | undefined): boolean {
+  if (rawHref === undefined) return true;
+
+  const trimmed = rawHref.trim();
+  if (trimmed.length === 0 || UNSAFE_HREF_PROTOCOL_RE.test(trimmed)) return false;
+  if (/^https?:/iu.test(trimmed)) return true;
+
+  return (
+    trimmed.startsWith('/')
+    || trimmed.startsWith('./')
+    || trimmed.startsWith('../')
+    || trimmed.startsWith('#')
+  );
+}
+
+/**
  * 判断原子选项是否属于写/变更/敏感操作（供 `readonly` 安全锁二次兜底）。
  * @param option 原子动作选项。
  * @returns 属于写操作或敏感操作返回 true。
@@ -538,9 +621,18 @@ function isMutatingOrSensitiveOption(option: AobbAtomicOption): boolean {
     return false;
   }
 
-  const signalText = `${option.label} ${option.targetText ?? ''}`.trim();
+  const signalText = `${option.label} ${option.targetText ?? ''} ${option.targetUrl ?? ''}`.trim();
   if (isSensitiveSignalText(signalText)) return true;
-  if (option.action === 'click' && MUTATING_CONTROL_RE.test(signalText)) return true;
+
+  if (option.action === 'click') {
+    if (MUTATING_CONTROL_RE.test(signalText)) return true;
+
+    const cleanTarget = (option.targetText ?? '').trim();
+    const isButtonLabel = /^\[(?:button|submit|menuitem\w*|switch|checkbox|radio|input|form|select)\]/iu.test(
+      option.label.trim(),
+    );
+    if (isButtonLabel && !READONLY_PAGINATION_RE.test(cleanTarget)) return true;
+  }
 
   return false;
 }
@@ -668,7 +760,7 @@ export function detectAobbS0HumanGate(snapshot: AobbRawSnapshotResponse): AobbHu
 }
 
 /**
- * 推导单个 AOBB 快照元素的原子动作类型与风险级别。
+ * 推导单个 AOBB 快照元素的原子动作类型与风险级别（button/submit/动作词默认 mutating，仅纯只读导航/分页/tab 为 safe）。
  * @param elem AOBB 原始元素。
  * @returns 动作类型、风险级别与展示标签。
  */
@@ -680,15 +772,20 @@ function classifyElementOption(elem: AobbRawElement): {
 } {
   const cleanTag = (elem.tag ?? 'elem').trim().toLowerCase();
   const cleanRole = (elem.role ?? cleanTag).trim().toLowerCase();
+  const cleanInputType = (elem.inputType ?? '').trim().toLowerCase();
   const displayPart = cleanLabelText(
     elem.text || elem.ariaLabel || elem.placeholder || elem.href || elem.ref,
     100,
   );
-  const targetText = [elem.text, elem.ariaLabel, elem.placeholder].filter(Boolean).join(' ');
+  const visibleLabel = [elem.text, elem.ariaLabel]
+    .filter((part) => typeof part === 'string' && part.trim().length > 0)
+    .join(' ')
+    .trim();
+  const targetText = [elem.text, elem.ariaLabel, elem.placeholder, elem.href].filter(Boolean).join(' ');
 
   if (isInputtableElement(elem)) {
     let riskLevel: ChoiceRiskLevel = 'mutating';
-    if (isSensitiveSignalText(targetText) || (elem.inputType ?? '').toLowerCase() === 'password') {
+    if (isSensitiveSignalText(targetText) || cleanInputType === 'password') {
       riskLevel = 'sensitive';
     }
     return {
@@ -699,15 +796,31 @@ function classifyElementOption(elem: AobbRawElement): {
     };
   }
 
-  let riskLevel: ChoiceRiskLevel = 'safe';
+  let riskLevel: ChoiceRiskLevel = 'mutating';
   if (isSensitiveSignalText(targetText)) {
     riskLevel = 'sensitive';
   }
-  if (riskLevel === 'safe' && MUTATING_CONTROL_RE.test(targetText)) {
-    riskLevel = 'mutating';
-  }
-  if (riskLevel === 'safe' && (elem.inputType ?? '').toLowerCase() === 'submit') {
-    riskLevel = 'mutating';
+  const isButtonControl =
+    DEFAULT_MUTATING_CLICK_TAG_SET.has(cleanTag)
+    || DEFAULT_MUTATING_CLICK_ROLE_SET.has(cleanRole)
+    || cleanInputType === 'submit'
+    || cleanInputType === 'button'
+    || cleanInputType === 'reset'
+    || cleanInputType === 'image';
+  const isClearPagination =
+    cleanInputType !== 'submit'
+    && visibleLabel.length > 0
+    && READONLY_PAGINATION_RE.test(visibleLabel)
+    && !MUTATING_CONTROL_RE.test(targetText);
+  const isClearReadonlyNavOrTab =
+    !isButtonControl
+    && (READONLY_NAV_TAG_SET.has(cleanTag) || READONLY_NAV_ROLE_SET.has(cleanRole))
+    && visibleLabel.length > 0
+    && isSafeNavigationHref(elem.href)
+    && !MUTATING_CONTROL_RE.test(targetText);
+
+  if (riskLevel !== 'sensitive' && (isClearPagination || isClearReadonlyNavOrTab)) {
+    riskLevel = 'safe';
   }
 
   return {
@@ -1006,7 +1119,7 @@ export class AobbAtomicAdapter {
    * @returns 实例/标签页列表与紧凑摘要文本。
    */
   async listInstancesAndTabs(input: ListAobbInstancesInput = {}): Promise<AobbInstancesSnapshot> {
-    const effectiveAllowed = input.allowedProfiles ?? this.defaultAllowedProfiles;
+    const effectiveAllowed = resolveAllowedProfilesWithCeiling(input.allowedProfiles, this.defaultAllowedProfiles);
     const allowedSet = buildAllowedProfileSet(effectiveAllowed);
     if (allowedSet.size === 0) {
       return {
@@ -1076,7 +1189,7 @@ export class AobbAtomicAdapter {
    * @returns 脱敏蒸馏后的页面观测与原子选项清单。
    */
   async observeActivePage(input: ObserveAobbPageInput): Promise<AobbPageObservation> {
-    assertProfileAllowed(input.profileId, input.allowedProfiles);
+    assertProfileAllowed(input.profileId, input.allowedProfiles, this.defaultAllowedProfiles);
 
     let maxOptions = DEFAULT_MAX_OPTIONS;
     if (typeof input.maxOptions === 'number' && Number.isFinite(input.maxOptions) && input.maxOptions > 0) {
@@ -1201,7 +1314,7 @@ export class AobbAtomicAdapter {
    */
   async executeAtomicAction(input: ExecuteAobbActionInput): Promise<AobbActionExecutionResult> {
     const startedAt = perfHooks.performance.now();
-    assertProfileAllowed(input.profileId, input.allowedProfiles);
+    assertProfileAllowed(input.profileId, input.allowedProfiles, this.defaultAllowedProfiles);
 
     const profileId = input.profileId.trim();
     const tabId = input.tabId.trim();
@@ -1456,6 +1569,9 @@ export class AobbAtomicAdapter {
       },
     };
 
+    if (!Object.hasOwn(dispatchTable, option.action)) {
+      throw new AobbAdapterError(400, 'BAD_INPUT', `不支持的原子动作：${String(option.action)}`);
+    }
     const handler = dispatchTable[option.action];
     return handler();
   }

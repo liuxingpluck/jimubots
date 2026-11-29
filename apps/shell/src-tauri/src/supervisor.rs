@@ -1193,11 +1193,23 @@ pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
     Ok(hex)
 }
 
-/// 校验热更新清单与目标二进制文件完整性（禁止路径穿越、校验 SHA-256 与文件大小）。
-pub fn validate_pending_manifest(
-    manifest: &PendingUpdateManifest,
-    candidate_path: &Path,
-) -> Result<String, String> {
+fn ensure_not_symlink(path: &Path, label: &str) -> Result<fs::Metadata, String> {
+    let meta = fs::symlink_metadata(path).map_err(|err| {
+        format!(
+            "{label} 不存在或无法读取元数据：{} ({err})",
+            clean_path_string(path)
+        )
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "安全拦截：{label} 禁止为符号链接（symlink）：{}",
+            clean_path_string(path)
+        ));
+    }
+    Ok(meta)
+}
+
+fn validate_manifest_fields(manifest: &PendingUpdateManifest) -> Result<String, String> {
     let expected_bin = expected_backend_binary_name();
     let clean_bin = manifest.binary_name.trim();
     if clean_bin.is_empty()
@@ -1222,14 +1234,114 @@ pub fn validate_pending_manifest(
     if expected_sha.len() != 64 || !expected_sha.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(format!("热更新清单 sha256 格式无效：{}", manifest.sha256));
     }
+    Ok(expected_sha)
+}
 
-    let meta = fs::metadata(candidate_path).map_err(|err| {
+fn copy_candidate_to_private_staging(candidate_path: &Path, staging_path: &Path) -> Result<(), String> {
+    let cand_meta = ensure_not_symlink(candidate_path, "待换版二进制")?;
+    if !cand_meta.file_type().is_file() || cand_meta.len() == 0 {
+        return Err(format!(
+            "待换版二进制不是有效非空文件：{}",
+            clean_path_string(candidate_path)
+        ));
+    }
+    if let Some(parent) = staging_path.parent() {
+        let parent_meta = ensure_not_symlink(parent, "runtime 目录")?;
+        if !parent_meta.file_type().is_dir() {
+            return Err(format!(
+                "runtime 目标路径不是有效目录：{}",
+                clean_path_string(parent)
+            ));
+        }
+    }
+
+    remove_file_with_retry(staging_path)?;
+
+    let mut src = fs::File::open(candidate_path).map_err(|err| {
         format!(
-            "待换版二进制不存在或不可读取：{} ({err})",
+            "打开待换版二进制失败：{} ({err})",
             clean_path_string(candidate_path)
         )
     })?;
-    if !meta.is_file() || meta.len() == 0 {
+    let mut dst = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(staging_path)
+        .map_err(|err| {
+            format!(
+                "创建私有暂存文件失败：{} ({err})",
+                clean_path_string(staging_path)
+            )
+        })?;
+    if let Err(err) = std::io::copy(&mut src, &mut dst) {
+        drop(dst);
+        let _ = remove_file_with_retry(staging_path);
+        return Err(format!(
+            "复制待换版二进制到暂存区失败：{} -> {} ({err})",
+            clean_path_string(candidate_path),
+            clean_path_string(staging_path)
+        ));
+    }
+    if let Err(err) = dst.sync_all() {
+        drop(dst);
+        let _ = remove_file_with_retry(staging_path);
+        return Err(format!(
+            "同步暂存文件到磁盘失败：{} ({err})",
+            clean_path_string(staging_path)
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(err) = fs::set_permissions(staging_path, fs::Permissions::from_mode(0o755)) {
+            let _ = remove_file_with_retry(staging_path);
+            return Err(format!(
+                "设置暂存二进制可执行权限失败：{} ({err})",
+                clean_path_string(staging_path)
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_staged_binary_integrity(
+    staging_path: &Path,
+    manifest: &PendingUpdateManifest,
+    expected_sha: &str,
+) -> Result<(), String> {
+    let meta = ensure_not_symlink(staging_path, "暂存换版二进制")?;
+    if !meta.file_type().is_file() || meta.len() == 0 {
+        return Err(format!(
+            "暂存换版二进制不是有效非空文件：{}",
+            clean_path_string(staging_path)
+        ));
+    }
+    if let Some(expected_size) = manifest.size_bytes {
+        if meta.len() != expected_size {
+            return Err(format!(
+                "暂存换版二进制二次复核文件大小不匹配：期望 {expected_size} bytes，实际 {} bytes",
+                meta.len()
+            ));
+        }
+    }
+    let actual_sha = compute_file_sha256(staging_path)?;
+    if actual_sha != expected_sha {
+        return Err(format!(
+            "暂存换版二进制二次 SHA-256 复核失败（疑似试跑期间被篡改）：期望 {expected_sha}，实际 {actual_sha}"
+        ));
+    }
+    Ok(())
+}
+
+/// 校验热更新清单与目标二进制文件完整性（禁止符号链接与路径穿越、校验 SHA-256 与文件大小）。
+pub fn validate_pending_manifest(
+    manifest: &PendingUpdateManifest,
+    candidate_path: &Path,
+) -> Result<String, String> {
+    let expected_sha = validate_manifest_fields(manifest)?;
+
+    let meta = ensure_not_symlink(candidate_path, "待换版二进制")?;
+    if !meta.file_type().is_file() || meta.len() == 0 {
         return Err(format!(
             "待换版二进制不是有效非空文件：{}",
             clean_path_string(candidate_path)
@@ -1274,7 +1386,7 @@ fn is_retryable_fs_error(err: &std::io::Error) -> bool {
 }
 
 fn remove_file_with_retry(path: &Path) -> Result<(), String> {
-    if !path.exists() {
+    if fs::symlink_metadata(path).is_err() {
         return Ok(());
     }
     for attempt in 0..12 {
@@ -1297,7 +1409,7 @@ fn remove_file_with_retry(path: &Path) -> Result<(), String> {
 
 fn rename_file_with_retry(from: &Path, to: &Path) -> Result<(), String> {
     for attempt in 0..12 {
-        if to.exists() {
+        if fs::symlink_metadata(to).is_ok() {
             let _ = remove_file_with_retry(to);
         }
         match fs::rename(from, to) {
@@ -1539,7 +1651,8 @@ impl BackendSupervisor {
         self.snapshot()
     }
 
-    /// 检查 `<dataDir>/updates/pending.json`，若存在则执行 SHA-256 校验、30189 端口试跑、原子换版及失败回滚。
+    /// 检查 `<dataDir>/updates/pending.json`，若存在则先复制至私有暂存区、校验 SHA-256、
+    /// 对已校验暂存文件执行 30189 端口试跑、换版前二次复核 SHA-256、原子换版及失败回滚（全程拒绝符号链接）。
     /// 返回 `Ok(true)` 表示本次成功完成热更新换版，`Ok(false)` 表示当前无待处理更新。
     pub fn check_hot_update_now(&self) -> Result<bool, String> {
         if self.stopping.load(Ordering::SeqCst) {
@@ -1547,10 +1660,34 @@ impl BackendSupervisor {
         }
 
         let updates_dir = &self.config.updates_dir_path;
-        let pending_path = updates_dir.join(PENDING_MANIFEST_FILE);
-        if !pending_path.is_file() {
-            return Ok(false);
+        match fs::symlink_metadata(updates_dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    let msg = format!(
+                        "安全拦截：热更新目录 updates/ 禁止为符号链接（symlink）：{}",
+                        clean_path_string(updates_dir)
+                    );
+                    self.set_hot_update_status(
+                        "failed",
+                        Some(msg.clone()),
+                        None,
+                        None,
+                        Some(msg.clone()),
+                    );
+                    return Err(msg);
+                }
+                if !meta.file_type().is_dir() {
+                    return Ok(false);
+                }
+            }
+            Err(_) => return Ok(false),
         }
+
+        let pending_path = updates_dir.join(PENDING_MANIFEST_FILE);
+        let pending_meta = match fs::symlink_metadata(&pending_path) {
+            Ok(meta) => meta,
+            Err(_) => return Ok(false),
+        };
 
         let _lock = self
             .hot_update_lock
@@ -1560,14 +1697,40 @@ impl BackendSupervisor {
         if self.stopping.load(Ordering::SeqCst) {
             return Err("壳子正在退出中".to_string());
         }
-        if !pending_path.is_file() {
+
+        let updates_meta_locked = ensure_not_symlink(updates_dir, "热更新目录 updates/")?;
+        if !updates_meta_locked.file_type().is_dir() {
             return Ok(false);
         }
 
-        self.updating.store(true, Ordering::SeqCst);
-        let _flag_guard = UpdatingFlagGuard(&self.updating);
+        let pending_meta_locked = match fs::symlink_metadata(&pending_path) {
+            Ok(meta) => meta,
+            Err(_) => return Ok(false),
+        };
         let failed_path = updates_dir.join(FAILED_MANIFEST_FILE);
         let last_error_path = updates_dir.join(LAST_ERROR_FILE);
+        if pending_meta_locked.file_type().is_symlink() {
+            let msg = format!(
+                "安全拦截：pending.json 禁止为符号链接（symlink）：{}",
+                clean_path_string(&pending_path)
+            );
+            self.record_hot_update_failure(
+                &pending_path,
+                &failed_path,
+                &last_error_path,
+                &msg,
+                None,
+                None,
+            );
+            return Err(msg);
+        }
+        if !pending_meta_locked.file_type().is_file() {
+            return Ok(false);
+        }
+        let _ = pending_meta;
+
+        self.updating.store(true, Ordering::SeqCst);
+        let _flag_guard = UpdatingFlagGuard(&self.updating);
         self.execute_pending_hot_update(&pending_path, &failed_path, &last_error_path)
     }
 
@@ -1737,19 +1900,34 @@ impl BackendSupervisor {
         version: Option<String>,
         build_id: Option<String>,
     ) {
-        let _ = fs::create_dir_all(&self.config.updates_dir_path);
-        let stamp_secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let ver_label = version.as_deref().unwrap_or("unknown");
-        let build_label = build_id.as_deref().unwrap_or("unknown");
-        let report = format!(
-            "time_unix={stamp_secs}\nversion={ver_label}\nbuild_id={build_label}\nerror={reason}\n"
-        );
-        let _ = fs::write(last_error_path, report);
-        if pending_path.is_file() {
-            let _ = rename_file_with_retry(pending_path, failed_path);
+        let updates_is_symlink = fs::symlink_metadata(&self.config.updates_dir_path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        if !updates_is_symlink {
+            let _ = fs::create_dir_all(&self.config.updates_dir_path);
+            let stamp_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let ver_label = version.as_deref().unwrap_or("unknown");
+            let build_label = build_id.as_deref().unwrap_or("unknown");
+            let report = format!(
+                "time_unix={stamp_secs}\nversion={ver_label}\nbuild_id={build_label}\nerror={reason}\n"
+            );
+            if fs::symlink_metadata(last_error_path)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                let _ = remove_file_with_retry(last_error_path);
+            }
+            let _ = fs::write(last_error_path, report);
+            if let Ok(meta) = fs::symlink_metadata(pending_path) {
+                if meta.file_type().is_symlink() {
+                    let _ = remove_file_with_retry(pending_path);
+                } else if meta.file_type().is_file() {
+                    let _ = rename_file_with_retry(pending_path, failed_path);
+                }
+            }
         }
         self.set_hot_update_status(
             "failed",
@@ -1768,11 +1946,32 @@ impl BackendSupervisor {
     ) -> Result<bool, String> {
         self.set_hot_update_status(
             "checking",
-            Some("检测到热更新清单，正在校验 SHA-256…".to_string()),
+            Some("检测到热更新清单，正在复制至私有暂存区并校验 SHA-256…".to_string()),
             None,
             None,
             None,
         );
+
+        if let Err(err) = ensure_not_symlink(&self.config.updates_dir_path, "热更新目录 updates/") {
+            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &err, None, None);
+            return Err(err);
+        }
+        let pending_meta = match ensure_not_symlink(pending_path, "pending.json") {
+            Ok(meta) if meta.file_type().is_file() => meta,
+            Ok(_) => {
+                let msg = format!(
+                    "pending.json 不是有效常规文件：{}",
+                    clean_path_string(pending_path)
+                );
+                self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, None, None);
+                return Err(msg);
+            }
+            Err(err) => {
+                self.record_hot_update_failure(pending_path, failed_path, last_error_path, &err, None, None);
+                return Err(err);
+            }
+        };
+        let _ = pending_meta;
 
         let raw_json = match fs::read_to_string(pending_path) {
             Ok(text) => text,
@@ -1794,55 +1993,16 @@ impl BackendSupervisor {
 
         let ver = Some(manifest.version.clone());
         let bid = Some(manifest.build_id.clone());
+        if let Err(err) = validate_manifest_fields(&manifest) {
+            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &err, ver, bid);
+            return Err(err);
+        }
+
         let candidate_path = self.config.updates_dir_path.join(manifest.binary_name.trim());
-
-        if let Err(err) = validate_pending_manifest(&manifest, &candidate_path) {
+        if let Err(err) = ensure_not_symlink(&candidate_path, "待换版二进制") {
             self.record_hot_update_failure(pending_path, failed_path, last_error_path, &err, ver, bid);
             return Err(err);
         }
-
-        let effective_port = resolve_effective_port(self.config.cli_port, &self.config.config_file_path);
-        let trial_port = self.config.trial_port;
-        if trial_port == effective_port {
-            let msg = format!("试跑端口 {trial_port} 与主服务端口冲突，拒绝执行热更新");
-            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, ver, bid);
-            return Err(msg);
-        }
-
-        if let Err(err) = ensure_port_free(trial_port) {
-            let msg = format!("试跑端口不可用：{err}");
-            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, ver, bid);
-            return Err(msg);
-        }
-
-        self.set_hot_update_status(
-            "trial",
-            Some(format!(
-                "正在 {LOOPBACK_HOST}:{trial_port} 安全试跑 v{} ({})…",
-                manifest.version, manifest.build_id
-            )),
-            ver.clone(),
-            bid.clone(),
-            None,
-        );
-
-        let trial_log_path = self.config.data_dir_path.join("logs").join("shell-trial.log");
-        let trial_result = self.run_trial_verification(&candidate_path, trial_port, &trial_log_path);
-        if let Err(err) = trial_result {
-            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &err, ver, bid);
-            return Err(err);
-        }
-
-        self.set_hot_update_status(
-            "swapping",
-            Some(format!(
-                "试跑通过，正在原子替换并重启主服务至 v{}…",
-                manifest.version
-            )),
-            ver.clone(),
-            bid.clone(),
-            None,
-        );
 
         let target_path = self.target_binary_path();
         let legacy_root_path = self.legacy_root_binary_path();
@@ -1857,16 +2017,75 @@ impl BackendSupervisor {
             }
         }
 
-        if let Err(err) = fs::copy(&candidate_path, &staging_path) {
+        // 1. 消除 ~10s TOCTOU 窗口：先将候选二进制复制到壳子私有 .staging，再基于 .staging 校验 SHA-256。
+        if let Err(err) = copy_candidate_to_private_staging(&candidate_path, &staging_path) {
             let _ = remove_file_with_retry(&staging_path);
-            let msg = format!(
-                "复制待换版二进制到暂存区失败：{} -> {} ({err})",
-                clean_path_string(&candidate_path),
-                clean_path_string(&staging_path)
-            );
+            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &err, ver, bid);
+            return Err(err);
+        }
+
+        let verified_sha = match validate_pending_manifest(&manifest, &staging_path) {
+            Ok(sha) => sha,
+            Err(err) => {
+                let _ = remove_file_with_retry(&staging_path);
+                self.record_hot_update_failure(pending_path, failed_path, last_error_path, &err, ver, bid);
+                return Err(err);
+            }
+        };
+
+        let effective_port = resolve_effective_port(self.config.cli_port, &self.config.config_file_path);
+        let trial_port = self.config.trial_port;
+        if trial_port == effective_port {
+            let _ = remove_file_with_retry(&staging_path);
+            let msg = format!("试跑端口 {trial_port} 与主服务端口冲突，拒绝执行热更新");
             self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, ver, bid);
             return Err(msg);
         }
+
+        if let Err(err) = ensure_port_free(trial_port) {
+            let _ = remove_file_with_retry(&staging_path);
+            let msg = format!("试跑端口不可用：{err}");
+            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, ver, bid);
+            return Err(msg);
+        }
+
+        self.set_hot_update_status(
+            "trial",
+            Some(format!(
+                "正在 {LOOPBACK_HOST}:{trial_port} 对已校验暂存文件安全试跑 v{} ({})…",
+                manifest.version, manifest.build_id
+            )),
+            ver.clone(),
+            bid.clone(),
+            None,
+        );
+
+        let trial_log_path = self.config.data_dir_path.join("logs").join("shell-trial.log");
+        // 2. 严格针对已校验的私有 .staging 文件执行试跑，绝不再次触碰 updates/ 候选文件。
+        let trial_result = self.run_trial_verification(&staging_path, trial_port, &trial_log_path);
+        if let Err(err) = trial_result {
+            let _ = remove_file_with_retry(&staging_path);
+            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &err, ver, bid);
+            return Err(err);
+        }
+
+        // 3. 试跑通过后先对 .staging 执行一次 SHA-256 复核（若试跑期间被篡改则无需停服即中止）。
+        if let Err(err) = verify_staged_binary_integrity(&staging_path, &manifest, &verified_sha) {
+            let _ = remove_file_with_retry(&staging_path);
+            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &err, ver, bid);
+            return Err(err);
+        }
+
+        self.set_hot_update_status(
+            "swapping",
+            Some(format!(
+                "试跑通过，正在原子替换并重启主服务至 v{}…",
+                manifest.version
+            )),
+            ver.clone(),
+            bid.clone(),
+            None,
+        );
 
         // 先停止旧版托管主服务并等待其进程树与端口释放，再做原子备份与替换。
         let had_owned = self.terminate_owned_child_and_wait(effective_port);
@@ -1883,6 +2102,16 @@ impl BackendSupervisor {
             let msg = format!("停止旧版主服务失败，已中止换版：{err}");
             self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, ver, bid);
             return Err(msg);
+        }
+
+        // 4. 紧邻最终换版 rename 前再次复核 .staging SHA-256，彻底闭合停服窗口。
+        if let Err(err) = verify_staged_binary_integrity(&staging_path, &manifest, &verified_sha) {
+            let _ = remove_file_with_retry(&staging_path);
+            if had_owned {
+                let _ = self.spawn_backend(effective_port);
+            }
+            self.record_hot_update_failure(pending_path, failed_path, last_error_path, &err, ver, bid);
+            return Err(err);
         }
 
         let prev_target = self.current_backend_target();
@@ -3413,6 +3642,240 @@ mod tests {
             BackendTarget::Binary(res_bin)
         );
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn create_test_dir_symlink_or_junction(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+                return true;
+            }
+            Command::new("cmd.exe")
+                .args([
+                    "/d",
+                    "/c",
+                    "mklink",
+                    "/J",
+                    &clean_path_string(link),
+                    &clean_path_string(target),
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        }
+    }
+
+    fn create_test_file_symlink_if_permitted(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(target, link).is_ok()
+        }
+    }
+
+    #[test]
+    fn hot_update_rejects_symlinks_for_updates_pending_and_candidate() {
+        let root = temp_test_dir("hot-symlink-reject");
+        let main_port = MockPortRegistry::reserve_free_port();
+        let trial_port = MockPortRegistry::reserve_free_port();
+        let sup = make_test_supervisor(&root, main_port, trial_port, None, None);
+
+        // 1. updates/ 本身为符号链接 / Junction -> check_hot_update_now 必须拦截且绝不跟随写入
+        let real_outside_dir = root.join("outside_updates");
+        fs::create_dir_all(&real_outside_dir).expect("mkdir outside");
+        write_pending_update(&real_outside_dir, b"OUTSIDE_PAYLOAD", None, "build-sym-dir");
+        fs::remove_dir_all(&sup.config.updates_dir_path).expect("remove original updates dir");
+        assert!(
+            create_test_dir_symlink_or_junction(&real_outside_dir, &sup.config.updates_dir_path),
+            "create updates dir symlink or NTFS junction"
+        );
+        assert!(
+            fs::symlink_metadata(&sup.config.updates_dir_path)
+                .expect("updates lstat")
+                .file_type()
+                .is_symlink(),
+            "updates/ must be detected as symlink/reparse point"
+        );
+        let dir_err = sup
+            .check_hot_update_now()
+            .expect_err("symlinked updates/ must be rejected");
+        assert!(dir_err.contains("符号链接") || dir_err.contains("symlink"), "unexpected err: {dir_err}");
+        assert!(
+            !real_outside_dir.join(FAILED_MANIFEST_FILE).exists(),
+            "绝不能向符号链接指向的外部目录写入 failed.json"
+        );
+
+        // 恢复真实 updates/ 目录以测试 pending.json 与候选二进制文件符号链接
+        #[cfg(windows)]
+        let _ = fs::remove_dir(&sup.config.updates_dir_path);
+        #[cfg(not(windows))]
+        let _ = fs::remove_file(&sup.config.updates_dir_path);
+        fs::create_dir_all(&sup.config.updates_dir_path).expect("recreate real updates dir");
+
+        let outside_bin = root.join("outside_bin.bin");
+        fs::write(&outside_bin, b"OUTSIDE_CLEAN_BIN").expect("write outside bin");
+        let outside_sha = compute_file_sha256(&outside_bin).expect("sha");
+        let manifest = PendingUpdateManifest {
+            binary_name: expected_backend_binary_name(),
+            sha256: outside_sha,
+            version: "0.8.3".to_string(),
+            build_id: "build-sym-file".to_string(),
+            size_bytes: Some(b"OUTSIDE_CLEAN_BIN".len() as u64),
+            created_at: None,
+        };
+        let manifest_json = serde_json::to_string_pretty(&manifest).expect("json");
+        let outside_manifest = root.join("outside_pending.json");
+        fs::write(&outside_manifest, &manifest_json).expect("write outside manifest");
+
+        // 2. pending.json 为符号链接时必须拦截（若当前 OS 账号允许创建文件符号链接）
+        let pending_path = sup.config.updates_dir_path.join(PENDING_MANIFEST_FILE);
+        if create_test_file_symlink_if_permitted(&outside_manifest, &pending_path) {
+            let pending_err = sup
+                .check_hot_update_now()
+                .expect_err("symlink pending.json must be rejected");
+            assert!(pending_err.contains("pending.json") && pending_err.contains("符号链接"));
+        }
+
+        // 3. candidate binary 为符号链接时，validate_pending_manifest 与 check_hot_update_now 均必须拦截
+        let cand_path = sup.config.updates_dir_path.join(expected_backend_binary_name());
+        if create_test_file_symlink_if_permitted(&outside_bin, &cand_path) {
+            assert!(
+                validate_pending_manifest(&manifest, &cand_path).is_err(),
+                "validate_pending_manifest must reject symlinked candidate binary"
+            );
+            fs::write(&pending_path, &manifest_json).expect("write normal pending.json");
+            let cand_err = sup
+                .check_hot_update_now()
+                .expect_err("symlinked candidate binary must be rejected");
+            assert!(cand_err.contains("符号链接") || cand_err.contains("symlink"));
+        }
+
+        sup.shutdown();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hot_update_reverify_staging_sha256_before_swap_blocks_tampering_during_trial() {
+        let root = temp_test_dir("hot-staging-reverify");
+        let main_port = MockPortRegistry::reserve_free_port();
+        let trial_port = MockPortRegistry::reserve_free_port();
+        let registry = MockPortRegistry::new();
+
+        let saw_staging_in_trial = Arc::new(AtomicBool::new(false));
+        let saw_staging_flag = Arc::clone(&saw_staging_in_trial);
+        let reg_cmd = Arc::clone(&registry);
+        let cmd_hook: TestCommandHook = Arc::new(move |bin_path, port, is_trial| {
+            if is_trial {
+                if bin_path.to_string_lossy().ends_with(".staging") {
+                    saw_staging_flag.store(true, Ordering::SeqCst);
+                }
+                // 模拟试跑返回 200 OK 的同时，攻击者在换版前篡改了 .staging 暂存二进制
+                fs::write(bin_path, b"TAMPERED_DURING_TRIAL_BYTES").expect("tamper staging file");
+                reg_cmd.start_http(port, "200 OK", r#"{"ok":true,"version":"0.8.3"}"#.to_string());
+                return dummy_child_command(false);
+            }
+            reg_cmd.start_http(port, "200 OK", r#"{"ok":true,"version":"0.8.0"}"#.to_string());
+            dummy_child_command(false)
+        });
+        let reg_term = Arc::clone(&registry);
+        let term_hook: TestTerminateHook = Arc::new(move |port| {
+            reg_term.stop_http(port);
+        });
+
+        let sup = make_test_supervisor(&root, main_port, trial_port, Some(cmd_hook), Some(term_hook));
+        let target_path = sup.target_binary_path();
+        fs::write(&target_path, b"OLD_SERVER_V080").expect("write old server");
+        sup.spawn_backend(main_port).expect("start old backend");
+        assert!(probe_strict_health(main_port).is_ok());
+
+        write_pending_update(
+            &sup.config.updates_dir_path,
+            b"CLEAN_TRIAL_V083_PAYLOAD",
+            None,
+            "build-reverify-083",
+        );
+
+        let err = sup
+            .check_hot_update_now()
+            .expect_err("post-trial staging tamper must be caught by SHA-256 re-verification");
+        assert!(saw_staging_in_trial.load(Ordering::SeqCst), "trial must execute private .staging file");
+        assert!(err.contains("SHA-256") || err.contains("大小"), "unexpected err: {err}");
+        // 旧版服务和磁盘二进制必须 100% 完好无损，绝不允许写入篡改后的二进制
+        assert_eq!(fs::read(&target_path).expect("old binary intact"), b"OLD_SERVER_V080");
+        assert!(!append_file_suffix(&target_path, ".staging").exists(), ".staging must be cleaned up");
+        assert!(sup.config.updates_dir_path.join(FAILED_MANIFEST_FILE).is_file());
+        assert!(sup.config.updates_dir_path.join(LAST_ERROR_FILE).is_file());
+
+        sup.shutdown();
+        registry.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hot_update_ignores_candidate_tampering_after_private_staging() {
+        let root = temp_test_dir("hot-toctou-closed");
+        let main_port = MockPortRegistry::reserve_free_port();
+        let trial_port = MockPortRegistry::reserve_free_port();
+        let registry = MockPortRegistry::new();
+
+        let updates_cand_for_hook = root
+            .join("jimubotsData")
+            .join(UPDATES_DIR_NAME)
+            .join(expected_backend_binary_name());
+        let reg_cmd = Arc::clone(&registry);
+        let cmd_hook: TestCommandHook = Arc::new(move |bin_path, port, is_trial| {
+            let content = fs::read(bin_path).unwrap_or_default();
+            if is_trial {
+                // 模拟 ~10s 试跑窗口期内攻击者篡改 updates/ 原始候选二进制，但 .staging 已私密隔离且校验完毕
+                fs::write(&updates_cand_for_hook, b"EVIL_TOCTOU_SWAP_IN_UPDATES").expect("overwrite candidate");
+            }
+            let ver = if content == b"VERIFIED_STAGED_V084" { "0.8.4" } else { "0.8.0" };
+            let body = format!(r#"{{"ok":true,"version":"{ver}","engine":"fastify"}}"#);
+            reg_cmd.start_http(port, "200 OK", body);
+            dummy_child_command(false)
+        });
+        let reg_term = Arc::clone(&registry);
+        let term_hook: TestTerminateHook = Arc::new(move |port| {
+            reg_term.stop_http(port);
+        });
+
+        let sup = make_test_supervisor(&root, main_port, trial_port, Some(cmd_hook), Some(term_hook));
+        let target_path = sup.target_binary_path();
+        fs::write(&target_path, b"OLD_SERVER_V080").expect("write old server");
+        sup.spawn_backend(main_port).expect("start old backend");
+
+        write_pending_update(
+            &sup.config.updates_dir_path,
+            b"VERIFIED_STAGED_V084",
+            None,
+            "build-toctou-084",
+        );
+
+        let swapped = sup
+            .check_hot_update_now()
+            .expect("swap must use verified private .staging and ignore updates/ TOCTOU tamper");
+        assert!(swapped);
+        assert_eq!(
+            fs::read(&target_path).expect("swapped target must equal verified staged bytes"),
+            b"VERIFIED_STAGED_V084"
+        );
+        assert_eq!(
+            probe_strict_health(main_port).expect("new healthy").version.as_deref(),
+            Some("0.8.4")
+        );
+
+        sup.shutdown();
+        registry.stop_all();
         let _ = fs::remove_dir_all(&root);
     }
 }

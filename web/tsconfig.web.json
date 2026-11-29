@@ -36,7 +36,8 @@
       "@web/WorkspaceView": ["./WorkspaceView.tsx"],
       "@web/TutorialView": ["./TutorialView.tsx"],
       "@web/InteractiveGuide": ["./InteractiveGuide.tsx"],
-      "@web/GuideData": ["./GuideData.ts"]
+      "@web/GuideData": ["./GuideData.ts"],
+      "@web/PeerNodeModal": ["./PeerNodeModal.tsx"]
     }
   },
   "include": [
@@ -59,6 +60,7 @@
     "./TutorialView.tsx",
     "./InteractiveGuide.tsx",
     "./GuideData.ts",
+    "./PeerNodeModal.tsx",
     "./Api.ts",
     "./Types.ts",
     "./Build_Web.ts",

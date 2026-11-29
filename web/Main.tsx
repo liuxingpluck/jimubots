@@ -12,6 +12,7 @@ import * as virtuoso from 'react-virtuoso';
 import * as causalArchView from '@web/CausalArchView';
 import * as contextPanel from '@web/ContextPanel';
 import * as interactiveGuide from '@web/InteractiveGuide';
+import * as peerNodeModal from '@web/PeerNodeModal';
 import * as resizableColumns from '@web/ResizableColumns';
 import * as sharedUi from '@web/SharedUi';
 import * as tasksView from '@web/TasksView';
@@ -2141,6 +2142,7 @@ interface SettingsDrawerProps {
   ) => Promise<void>;                                                   /** 管理员执行轨迹清理回调 */
   readonly onRefresh: () => Promise<void>;                              /** 刷新脱敏快照回调 */
   readonly onReloadDisk: () => Promise<void>;                           /** 触发 POST ./api/settings/reload 回调 */
+  readonly onOpenPeerNodeModal: () => void;                            /** 打开「节点互联 / 添加外部渠道 Bot」弹窗回调 */
   readonly onControlProgram: (
     name: string,
     action: 'start' | 'stop' | 'restart' | 'probe',
@@ -2785,6 +2787,43 @@ function TraceStorageAdminSection(props: {
   );
 }
 
+/** 本地 Magpie 与多 OpenAI 兼容供应商一键复制 YAML 预设模板（零密钥泄露）。 */
+const MULTI_PROVIDER_MAGPIE_YAML_TEMPLATE = [
+  'providers:',
+  '  magpie:',
+  '    api: openai-completions',
+  '    base_url: http://127.0.0.1:3425/v1',
+  '    api_key: magpie',
+  '    models:',
+  '      - gpt-4o-mini',
+  '  deepseek:',
+  '    api: openai-completions',
+  '    base_url: https://api.deepseek.com/v1',
+  '    api_key: "sk-your-deepseek-placeholder"',
+  '    models:',
+  '      - deepseek-chat',
+].join('\n');
+
+/**
+ * 复制文本至浏览器剪贴板并弹窗提示（遵循 `#783`）。
+ * @param text 待复制文本内容。
+ * @param label 成功提示描述词。
+ */
+function copySettingsSnippet(text: string, label: string): void {
+  if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
+    void navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        void antd.message.success(`${label}已复制到剪贴板`);
+      })
+      .catch(() => {
+        void antd.message.warning('当前浏览器拒绝自动复制，请手动选择模板复制');
+      });
+    return;
+  }
+  void antd.message.warning('当前环境不支持一键复制，请手动复制文本');
+}
+
 /**
  * 统一「账号 / 配置 / 托管程序」设置面板主体内容（供桌面抽屉与手机底部设置 Tab 共用）。
  * @param props 设置面板内容属性。
@@ -2930,7 +2969,7 @@ function SettingsContentBody(
         </section>
       )}
 
-      {/* 2. 模型供应商 */}
+      {/* 2. 模型供应商（支持多个 OpenAI 兼容供应商与本地 Magpie 一键预设接入） */}
       <section className="jb-settings-section">
         <span className="jb-settings-section__title">模型供应商 ({String(providerList.length)})</span>
         {providerList.length === 0 && (
@@ -2953,6 +2992,45 @@ function SettingsContentBody(
             </div>
           </div>
         ))}
+
+        <div className="jb-settings-card jb-provider-guide">
+          <div className="jb-settings-card__row">
+            <strong>供应商配置与本地 Magpie 接入指南</strong>
+            <antd.Button
+              size="small"
+              icon={<antdIcons.CopyOutlined />}
+              onClick={() => copySettingsSnippet(MULTI_PROVIDER_MAGPIE_YAML_TEMPLATE, '多供应商 YAML 模板')}
+            >
+              一键复制模板
+            </antd.Button>
+          </div>
+          <span className="jb-settings-kv">
+            支持在 config.yaml 的 providers 下并行接入多个 OpenAI 兼容供应商；本地 Magpie 网关（默认端口
+            http://127.0.0.1:3425/v1 ，默认密钥 magpie）可免公网 API 代理直接翻译 OpenAI / Anthropic / Gemini 协议。
+          </span>
+          <span className="jb-settings-kv">
+            官网：https://usemagpie.ai/zh/ ｜ 下载与最新版：https://github.com/yetone/magpie-releases/releases/latest
+          </span>
+          <pre className="jb-peer-audit-pre">{MULTI_PROVIDER_MAGPIE_YAML_TEMPLATE}</pre>
+        </div>
+      </section>
+
+      {/* 2.5 节点互联 / 添加外部渠道 Bot */}
+      <section className="jb-settings-section">
+        <div className="jb-settings-card__row">
+          <span className="jb-settings-section__title">节点互联 / 添加外部渠道 Bot</span>
+          <antd.Button
+            size="small"
+            type="primary"
+            icon={<antdIcons.DeploymentUnitOutlined />}
+            onClick={props.onOpenPeerNodeModal}
+          >
+            节点互联 / 导入配置
+          </antd.Button>
+        </div>
+        <span className="jb-settings-kv">
+          好友可通过 Hub 生成的一次性邀请链接一键接入为外部渠道 Bot（不覆盖本机已有供应商与 Bot 配置），主控管理员可在此统一管理友机节点与审计日志。
+        </span>
       </section>
 
       {/* 3. 机器人配置 */}
@@ -3136,6 +3214,7 @@ function SettingsDrawer(props: SettingsDrawerProps): react.JSX.Element {
         onPruneTraceStorage={props.onPruneTraceStorage}
         onRefresh={props.onRefresh}
         onReloadDisk={props.onReloadDisk}
+        onOpenPeerNodeModal={props.onOpenPeerNodeModal}
         onControlProgram={props.onControlProgram}
         onOpenProgramWindow={props.onOpenProgramWindow}
       />
@@ -3558,6 +3637,7 @@ function MobileSettingsView(props: MobileSettingsViewProps): react.JSX.Element {
         onPruneTraceStorage={props.onPruneTraceStorage}
         onRefresh={props.onRefresh}
         onReloadDisk={props.onReloadDisk}
+        onOpenPeerNodeModal={props.onOpenPeerNodeModal}
         onControlProgram={props.onControlProgram}
         onOpenProgramWindow={props.onOpenProgramWindow}
       />
@@ -4191,6 +4271,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const guidePrefsMutationRef = react.useRef<number>(0);
 
   const [settingsOpen, setSettingsOpen] = react.useState<boolean>(false);
+  const [peerNodeModalOpen, setPeerNodeModalOpen] = react.useState<boolean>(false);
   const [settingsData, setSettingsData] = react.useState<Record<string, unknown> | undefined>(undefined);
   const [loadingSettings, setLoadingSettings] = react.useState<boolean>(false);
   const [reloadingSettings, setReloadingSettings] = react.useState<boolean>(false);
@@ -7687,6 +7768,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
             onPruneTraceStorage={handlePruneTraceStorage}
             onRefresh={refreshSettings}
             onReloadDisk={handleReloadDiskConfig}
+            onOpenPeerNodeModal={() => setPeerNodeModalOpen(true)}
             onControlProgram={handleControlProgram}
             onOpenProgramWindow={handleOpenProgramWindow}
           />
@@ -7747,8 +7829,16 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         onPruneTraceStorage={handlePruneTraceStorage}
         onRefresh={refreshSettings}
         onReloadDisk={handleReloadDiskConfig}
+        onOpenPeerNodeModal={() => setPeerNodeModalOpen(true)}
         onControlProgram={handleControlProgram}
         onOpenProgramWindow={handleOpenProgramWindow}
+      />
+
+      {/* 节点互联 / 添加外部渠道 Bot 弹窗 */}
+      <peerNodeModal.PeerNodeModal
+        open={peerNodeModalOpen}
+        isBossAdmin={authMe?.role === 'boss_admin' || authMe?.user?.role === 'boss_admin'}
+        onClose={() => setPeerNodeModalOpen(false)}
       />
 
       {/* 登录 JimuBots 双模式弹窗（账号密码默认 + 令牌登录备用） */}

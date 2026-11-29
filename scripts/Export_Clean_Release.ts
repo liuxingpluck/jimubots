@@ -93,7 +93,13 @@ const LEAK_RULES: readonly LeakPatternRule[] = [
     id: 'host-win-user-path',
     category: 'hard',
     description: 'Windows 个人用户目录路径',
-    pattern: /[Cc]:[\\/]+Users[\\/]+(?!runner\b|Public\b|Default\b|example\b|user\b)[A-Za-z0-9._-]+[\\/]/iu,
+    pattern: /[A-Za-z]:[\\/]+Users[\\/]+(?!runner\b|Public\b|Default\b|example\b|user\b)[^\\/\s"'`<>()|]+[\\/]/iu,
+  },
+  {
+    id: 'host-mac-user-path',
+    category: 'hard',
+    description: 'macOS 个人用户目录路径',
+    pattern: /\/Users\/(?!runner\b|Shared\b|example\b|user\b)[^/\s"'`<>()|]+\//u,
   },
   {
     id: 'host-linux-user-path',
@@ -144,6 +150,18 @@ const LEAK_RULES: readonly LeakPatternRule[] = [
     pattern: /\bghp_[A-Za-z0-9]{20,}/u,
   },
   {
+    id: 'secret-github-pat',
+    category: 'secret',
+    description: 'GitHub 细粒度访问令牌（github_pat_）',
+    pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}/u,
+  },
+  {
+    id: 'secret-aws-access-key',
+    category: 'hard',
+    description: 'AWS 访问密钥 ID（AKIA）',
+    pattern: /\bAKIA[0-9A-Z]{16}\b/u,
+  },
+  {
     id: 'secret-private-key',
     category: 'secret',
     description: 'PEM 私钥头标记',
@@ -153,7 +171,11 @@ const LEAK_RULES: readonly LeakPatternRule[] = [
     id: 'secret-api-key-assignment',
     category: 'secret',
     description: '疑似明文 api_key 配置值',
-    pattern: /api_key\s*:\s*["']?(?!\$\{|\*\*\*|(?:[a-z]+[_-])?your[_-]|example|test)[A-Za-z0-9_-]{16,}/iu,
+    pattern: new RegExp(
+      '["\']?api_key["\']?\\s*:\\s*["\']?'
+        + '(?!\\$\\{|\\*{3}|(?:[a-z]+[_-])?your[_-]|example|test)[A-Za-z0-9_+/=-]{16,}',
+      'iu',
+    ),
   },
 ];
 
@@ -403,7 +425,11 @@ function isAllowedSyntheticMatch(input: {
     return true;
   }
 
-  if (input.ruleId === 'secret-sk-key' || input.ruleId === 'secret-api-key-assignment') {
+  if (
+    input.ruleId === 'secret-sk-key'
+    || input.ruleId === 'secret-api-key-assignment'
+    || input.ruleId === 'secret-github-pat'
+  ) {
     return SYNTHETIC_MOCK_MARKER_RE.test(input.lineText);
   }
 
@@ -567,6 +593,68 @@ export interface ExportCleanReleaseInput {
 }
 
 /**
+ * 归一化路径以便跨平台判断父子目录关系（Windows 下忽略大小写）。
+ * @param rawDir 原始绝对目录路径。
+ * @returns 归一化目录字符串。
+ */
+function normalizeComparableDir(rawDir: string): string {
+  const resolved = path.resolve(rawDir);
+  if (process.platform === 'win32') return resolved.toLowerCase();
+
+  return resolved;
+}
+
+/**
+ * 判断 `candidateDir` 是否等于 `baseDir` 或位于其子路径下。
+ * @param baseDir 基准目录。
+ * @param candidateDir 待检查目录。
+ * @returns 相等或位于内部返回 true。
+ */
+function isSameOrInsideDir(baseDir: string, candidateDir: string): boolean {
+  const rel = path.relative(normalizeComparableDir(baseDir), normalizeComparableDir(candidateDir));
+  if (rel === '') return true;
+
+  return !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+/**
+ * 尽量解析真实物理路径以拦截符号链接绕过，失败时回退原始路径。
+ * @param dirPath 待解析目录路径。
+ * @returns 解析后的物理路径或原路径。
+ */
+function tryRealpath(dirPath: string): string {
+  try {
+    return fs.realpathSync(dirPath);
+  } catch {
+    return dirPath;
+  }
+}
+
+/**
+ * 守卫 `exportCleanRelease` 对 `--out` 的删除操作，拒绝文件系统根、源仓库本身、其祖先目录及内部子目录。
+ * @param input 源仓库目录与目标导出目录。
+ */
+function assertSafeExportOutDir(input: { readonly sourceDir: string; readonly outDir: string }): void {
+  const parsedRoot = path.parse(input.outDir).root;
+  if (normalizeComparableDir(input.outDir) === normalizeComparableDir(parsedRoot)) {
+    throw new Error(`安全拦截：导出目录 --out 不能为文件系统根目录：${input.outDir}`);
+  }
+
+  const realSourceDir = tryRealpath(input.sourceDir);
+  let realOutDir = input.outDir;
+  if (fs.existsSync(input.outDir)) {
+    realOutDir = tryRealpath(input.outDir);
+  }
+
+  if (isSameOrInsideDir(input.outDir, input.sourceDir) || isSameOrInsideDir(realOutDir, realSourceDir)) {
+    throw new Error('安全拦截：导出目录 --out 不能与源仓库目录相同或为其祖先目录');
+  }
+  if (isSameOrInsideDir(input.sourceDir, input.outDir) || isSameOrInsideDir(realSourceDir, realOutDir)) {
+    throw new Error('安全拦截：导出目录 --out 不能位于源仓库目录内部');
+  }
+}
+
+/**
  * 将源仓库按严格排除规则干净导出到 `outDir`，生成 SHA-256 清单，并立刻运行零泄露门禁扫描。
  * @param input 源目录、目标目录与扫描配置单对象入参。
  * @returns 导出统计、SHA-256 清单与零泄露扫描命中结果。
@@ -578,9 +666,7 @@ export function exportCleanRelease(input: ExportCleanReleaseInput): ExportCleanR
   if (!fs.existsSync(sourceDir) || !fs.statSync(sourceDir).isDirectory()) {
     throw new Error(`源仓库目录不存在：${sourceDir}`);
   }
-  if (outDir === sourceDir) {
-    throw new Error('安全拦截：导出目录 --out 不能与源仓库目录相同');
-  }
+  assertSafeExportOutDir({ sourceDir, outDir });
 
   fs.rmSync(outDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
   fs.mkdirSync(outDir, { recursive: true });
