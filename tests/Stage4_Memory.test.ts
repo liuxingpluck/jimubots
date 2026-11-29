@@ -65,9 +65,9 @@ function buildStage4ConfigYaml(token: string = ''): string {
     '    workspace: projA',
     'plugins:',
     '  - db',
-    '  - workspaces',
+    '  - runtime-tools',
     '  - mock-echo',
-    '  - bots',
+    '  - agent-core',
   ].join('\n');
 }
 

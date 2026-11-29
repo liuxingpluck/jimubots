@@ -57,14 +57,14 @@ function buildStage6ConfigYaml(token = ''): string {
     '    workspace: docs',
     'plugins:',
     '  - db',
-    '  - workspaces',
+    '  - runtime-tools',
     '  - mock-echo',
-    '  - bots',
+    '  - agent-core',
   ].join('\n');
 }
 
 /**
- * 装配带 tasks、trace、swarm、web-api 与真实 HTTP 服务的隔离测试环境。
+ * 装配带 ctlist、trace、collab、web-api 与真实 HTTP 服务的隔离测试环境。
  * @param options 测试目录与可选鉴权令牌。
  * @returns 启动就绪的应用、HTTP 服务实例与清理回调。
  */
@@ -85,8 +85,8 @@ async function createStage6Env(options: {
 
   try {
     await jimu.ctx.plugin(tracePlugin);
-    await jimu.ctx.plugin(pluginsIndex.getPlugin('tasks')!);
-    await jimu.ctx.plugin(pluginsIndex.getPlugin('swarm')!);
+    await jimu.ctx.plugin(pluginsIndex.getPlugin('ctlist')!);
+    await jimu.ctx.plugin(pluginsIndex.getPlugin('collab')!);
     await jimu.ctx.plugin(webApiPlugin, { sseHeartbeatMs: 120 });
 
     const serveOptions = checks.resolveServeStartupOptions({ host: '127.0.0.1', port: 0 }, jimu.ctx.resources.config);

@@ -132,11 +132,11 @@ function formatExpectedUtc17Prefix(timestampMs: number): string {
  */
 function buildChecklistTestYaml(configOptions?: {
   readonly token?: string;               /** 可选远端主鉴权令牌 */
-  readonly plugins?: readonly string[];  /** 启用插件名列表（默认仅 checklist） */
+  readonly plugins?: readonly string[];  /** 启用插件名列表（默认仅 ctlist） */
   readonly distDir?: string;             /** 可选覆盖静态前端目录 */
 }): string {
   const tokenText = configOptions?.token ?? '';
-  const pluginNames = configOptions?.plugins ?? ['checklist'];
+  const pluginNames = configOptions?.plugins ?? ['ctlist'];
   const yamlLines = [
     'server:',
     '  host: 127.0.0.1',
@@ -150,7 +150,7 @@ function buildChecklistTestYaml(configOptions?: {
     'plugins:',
   ];
   for (const pluginName of pluginNames) {
-    if ((pluginName === 'checklist' || pluginName === 'ctlist') && configOptions?.distDir !== undefined) {
+    if (pluginName === 'ctlist' && configOptions?.distDir !== undefined) {
       yamlLines.push(`  - name: ${pluginName}`);
       yamlLines.push('    config:');
       yamlLines.push(`      distDir: ${JSON.stringify(configOptions.distDir)}`);
@@ -169,7 +169,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
       const tmpDir = testTmp.createTestTempDir('jimu-s6-chk-json-');
       const jimuFirst = await mainMod.createApp({
         dataDir: tmpDir,
-        configYaml: buildChecklistTestYaml({ plugins: ['db', 'checklist'] }),
+        configYaml: buildChecklistTestYaml({ plugins: ['db', 'ctlist'] }),
         startHttp: true,
       });
 
@@ -294,7 +294,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
         await jimuFirst.close();
         jimuRestarted = await mainMod.createApp({
           dataDir: tmpDir,
-          configYaml: buildChecklistTestYaml({ plugins: ['checklist'] }),
+          configYaml: buildChecklistTestYaml({ plugins: ['ctlist'] }),
           startHttp: true,
         });
         const restartedServer = jimuRestarted.server;
@@ -336,7 +336,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
 
       const jimuApp = await mainMod.createApp({
         dataDir: path.join(tmpDir, 'data-root'),
-        configYaml: buildChecklistTestYaml({ plugins: ['checklist'], distDir: isolatedDistDir }),
+        configYaml: buildChecklistTestYaml({ plugins: ['ctlist'], distDir: isolatedDistDir }),
         startHttp: true,
       });
 
@@ -421,7 +421,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
       const bossToken = 'jimu-checklist-boss-token-2026';
       const jimuApp = await mainMod.createApp({
         dataDir: tmpDir,
-        configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['checklist'] }),
+        configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['ctlist'] }),
         startHttp: true,
       });
 
@@ -564,7 +564,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
       const bossToken = 'jimu-checklist-block-token';
       const jimuFirst = await mainMod.createApp({
         dataDir: tmpDir,
-        configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['checklist'] }),
+        configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['ctlist'] }),
         startHttp: true,
       });
 
@@ -669,7 +669,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
         await jimuFirst.close();
         jimuRestarted = await mainMod.createApp({
           dataDir: tmpDir,
-          configYaml: buildChecklistTestYaml({ plugins: ['checklist'] }),
+          configYaml: buildChecklistTestYaml({ plugins: ['ctlist'] }),
           startHttp: true,
         });
         const reloadedRes = await jimuRestarted.server!.getFastify().inject({
@@ -726,7 +726,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
       const tmpDir = testTmp.createTestTempDir('jimu-s6-chk-tree-');
       const jimuFirst = await mainMod.createApp({
         dataDir: tmpDir,
-        configYaml: buildChecklistTestYaml({ plugins: ['checklist'] }),
+        configYaml: buildChecklistTestYaml({ plugins: ['ctlist'] }),
         startHttp: true,
       });
 
@@ -880,7 +880,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
 
         jimuRestarted = await mainMod.createApp({
           dataDir: tmpDir,
-          configYaml: buildChecklistTestYaml({ plugins: ['checklist'] }),
+          configYaml: buildChecklistTestYaml({ plugins: ['ctlist'] }),
           startHttp: true,
         });
         const reloadedRes = await jimuRestarted.server!.getFastify().inject({
@@ -915,7 +915,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
       const bossToken = 'jimu-checklist-upload-token-2026';
       const jimuApp = await mainMod.createApp({
         dataDir: dataRoot,
-        configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['checklist'] }),
+        configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['ctlist'] }),
         startHttp: true,
       });
 
@@ -1069,7 +1069,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
       const bossToken = 'jimu-checklist-author-token';
       const jimuApp = await mainMod.createApp({
         dataDir: tmpDir,
-        configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['checklist'] }),
+        configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['ctlist'] }),
         startHttp: true,
       });
 
@@ -1191,7 +1191,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
 
       const jimuFirst = await mainMod.createApp({
         dataDir: tmpDir,
-        configYaml: buildChecklistTestYaml({ plugins: ['checklist'] }),
+        configYaml: buildChecklistTestYaml({ plugins: ['ctlist'] }),
         startHttp: true,
       });
       let jimuRestarted: mainMod.JimuApp | undefined;
@@ -1269,7 +1269,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
         await jimuFirst.close();
         jimuRestarted = await mainMod.createApp({
           dataDir: tmpDir,
-          configYaml: buildChecklistTestYaml({ plugins: ['checklist'] }),
+          configYaml: buildChecklistTestYaml({ plugins: ['ctlist'] }),
           startHttp: true,
         });
         const reloadedRes = await jimuRestarted.server!.getFastify().inject({
@@ -1301,7 +1301,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
       const tmpDir = testTmp.createTestTempDir('jimu-s6-chk-multiblock-');
       const jimuFirst = await mainMod.createApp({
         dataDir: tmpDir,
-        configYaml: buildChecklistTestYaml({ plugins: ['checklist'] }),
+        configYaml: buildChecklistTestYaml({ plugins: ['ctlist'] }),
         startHttp: true,
       });
 
@@ -1457,7 +1457,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
         await jimuFirst.close();
         jimuRestarted = await mainMod.createApp({
           dataDir: tmpDir,
-          configYaml: buildChecklistTestYaml({ plugins: ['checklist'] }),
+          configYaml: buildChecklistTestYaml({ plugins: ['ctlist'] }),
           startHttp: true,
         });
         const reloadedRes = await jimuRestarted.server!.getFastify().inject({
@@ -1489,11 +1489,11 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
     '11. v0.8.013 精确 20 位毫秒数字 ID + 一信息多视角块（views 创建/增量合并/删视角/双向同步/重启持久化/400 校验）',
     { timeout: 30_000 },
     async () => {
-      assert.match(pluginsIndex.getPlugin('checklist')?.version ?? '', /^0\.8\.\d+$/u);
+      assert.match(pluginsIndex.getPlugin('ctlist')?.version ?? '', /^0\.8\.\d+$/u);
       const tmpDir = testTmp.createTestTempDir('jimu-s6-chk-views-');
       const jimuFirst = await mainMod.createApp({
         dataDir: tmpDir,
-        configYaml: buildChecklistTestYaml({ plugins: ['checklist'] }),
+        configYaml: buildChecklistTestYaml({ plugins: ['ctlist'] }),
         startHttp: true,
       });
 
@@ -1724,7 +1724,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
         await jimuFirst.close();
         jimuRestarted = await mainMod.createApp({
           dataDir: tmpDir,
-          configYaml: buildChecklistTestYaml({ plugins: ['checklist'] }),
+          configYaml: buildChecklistTestYaml({ plugins: ['ctlist'] }),
           startHttp: true,
         });
         const reloadedRes = await jimuRestarted.server!.getFastify().inject({
@@ -1759,12 +1759,12 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
     '12. v0.8.014 块级标题（title 创建/修改/清空/重启持久化/400 校验）与轻量变更探针 GET /api/checklist/meta',
     { timeout: 30_000 },
     async () => {
-      assert.match(pluginsIndex.getPlugin('checklist')?.version ?? '', /^0\.8\.\d+$/u);
+      assert.match(pluginsIndex.getPlugin('ctlist')?.version ?? '', /^0\.8\.\d+$/u);
       const tmpDir = testTmp.createTestTempDir('jimu-s6-chk-v0814-');
       const bossToken = 'jimu-checklist-v0814-token-2026';
       const jimuFirst = await mainMod.createApp({
         dataDir: tmpDir,
-        configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['checklist'] }),
+        configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['ctlist'] }),
         startHttp: true,
       });
 
@@ -2076,7 +2076,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
         await jimuFirst.close();
         jimuRestarted = await mainMod.createApp({
           dataDir: tmpDir,
-          configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['checklist'] }),
+          configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['ctlist'] }),
           startHttp: true,
         });
         const fastifyRestarted = jimuRestarted.server!.getFastify();
@@ -2121,12 +2121,12 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
     '13. v0.8.016 多 AI 原子占坑租约锁：鉴权 401、人工硬锁 403、互斥 409、续租、释放切 review、短租约过期接管与重启持久化',
     { timeout: 30_000 },
     async () => {
-      assert.match(pluginsIndex.getPlugin('checklist')?.version ?? '', /^0\.8\.\d+$/u);
+      assert.match(pluginsIndex.getPlugin('ctlist')?.version ?? '', /^0\.8\.\d+$/u);
       const tmpDir = testTmp.createTestTempDir('jimu-s6-chk-v0816-claim-');
       const bossToken = 'jimu-checklist-v0816-claim-token';
       const jimuFirst = await mainMod.createApp({
         dataDir: tmpDir,
-        configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['checklist'] }),
+        configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['ctlist'] }),
         startHttp: true,
       });
 
@@ -2364,7 +2364,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
         await jimuFirst.close();
         jimuRestarted = await mainMod.createApp({
           dataDir: tmpDir,
-          configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['checklist'] }),
+          configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['ctlist'] }),
           startHttp: true,
         });
         const fastifyRestarted = jimuRestarted.server!.getFastify();
@@ -2397,12 +2397,12 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
     '14. v0.8.017 独立 Worker Token 最小权限隔离 + 5 秒抢标与公平票选破冰 + 公开 Skill 页与块级审核唤醒',
     { timeout: 30_000 },
     async () => {
-      assert.match(pluginsIndex.getPlugin('checklist')?.version ?? '', /^0\.8\.\d+$/u);
+      assert.match(pluginsIndex.getPlugin('ctlist')?.version ?? '', /^0\.8\.\d+$/u);
       const tmpDir = testTmp.createTestTempDir('jimu-s6-chk-v0817-auction-');
       const bossToken = 'jimu-checklist-v0817-boss-secret';
       const jimuFirst = await mainMod.createApp({
         dataDir: tmpDir,
-        configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['db', 'auth', 'checklist'] }),
+        configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['db', 'auth', 'ctlist'] }),
         startHttp: true,
       });
 
@@ -2984,7 +2984,7 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
         await jimuFirst.close();
         jimuRestarted = await mainMod.createApp({
           dataDir: tmpDir,
-          configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['db', 'auth', 'checklist'] }),
+          configYaml: buildChecklistTestYaml({ token: bossToken, plugins: ['db', 'auth', 'ctlist'] }),
           startHttp: true,
         });
         const fastifyRestarted = jimuRestarted.server!.getFastify();
@@ -3036,10 +3036,11 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
     async () => {
       assert.equal(ctlistPlugin.name, 'ctlist');
       assert.match(ctlistPlugin.version, /^0\.8\.\d+$/u);
-      assert.match(pluginsIndex.getPlugin('checklist')?.version ?? '', /^0\.8\.\d+$/u);
-      assert.equal(pluginsIndex.getPlugin('checklist')?.name, 'checklist');
+      assert.match(pluginsIndex.getPlugin('ctlist')?.version ?? '', /^0\.8\.\d+$/u);
+      assert.equal(pluginsIndex.getPlugin('ctlist')?.name, 'ctlist');
+      assert.equal(pluginsIndex.getPlugin('checklist'), undefined);
 
-      //M 15a. listBuiltinPlugins() 自动去重，保留主入口 ctlist，不因向后兼容别名 checklist 重复输出。
+      //M 15a. listBuiltinPlugins() 仅输出正式主入口 ctlist，已移除的旧别名 checklist 不再注册。
       const builtinSummaries = pluginsIndex.listBuiltinPlugins();
       const ctlistEntries = builtinSummaries.filter((entry) => entry.name === 'ctlist');
       const checklistAliasEntries = builtinSummaries.filter((entry) => entry.name === 'checklist');

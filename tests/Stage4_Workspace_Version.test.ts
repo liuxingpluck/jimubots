@@ -239,7 +239,7 @@ void test.describe('Workspace 只读浏览 HTTP 接口（SEC-01 / SEC-02 / SEC-0
         '  port: 0',
         `  token: "${secretToken}"`,
         'plugins:',
-        '  - workspaces',
+        '  - runtime-tools',
         'workspaces:',
         '  proj: proj_ws',
       ].join('\n');

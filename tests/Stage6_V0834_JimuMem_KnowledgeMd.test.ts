@@ -58,7 +58,7 @@ function buildTrackJTestConfigYaml(input: {
       },
     ],
     programs: input.programs ?? [],
-    plugins: ['db', 'workspaces', 'mock-echo', 'bots'],
+    plugins: ['db', 'runtime-tools', 'mock-echo', 'agent-core'],
   };
   if (input.memory !== undefined) {
     docObject.memory = input.memory;

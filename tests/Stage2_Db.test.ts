@@ -56,8 +56,8 @@ const STAGE2_DB_YAML = [
   '  file: data/jimubots.db',
   'plugins:',
   '  - db',
-  '  - workspaces',
-  '  - bots',
+  '  - runtime-tools',
+  '  - agent-core',
   '  - mock-echo',
 ].join('\n');
 
@@ -425,7 +425,8 @@ void test.describe('Stage 2 db 插件：方言无关异步契约 + 迁移账本 
         assert.equal(sess?.state, 'done');
         assert.equal(sess?.steps, 2);
         assert.equal(sess?.transcript.length, 4);
-        assert.deepEqual(sess?.meta, { pluginTag: 'context-fit', summaryCount: 2 });
+        assert.equal(sess?.meta.pluginTag, 'context-fit');
+        assert.equal(sess?.meta.summaryCount, 2);
 
         //M 续聊第二轮并追加新 meta 字段，验证重启恢复后原 meta 保留且新写入持久生效。
         app2.ctx.on('session/after-model', (req) => {
@@ -438,7 +439,9 @@ void test.describe('Stage 2 db 插件：方言无关异步契约 + 迁移账本 
         });
         assert.equal(turn2.ok, true);
         const sessAfterTurn2 = await app2.ctx.bots.getSession(savedSessionId);
-        assert.deepEqual(sessAfterTurn2?.meta, { pluginTag: 'context-fit', summaryCount: 2, secondTurn: true });
+        assert.equal(sessAfterTurn2?.meta.pluginTag, 'context-fit');
+        assert.equal(sessAfterTurn2?.meta.summaryCount, 2);
+        assert.equal(sessAfterTurn2?.meta.secondTurn, true);
 
         //M 损坏的 meta_json 必须优雅降级为 {}，绝不导致查库崩溃。
         await app2.ctx.db.execute('UPDATE `sessions` SET `meta_json` = ? WHERE `id` = ?', [
@@ -552,7 +555,7 @@ void test.describe('Stage 2 db 插件：方言无关异步契约 + 迁移账本 
         assert.equal(nextTurn.ok, true);
         assert.equal(nextTurn.turnNodeId.startsWith('node_'), true);
         const updatedSess = await upgradedApp.ctx.bots.getSession('legacy-sess-v1');
-        assert.deepEqual(updatedSess?.meta, { upgradedFrom: 'v1' });
+        assert.equal(updatedSess?.meta.upgradedFrom, 'v1');
       } finally {
         await upgradedApp.close();
       }
@@ -569,8 +572,8 @@ void test.describe('Stage 2 db 插件：方言无关异步契约 + 迁移账本 
       '  file: data/unused.db',
       'plugins:',
       '  - db',
-      '  - workspaces',
-      '  - bots',
+      '  - runtime-tools',
+      '  - agent-core',
       '  - mock-echo',
     ].join('\n');
 
@@ -647,7 +650,7 @@ void test.describe('Stage 2 db 插件：方言无关异步契约 + 迁移账本 
           assert.equal(storedMsg?.toolRecords.length, 1);
           const storedSess = await app.ctx.bots.getSession('mysql-sess-1');
           assert.equal(storedSess?.transcript.length, 6);
-          assert.deepEqual(storedSess?.meta, { mysqlTag: 'persisted-ok' });
+          assert.equal(storedSess?.meta.mysqlTag, 'persisted-ok');
           const allSessions = await app.ctx.bots.listSessions();
           assert.equal(allSessions.length, 1);
         } finally {

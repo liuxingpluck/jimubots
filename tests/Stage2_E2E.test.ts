@@ -54,10 +54,9 @@ function buildInitialConfigYaml(token: string): string {
     '    workspace: default',
     'plugins:',
     '  - db',
-    '  - workspaces',
+    '  - runtime-tools',
     '  - mock-echo',
-    '  - model-pi',
-    '  - bots',
+    '  - agent-core',
     '  - web-api',
   ].join('\n');
 }
@@ -100,10 +99,9 @@ function buildUpdatedConfigYaml(token: string): string {
     '    workspace: default',
     'plugins:',
     '  - db',
-    '  - workspaces',
+    '  - runtime-tools',
     '  - mock-echo',
-    '  - model-pi',
-    '  - bots',
+    '  - agent-core',
     '  - web-api',
   ].join('\n');
 }
@@ -254,7 +252,8 @@ void test.describe('Stage 2 全栈纯后端 E2E（127.0.0.1:0 + model-pi 离线 
         assert.equal(getSessJson.session.state, 'done');
         assert.equal(getSessJson.session.steps, 2);
         assert.equal(getSessJson.session.transcript.length, 4);
-        assert.deepEqual(getSessJson.session.meta, { pluginTag: 'context-fit', summaryCount: 2 });
+        assert.equal(getSessJson.session.meta.pluginTag, 'context-fit');
+        assert.equal(getSessJson.session.meta.summaryCount, 2);
 
         //M 5. GET /api/settings（严格验证 SEC-02 脱敏）
         const settingsRes = await fetch(`${baseUrl}/api/settings`);
@@ -366,7 +365,8 @@ void test.describe('Stage 2 全栈纯后端 E2E（127.0.0.1:0 + model-pi 离线 
         assert.equal(historySess.ok, true);
         assert.equal(historySess.session.state, 'done');
         assert.equal(historySess.session.transcript.length, 4);
-        assert.deepEqual(historySess.session.meta, { pluginTag: 'context-fit', summaryCount: 2 });
+        assert.equal(historySess.session.meta.pluginTag, 'context-fit');
+        assert.equal(historySess.session.meta.summaryCount, 2);
         //G P1-2：重启后从磁盘重新加载的 provider api_key 必须依然是完整真密钥。
         const reloadedStatus = app2.ctx.modelPi.getProvidersSnapshot();
         assert.equal(reloadedStatus[0].api_key, '***');
@@ -391,9 +391,9 @@ void test.describe('Stage 2 全栈纯后端 E2E（127.0.0.1:0 + model-pi 离线 
       `  token: "${token}"`,
       'plugins:',
       '  - db',
-      '  - workspaces',
+      '  - runtime-tools',
       '  - mock-echo',
-      '  - bots',
+      '  - agent-core',
       '  - web-api',
     ].join('\n');
 
@@ -594,10 +594,9 @@ void test.describe('Stage 2 全栈纯后端 E2E（127.0.0.1:0 + model-pi 离线 
       '    workspace: default',
       'plugins:',
       '  - db',
-      '  - workspaces',
+      '  - runtime-tools',
       '  - mock-echo',
-      '  - model-pi',
-      '  - bots',
+      '  - agent-core',
     ].join('\n');
 
     try {

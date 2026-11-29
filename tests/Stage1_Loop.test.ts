@@ -200,9 +200,9 @@ void test.describe('Stage 1 Cordis 4 四件套 + mock-echo 全关口闭环', () 
       '  port: 0',
       'plugins:',
       '  - web-api',
-      '  - bots',
+      '  - agent-core',
       '  - mock-echo',
-      '  - workspaces',
+      '  - runtime-tools',
       '  - db',
       '  - toString',
       '  - constructor',
@@ -217,8 +217,8 @@ void test.describe('Stage 1 Cordis 4 四件套 + mock-echo 全关口闭环', () 
       try {
         const statusMap = new Map(jimu.ctx.resources.pluginStatus.map((item) => [item.name, item]));
         assert.equal(statusMap.get('db')?.state, 'ok');
-        assert.equal(statusMap.get('workspaces')?.state, 'ok');
-        assert.equal(statusMap.get('bots')?.state, 'ok');
+        assert.equal(statusMap.get('runtime-tools')?.state, 'ok');
+        assert.equal(statusMap.get('agent-core')?.state, 'ok');
         assert.equal(statusMap.get('web-api')?.state, 'ok');
         assert.equal(statusMap.get('toString')?.state, 'failed');
         assert.equal(statusMap.get('constructor')?.state, 'failed');

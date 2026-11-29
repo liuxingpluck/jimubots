@@ -414,9 +414,8 @@ void test.describe('能力 1：NetProxy、Bun 回环直连、SEC-02 防劫持与
           '    model: p_codex/gpt-5-codex',
           'plugins:',
           '  - db',
-          '  - workspaces',
-          '  - model-pi',
-          '  - bots',
+          '  - runtime-tools',
+          '  - agent-core',
         ].join('\n');
 
       try {
@@ -552,7 +551,7 @@ void test.describe('能力 1：NetProxy、Bun 回环直连、SEC-02 防劫持与
                 },
               },
               bots: [{ id: 'bot-px', name: '代理测试', model: 'p_proxy/m1' }],
-              plugins: ['db', 'workspaces', 'model-pi', 'bots'],
+              plugins: ['db', 'runtime-tools', 'agent-core'],
             });
             jimu.ctx.resources.applyConfig(reloadedCfg);
             await jimu.ctx.bots.receiveMessage({ bot: 'bot-px', text: 'reload proxy' });

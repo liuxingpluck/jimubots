@@ -30,8 +30,8 @@ const SCHEMA_TEST_YAML = [
   '  file: data/jimubots.db',
   'plugins:',
   '  - db',
-  '  - workspaces',
-  '  - bots',
+  '  - runtime-tools',
+  '  - agent-core',
   '  - mock-echo',
 ].join('\n');
 
@@ -202,7 +202,7 @@ void test.describe('Stage 2 #762 schema_version 版本守卫与独立离线迁�
         const loaded = await app2.ctx.bots.getSession(savedSessionId);
         assert.notEqual(loaded, undefined);
         assert.equal(loaded?.kind, 'front');
-        assert.deepEqual(loaded?.meta, { svFresh: true });
+        assert.equal(loaded?.meta.svFresh, true);
       } finally {
         await app2.close();
       }
@@ -411,7 +411,7 @@ void test.describe('Stage 2 #762 schema_version 版本守卫与独立离线迁�
         assert.equal(res.ok, true);
         assert.equal(res.turnNodeId.startsWith('node_'), true);
         const updated = await appV1.ctx.bots.getSession('cli-legacy-1');
-        assert.deepEqual(updated?.meta, { cliMigrated: true });
+        assert.equal(updated?.meta.cliMigrated, true);
       } finally {
         await appV1.close();
       }

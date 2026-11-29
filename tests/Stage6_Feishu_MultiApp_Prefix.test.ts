@@ -119,10 +119,10 @@ function buildMultiAppConfigYaml(options: {
   lines.push(
     'plugins:',
     '  - db',
-    '  - workspaces',
+    '  - runtime-tools',
     '  - mock-echo',
-    '  - bots',
-    '  - relay',
+    '  - agent-core',
+    '  - collab',
     'channels:',
     '  feishu:',
     '    enabled: true',

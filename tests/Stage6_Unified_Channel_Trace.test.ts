@@ -60,7 +60,7 @@ void test.describe('Stage 6 统一多渠道来源标记与行内全链路实时�
       const jimu = await mainMod.createApp({
         dataDir: tmpDir,
         configYaml: buildUnifiedTestConfigYaml({
-          plugins: ['db', 'workspaces', 'agent-core'],
+          plugins: ['db', 'runtime-tools', 'agent-core'],
           model: 'demo/trace-model',
         }),
         startHttp: false,
@@ -218,7 +218,7 @@ void test.describe('Stage 6 统一多渠道来源标记与行内全链路实时�
         dataDir: tmpDir,
         configYaml: buildUnifiedTestConfigYaml({
           token,
-          plugins: ['db', 'workspaces', 'mock-echo', 'bots'],
+          plugins: ['db', 'runtime-tools', 'mock-echo', 'agent-core'],
           model: 'mock/echo',
         }),
         startHttp: false,
@@ -354,7 +354,8 @@ void test.describe('Stage 6 统一多渠道来源标记与行内全链路实时�
 
         const pureHttpDetail = await jimu.ctx.bots.getSession(pureHttpSessionId);
         assert.equal(pureHttpDetail?.channel, 'http');
-        assert.deepEqual(pureHttpDetail?.meta, {});
+        assert.equal(pureHttpDetail?.meta.channel, undefined);
+        assert.equal(pureHttpDetail?.meta.from, undefined);
 
         const missingMsgsRes = await app.inject({
           method: 'GET',
@@ -381,7 +382,7 @@ void test.describe('Stage 6 统一多渠道来源标记与行内全链路实时�
         dataDir: tmpDir,
         configYaml: buildUnifiedTestConfigYaml({
           token,
-          plugins: ['db', 'workspaces', 'agent-core'],
+          plugins: ['db', 'runtime-tools', 'agent-core'],
           model: 'demo/default-model',
         }),
         startHttp: false,

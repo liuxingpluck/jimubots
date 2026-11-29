@@ -380,7 +380,7 @@ void test.describe('v0.8.039 Track B 会话导出 Obsidian Markdown 与权限隔
         '    workspace: default',
         'plugins:',
         '  - db',
-        '  - workspaces',
+        '  - runtime-tools',
         '  - auth',
         '  - mock-echo',
         '  - agent-core',

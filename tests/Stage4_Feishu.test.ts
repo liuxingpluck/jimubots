@@ -131,10 +131,10 @@ function buildFeishuTestYaml(options: {
   lines.push(
     'plugins:',
     '  - db',
-    '  - workspaces',
+    '  - runtime-tools',
     '  - mock-echo',
     '  - web-api',
-    '  - bots',
+    '  - agent-core',
   );
   if (options.withFeishuChannel === true) {
     lines.push('channels:', '  feishu:');

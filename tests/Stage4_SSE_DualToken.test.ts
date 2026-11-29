@@ -98,16 +98,14 @@ function buildDualTokenConfigYaml(options: {
     ...extraBots,
     'plugins:',
     '  - db',
-    '  - workspaces',
+    '  - security-gate',
+    '  - runtime-tools',
     '  - mock-echo',
-    '  - model-pi',
-    '  - approval',
     '  - name: trace',
     '    config:',
     '      recordMode: all',
-    '  - context-fit',
+    '  - agent-core',
     webApiPluginBlock,
-    '  - bots',
   ].join('\n');
 }
 

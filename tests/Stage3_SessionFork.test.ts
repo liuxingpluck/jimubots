@@ -56,10 +56,9 @@ function buildForkTestYaml(): string {
     '    workspace: proj',
     'plugins:',
     '  - db',
-    '  - workspaces',
+    '  - runtime-tools',
     '  - mock-echo',
-    '  - model-pi',
-    '  - bots',
+    '  - agent-core',
   ].join('\n');
 }
 
@@ -302,7 +301,7 @@ void test.describe('Stage 3 Track 4：会话节点分叉（Session Fork）与前
         configYaml: buildForkTestYaml(),
         startHttp: false,
       });
-      await app.ctx.plugin(pluginsIndex.getPlugin('file-tools')!);
+      await app.ctx.plugin(pluginsIndex.getPlugin('runtime-tools')!);
 
       let parentId = '';
       let parentNodeId = '';
@@ -373,7 +372,7 @@ void test.describe('Stage 3 Track 4：会话节点分叉（Session Fork）与前
         configYaml: buildForkTestYaml(),
         startHttp: false,
       });
-      await app2.ctx.plugin(pluginsIndex.getPlugin('file-tools')!);
+      await app2.ctx.plugin(pluginsIndex.getPlugin('runtime-tools')!);
       try {
         const storedBg = await app2.ctx.bots.getSession(bgSessionId);
         assert.equal(storedBg?.kind, 'background');
@@ -428,7 +427,7 @@ void test.describe('Stage 3 Track 4：会话节点分叉（Session Fork）与前
         assert.equal(beforeModelEffort, 'medium');
         const sessDefault = await app.ctx.bots.getSession('ses_front_default');
         assert.equal(sessDefault?.maxThinkingEffort, 'medium');
-        assert.deepEqual(sessDefault?.meta, {});
+        assert.equal(sessDefault?.meta.maxThinkingEffort, undefined);
 
         //M 2. 前台显式传入 thinkingEffort='xhigh' -> 强制钳制封顶为 'medium'。
         let clampedBeforeModel: unknown;

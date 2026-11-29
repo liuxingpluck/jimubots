@@ -1,9 +1,9 @@
 /**
- * Stage 6 插件瘦身（20 → 12）Phase 5 专项强契约验收测试：
- * 1. 精确 12 插件清单与 `config.example.yaml` 100% 对齐 + 防原型链污染 + `mock-echo` 按需可解析；
+ * Stage 6 插件体系强契约验收测试（12 正式生产插件 + 2 扩展插件 + mock-echo，零旧兼容别名残留）：
+ * 1. 精确 12 插件清单与 `config.example.yaml` 100% 对齐 + 2 扩展插件（`jev-decision` / `peer-node`）+ `mock-echo` 按需可解析 + 防原型链污染；
  * 2. 全部 12 插件倒序冷启 + 真实 HTTP（`127.0.0.1:0`）路由零冲突 + `#762` 7 条基线 `schema_version` 冻结与二次重启零迁移；
- * 3. 12 个旧别名全覆盖解析与 5 组合并主插件新旧混配 100% 幂等无冲突（零重复路由、服务引用一致、零重复工具）；
- * 4. `ctlist` 独立零库模式 vs 带 `db` 双模 vs `enableTasks: false` vs 旧 `checklist` 零建表契约；
+ * 3. 12 个已移除旧插件名全量返回 `undefined` 且配置挂载标记 `failed`，5 组合并主插件幂等重挂与 12+2 全量协同零冲突；
+ * 4. `ctlist` 独立零库模式 vs 带 `db` 双模 vs `enableTasks: false` vs 已移除旧名 `checklist` 不再挂载；
  * 5. 关口一（`session/before-model`）在 `agent-core` 内运行期执行顺序锁定：`bots` → `contextFit` → `modelPi`。
  */
 import * as assert from 'node:assert/strict';
@@ -37,8 +37,11 @@ const EXPECTED_CANONICAL_PLUGINS: readonly string[] = [
   'web-api',
 ];
 
-/** 12 个向后兼容旧版细粒度插件别名全集。 */
-const EXPECTED_LEGACY_ALIASES: readonly string[] = [
+/** 2 个可选按需启用的扩展插件清单。 */
+const EXPECTED_EXTENSION_PLUGINS: readonly string[] = ['jev-decision', 'peer-node'];
+
+/** 已彻底移除的 12 个旧细粒度插件名全集（均不可再解析或挂载）。 */
+const EXPECTED_REMOVED_LEGACY_NAMES: readonly string[] = [
   'decision',
   'approval',
   'workspaces',
@@ -233,18 +236,21 @@ function listToolNamesForKind(input: {
   return input.jimuApp.ctx.tools.listForKind(input.sessionKind).map((toolSummary) => toolSummary.name);
 }
 
-void test.describe('Stage 6 Phase 5：20 → 12 插件瘦身收口强契约验收', () => {
+void test.describe('Stage 6 插件体系强契约验收（12 正式插件 + 2 扩展插件 + 零旧别名残留）', () => {
   void test.it(
-    '用例 1：精确 12 插件清单与 config.example.yaml 100% 对齐、拓扑无环且免疫原型链污染',
+    '用例 1：精确 12 插件清单与 config.example.yaml 100% 对齐、2 扩展与 mock-echo 可解析、拓扑无环且拒绝旧别名与原型链污染',
     () => {
-      //M 1a. 断言 listBuiltinPlugins() 严格返回 12 个正式生产插件，零混入 mock-echo 与 12 个旧别名。
+      //M 1a. 断言 listBuiltinPlugins() 严格返回 12 个正式生产插件，零混入扩展插件、mock-echo 与 12 个已移除旧名。
       const builtinSummaries = pluginsIndex.listBuiltinPlugins();
       const builtinNames = builtinSummaries.map((pluginSummary) => pluginSummary.name);
       assert.equal(builtinNames.length, 12);
       assert.deepEqual(builtinNames, [...EXPECTED_CANONICAL_PLUGINS]);
       assert.equal(builtinNames.includes('mock-echo'), false);
-      for (const legacyAlias of EXPECTED_LEGACY_ALIASES) {
-        assert.equal(builtinNames.includes(legacyAlias), false, `正式清单绝不应包含旧别名 ${legacyAlias}`);
+      for (const extPluginName of EXPECTED_EXTENSION_PLUGINS) {
+        assert.equal(builtinNames.includes(extPluginName), false, `正式清单不应包含扩展插件 ${extPluginName}`);
+      }
+      for (const removedLegacyName of EXPECTED_REMOVED_LEGACY_NAMES) {
+        assert.equal(builtinNames.includes(removedLegacyName), false, `正式清单绝不应包含已移除旧名 ${removedLegacyName}`);
       }
 
       //M 1b. 读取根目录 config.example.yaml，断言 plugins 数组精确 12 项且 auth 紧随 db。
@@ -258,8 +264,8 @@ void test.describe('Stage 6 Phase 5：20 → 12 插件瘦身收口强契约验�
       assert.equal(examplePluginNames.indexOf('db'), 0);
       assert.equal(examplePluginNames.indexOf('auth'), 1);
       assert.equal(examplePluginNames.includes('mock-echo'), false);
-      for (const legacyAlias of EXPECTED_LEGACY_ALIASES) {
-        assert.equal(examplePluginNames.includes(legacyAlias), false);
+      for (const removedLegacyName of EXPECTED_REMOVED_LEGACY_NAMES) {
+        assert.equal(examplePluginNames.includes(removedLegacyName), false);
       }
 
       //M 1c. 倒序输入 sortPluginsByDependencies 验证严格无环且拓扑依赖顺序完全有效。
@@ -270,10 +276,23 @@ void test.describe('Stage 6 Phase 5：20 → 12 插件瘦身收口强契约验�
         orderedNames: sortedPluginNames,
       });
 
-      //M 1d. 防原型链污染断言 + mock-echo 在测试辅助层仍可按需解析。
+      //M 1d. 防原型链污染 + 已移除旧名全返回 undefined + 2 扩展插件与 mock-echo 均可解析。
       assert.equal(pluginsIndex.getPlugin('toString'), undefined);
       assert.equal(pluginsIndex.getPlugin('__proto__'), undefined);
       assert.equal(pluginsIndex.getPlugin('constructor'), undefined);
+      for (const removedLegacyName of EXPECTED_REMOVED_LEGACY_NAMES) {
+        assert.equal(
+          pluginsIndex.getPlugin(removedLegacyName),
+          undefined,
+          `已移除旧名 ${removedLegacyName} 必须返回 undefined`,
+        );
+      }
+
+      for (const extPluginName of EXPECTED_EXTENSION_PLUGINS) {
+        const extModule = pluginsIndex.getPlugin(extPluginName);
+        assert.notEqual(extModule, undefined, `扩展插件 ${extPluginName} 必须可解析`);
+        assert.equal(extModule?.name, extPluginName);
+      }
 
       const mockEchoModule = pluginsIndex.getPlugin('mock-echo');
       assert.notEqual(mockEchoModule, undefined);
@@ -390,117 +409,113 @@ void test.describe('Stage 6 Phase 5：20 → 12 插件瘦身收口强契约验�
   );
 
   void test.it(
-    '用例 3：12 个旧别名全覆盖解析与 5 组合并主插件新旧混配 100% 幂等无冲突',
+    '用例 3：已移除旧名拒绝挂载 + 5 组合并主插件幂等重挂 + 12 正式与 2 扩展协同零冲突',
     async () => {
-      //M 3a. 逐一断言 12 个旧别名均可通过 getPlugin 解析，且 name 与别名一致。
-      for (const legacyAlias of EXPECTED_LEGACY_ALIASES) {
-        const resolvedAlias = pluginsIndex.getPlugin(legacyAlias);
-        assert.notEqual(resolvedAlias, undefined, `旧别名 ${legacyAlias} 必须可解析`);
-        assert.equal(resolvedAlias?.name, legacyAlias);
-      }
-
-      //M 3b. 先以纯 5 组合并主插件（+ db + web-api）采集基线工具清单，再测试新旧全量混配挂载。
+      //M 3a. 逐一断言 12 个已移除旧名均返回 undefined，且在配置中使用时会精准记为 failed 而不污染生产插件。
+      const removedDir = testTmp.createTestTempDir('jimu-s6-p5-removed-');
       const baselineDir = testTmp.createTestTempDir('jimu-s6-p5-base-');
-      const mixedDir = testTmp.createTestTempDir('jimu-s6-p5-mix-');
-      const reverseMixedDir = testTmp.createTestTempDir('jimu-s6-p5-rmix-');
-      const canonicalGroupPlugins: readonly string[] = [
-        'db',
-        'security-gate',
-        'runtime-tools',
-        'ctlist',
-        'agent-core',
-        'collab',
-        'web-api',
-      ];
-      const mixedPlugins: readonly string[] = [...canonicalGroupPlugins, ...EXPECTED_LEGACY_ALIASES];
-      const reverseMixedPlugins: readonly string[] = [
-        'db',
-        ...EXPECTED_LEGACY_ALIASES,
-        'security-gate',
-        'runtime-tools',
-        'ctlist',
-        'agent-core',
-        'collab',
-        'web-api',
-      ];
+      const fullExtDir = testTmp.createTestTempDir('jimu-s6-p5-ext-');
 
+      const consolidatedPlugins: readonly string[] = [
+        'security-gate',
+        'runtime-tools',
+        'ctlist',
+        'agent-core',
+        'collab',
+      ];
+      const canonicalGroupPlugins: readonly string[] = ['db', ...consolidatedPlugins, 'web-api'];
+      const fullWithExtensionsPlugins: readonly string[] = [
+        ...EXPECTED_EXTENSION_PLUGINS,
+        ...EXPECTED_CANONICAL_PLUGINS,
+      ].reverse();
+
+      let removedCheckApp: mainMod.JimuApp | undefined;
       let baselineApp: mainMod.JimuApp | undefined;
-      let mixedApp: mainMod.JimuApp | undefined;
-      let reverseMixedApp: mainMod.JimuApp | undefined;
+      let fullExtApp: mainMod.JimuApp | undefined;
       try {
+        removedCheckApp = await mainMod.createApp({
+          dataDir: removedDir,
+          configYaml: buildConsolidationTestYaml({ plugins: ['db', ...EXPECTED_REMOVED_LEGACY_NAMES] }),
+          startHttp: false,
+        });
+        const removedStatusMap = new Map(
+          removedCheckApp.ctx.resources.pluginStatus.map((statusItem) => [statusItem.name, statusItem]),
+        );
+        assert.equal(removedStatusMap.get('db')?.state, 'ok');
+        for (const removedName of EXPECTED_REMOVED_LEGACY_NAMES) {
+          assert.equal(pluginsIndex.getPlugin(removedName), undefined);
+          assert.equal(removedStatusMap.get(removedName)?.state, 'failed', `已移除旧名 ${removedName} 状态必须为 failed`);
+        }
+
+        //M 3b. 启动 5 组合并主插件 + db + web-api（含真实 HTTP 路由），验证全部底层服务就绪且幂等重调 apply 零冲突。
         baselineApp = await mainMod.createApp({
           dataDir: baselineDir,
           configYaml: buildConsolidationTestYaml({ plugins: canonicalGroupPlugins }),
-          startHttp: false,
-        });
-        const baselineFrontTools = listToolNamesForKind({ jimuApp: baselineApp, sessionKind: 'front' }).sort();
-        const baselineBgTools = listToolNamesForKind({ jimuApp: baselineApp, sessionKind: 'background' }).sort();
-
-        //M 3c. 主插件 + 全部 12 个旧别名同时混配启动（含真实 HTTP 路由挂载），校验零冲突、服务一致、零重复工具。
-        mixedApp = await mainMod.createApp({
-          dataDir: mixedDir,
-          configYaml: buildConsolidationTestYaml({ plugins: mixedPlugins }),
           startHttp: true,
           port: 0,
         });
-
-        assert.equal(mixedApp.ctx.resources.pluginStatus.length, mixedPlugins.length);
-        for (const statusItem of mixedApp.ctx.resources.pluginStatus) {
-          assert.equal(
-            statusItem.state,
-            'ok',
-            `混配插件 ${statusItem.name} 应为 ok，实际为 ${statusItem.state}：${statusItem.error}`,
-          );
+        assert.equal(baselineApp.ctx.resources.pluginStatus.length, canonicalGroupPlugins.length);
+        for (const statusItem of baselineApp.ctx.resources.pluginStatus) {
+          assert.equal(statusItem.state, 'ok', `插件 ${statusItem.name} 应为 ok，实际为 ${statusItem.state}`);
         }
 
-        //M 校验 12 个业务服务句柄全部挂载且再次调用旧别名 apply 后服务引用完全一致（100% 幂等）。
+        const baselineFrontTools = listToolNamesForKind({ jimuApp: baselineApp, sessionKind: 'front' }).sort();
+        const baselineBgTools = listToolNamesForKind({ jimuApp: baselineApp, sessionKind: 'background' }).sort();
+        assert.equal(new Set(baselineFrontTools).size, baselineFrontTools.length);
+        assert.equal(new Set(baselineBgTools).size, baselineBgTools.length);
+
         const expectedServiceKeys = [
           'decision',
           'approval',
           'workspaces',
           'fileTools',
           'exec',
+          'mediaGen',
+          'vision',
+          'checklist',
+          'tasks',
           'bots',
           'modelPi',
           'contextFit',
-          'checklist',
-          'tasks',
+          'subsessions',
           'relay',
           'swarm',
+          'personas',
+          'fastDecision',
+          'playground',
+          'webApi',
         ] as const;
         const serviceIdentitySymbol = Symbol('phase5.serviceIdentity');
         for (const serviceKey of expectedServiceKeys) {
-          const serviceInstance = mixedApp.ctx.get(serviceKey) as Record<symbol, unknown> | undefined;
-          assert.notEqual(serviceInstance, undefined, `混配后服务 ctx.${serviceKey} 必须就绪`);
+          const serviceInstance = baselineApp.ctx.get(serviceKey) as Record<symbol, unknown> | undefined;
+          assert.notEqual(serviceInstance, undefined, `服务 ctx.${serviceKey} 必须就绪`);
           serviceInstance![serviceIdentitySymbol] = serviceKey;
         }
 
-        //M 手动复调全部 12 个旧别名 apply，断言不会覆写已有服务底层实例也不会抛出重复注册错误。
-        for (const legacyAlias of EXPECTED_LEGACY_ALIASES) {
-          const aliasModule = pluginsIndex.getPlugin(legacyAlias);
-          assert.notEqual(aliasModule, undefined);
-          const applyResult = aliasModule!.apply(mixedApp.ctx);
-          await Promise.resolve(applyResult);
+        //M 复调 5 组合并主插件 apply：不得覆写底层服务实例、不得重复注册工具或触发路由冲突。
+        for (const groupPluginName of consolidatedPlugins) {
+          const groupModule = pluginsIndex.getPlugin(groupPluginName);
+          assert.notEqual(groupModule, undefined);
+          await Promise.resolve(groupModule!.apply(baselineApp.ctx));
         }
         for (const serviceKey of expectedServiceKeys) {
-          const afterInstance = mixedApp.ctx.get(serviceKey) as Record<symbol, unknown> | undefined;
+          const afterInstance = baselineApp.ctx.get(serviceKey) as Record<symbol, unknown> | undefined;
           assert.equal(
             afterInstance?.[serviceIdentitySymbol],
             serviceKey,
-            `幂等重调旧别名后 ctx.${serviceKey} 底层服务实例必须保持一致`,
+            `幂等重调主插件后 ctx.${serviceKey} 底层服务实例必须保持一致`,
           );
         }
+        assert.deepEqual(
+          listToolNamesForKind({ jimuApp: baselineApp, sessionKind: 'front' }).sort(),
+          baselineFrontTools,
+        );
+        assert.deepEqual(
+          listToolNamesForKind({ jimuApp: baselineApp, sessionKind: 'background' }).sort(),
+          baselineBgTools,
+        );
 
-        //M 校验工具列表无重复注册且与纯主插件基线集合完全一致。
-        const mixedFrontTools = listToolNamesForKind({ jimuApp: mixedApp, sessionKind: 'front' });
-        const mixedBgTools = listToolNamesForKind({ jimuApp: mixedApp, sessionKind: 'background' });
-        assert.equal(new Set(mixedFrontTools).size, mixedFrontTools.length);
-        assert.equal(new Set(mixedBgTools).size, mixedBgTools.length);
-        assert.deepEqual([...mixedFrontTools].sort(), baselineFrontTools);
-        assert.deepEqual([...mixedBgTools].sort(), baselineBgTools);
-
-        //M 校验混配实例 HTTP 路由正常响应 200，无 Fastify 重复路由冲突。
-        const mixedFastify = mixedApp.server!.getFastify();
+        const baselineFastify = baselineApp.server!.getFastify();
         for (const routePath of [
           '/api/health',
           '/api/approvals',
@@ -512,53 +527,58 @@ void test.describe('Stage 6 Phase 5：20 → 12 插件瘦身收口强契约验�
           '/api/relay/workers',
           '/api/swarm/batches',
         ]) {
-          const injectRes = await mixedFastify.inject({ method: 'GET', url: routePath });
-          assert.equal(injectRes.statusCode, 200, `混配路由 ${routePath} 应返回 200`);
+          const injectRes = await baselineFastify.inject({ method: 'GET', url: routePath });
+          assert.equal(injectRes.statusCode, 200, `路由 ${routePath} 应返回 200`);
         }
 
-        //M 3d. 反向混配（先写 12 个旧别名、再写 5 组合并主插件）同样 100% 幂等无冲突。
-        reverseMixedApp = await mainMod.createApp({
-          dataDir: reverseMixedDir,
-          configYaml: buildConsolidationTestYaml({ plugins: reverseMixedPlugins }),
+        //M 3c. 12 正式插件 + 2 扩展插件（jev-decision + peer-node）全量倒序冷启零冲突且全部就绪。
+        fullExtApp = await mainMod.createApp({
+          dataDir: fullExtDir,
+          configYaml: buildConsolidationTestYaml({ plugins: fullWithExtensionsPlugins }),
           startHttp: true,
           port: 0,
         });
-        assert.equal(reverseMixedApp.ctx.resources.pluginStatus.length, reverseMixedPlugins.length);
-        for (const statusItem of reverseMixedApp.ctx.resources.pluginStatus) {
-          assert.equal(statusItem.state, 'ok', `反向混配插件 ${statusItem.name} 应为 ok`);
+        assert.equal(fullExtApp.ctx.resources.pluginStatus.length, 14);
+        for (const statusItem of fullExtApp.ctx.resources.pluginStatus) {
+          assert.equal(
+            statusItem.state,
+            'ok',
+            `12+2 全量插件 ${statusItem.name} 应为 ok，实际为 ${statusItem.state}：${statusItem.error}`,
+          );
         }
-        const reverseFrontTools = listToolNamesForKind({ jimuApp: reverseMixedApp, sessionKind: 'front' });
-        assert.equal(new Set(reverseFrontTools).size, reverseFrontTools.length);
-        assert.deepEqual([...reverseFrontTools].sort(), baselineFrontTools);
+        assert.notEqual(fullExtApp.ctx.get('jevDecision'), undefined);
+        assert.notEqual(fullExtApp.ctx.get('peerNode'), undefined);
+        const fullExtFrontTools = listToolNamesForKind({ jimuApp: fullExtApp, sessionKind: 'front' });
+        assert.equal(new Set(fullExtFrontTools).size, fullExtFrontTools.length);
       } finally {
-        if (reverseMixedApp !== undefined) {
-          await reverseMixedApp.close();
-        }
-        if (mixedApp !== undefined) {
-          await mixedApp.close();
+        if (fullExtApp !== undefined) {
+          await fullExtApp.close();
         }
         if (baselineApp !== undefined) {
           await baselineApp.close();
         }
-        testTmp.removeTestTempDir(reverseMixedDir);
-        testTmp.removeTestTempDir(mixedDir);
+        if (removedCheckApp !== undefined) {
+          await removedCheckApp.close();
+        }
+        testTmp.removeTestTempDir(fullExtDir);
         testTmp.removeTestTempDir(baselineDir);
+        testTmp.removeTestTempDir(removedDir);
       }
     },
   );
 
   void test.it(
-    '用例 4：ctlist 独立零库模式 vs 带 db 双模 vs enableTasks=false vs 旧 checklist 零建表契约',
+    '用例 4：ctlist 独立零库模式 vs 带 db 双模 vs enableTasks=false vs 已移除旧名 checklist 不再挂载',
     async () => {
       const noDbDir = testTmp.createTestTempDir('jimu-s6-p5-ctlist-nodb-');
       const withDbDir = testTmp.createTestTempDir('jimu-s6-p5-ctlist-db-');
       const disabledTasksDir = testTmp.createTestTempDir('jimu-s6-p5-ctlist-notasks-');
-      const legacyChecklistDir = testTmp.createTestTempDir('jimu-s6-p5-legacy-chk-');
+      const removedChecklistDir = testTmp.createTestTempDir('jimu-s6-p5-removed-chk-');
 
       let noDbApp: mainMod.JimuApp | undefined;
       let withDbApp: mainMod.JimuApp | undefined;
       let disabledTasksApp: mainMod.JimuApp | undefined;
-      let legacyChecklistApp: mainMod.JimuApp | undefined;
+      let removedChecklistApp: mainMod.JimuApp | undefined;
       try {
         //M 4a. ['ctlist'] 无 db 独立启动：checklist 就绪、tasks 为 undefined、不落盘 SQLite 库文件。
         noDbApp = await mainMod.createApp({
@@ -614,23 +634,27 @@ void test.describe('Stage 6 Phase 5：20 → 12 插件瘦身收口强契约验�
         const hasTasksWhenDisabled = await disabledTasksApp.ctx.db.tableExists('tasks');
         assert.equal(hasTasksWhenDisabled, false);
 
-        //M 4d. ['db', 'checklist'] 旧别名启动：仅 checklist 就绪，tasks 为 undefined 且零建 tasks/checklist 表。
-        legacyChecklistApp = await mainMod.createApp({
-          dataDir: legacyChecklistDir,
+        //M 4d. ['db', 'checklist'] 已移除旧名启动：checklist 记为 failed，checklist 与 tasks 均未挂载且零建表。
+        removedChecklistApp = await mainMod.createApp({
+          dataDir: removedChecklistDir,
           configYaml: buildConsolidationTestYaml({ plugins: ['db', 'checklist'] }),
           startHttp: false,
         });
-        assert.notEqual(legacyChecklistApp.ctx.get('checklist'), undefined);
-        assert.equal(legacyChecklistApp.ctx.get('tasks'), undefined);
-        const hasTasksInLegacyChecklist = await legacyChecklistApp.ctx.db.tableExists('tasks');
-        assert.equal(hasTasksInLegacyChecklist, false);
-        const checklistTables = await legacyChecklistApp.ctx.db.query<{ name: string }>(
+        const removedChecklistStatus = removedChecklistApp.ctx.resources.pluginStatus.find(
+          (statusItem) => statusItem.name === 'checklist',
+        );
+        assert.equal(removedChecklistStatus?.state, 'failed');
+        assert.equal(removedChecklistApp.ctx.get('checklist'), undefined);
+        assert.equal(removedChecklistApp.ctx.get('tasks'), undefined);
+        const hasTasksInRemovedChecklist = await removedChecklistApp.ctx.db.tableExists('tasks');
+        assert.equal(hasTasksInRemovedChecklist, false);
+        const checklistTables = await removedChecklistApp.ctx.db.query<{ name: string }>(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND lower(name) LIKE '%checklist%'",
         );
         assert.equal(checklistTables.length, 0);
       } finally {
-        if (legacyChecklistApp !== undefined) {
-          await legacyChecklistApp.close();
+        if (removedChecklistApp !== undefined) {
+          await removedChecklistApp.close();
         }
         if (disabledTasksApp !== undefined) {
           await disabledTasksApp.close();
@@ -641,7 +665,7 @@ void test.describe('Stage 6 Phase 5：20 → 12 插件瘦身收口强契约验�
         if (noDbApp !== undefined) {
           await noDbApp.close();
         }
-        testTmp.removeTestTempDir(legacyChecklistDir);
+        testTmp.removeTestTempDir(removedChecklistDir);
         testTmp.removeTestTempDir(disabledTasksDir);
         testTmp.removeTestTempDir(withDbDir);
         testTmp.removeTestTempDir(noDbDir);

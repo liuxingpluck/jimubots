@@ -148,7 +148,7 @@ void test.describe('Stage 6 Bot 原生自决 Tools 与桌面右下角原生通�
       const jimu = await mainMod.createApp({
         dataDir: tmpDir,
         configYaml: buildNativeToolsConfigYaml({
-          plugins: ['db', 'workspaces', 'ctlist', 'agent-core'],
+          plugins: ['db', 'runtime-tools', 'ctlist', 'agent-core'],
           shellPort: closedPort,
         }),
         startHttp: false,
@@ -344,7 +344,7 @@ void test.describe('Stage 6 Bot 原生自决 Tools 与桌面右下角原生通�
       const jimu = await mainMod.createApp({
         dataDir: tmpDir,
         configYaml: buildNativeToolsConfigYaml({
-          plugins: ['db', 'workspaces', 'agent-core', 'web-api'],
+          plugins: ['db', 'runtime-tools', 'agent-core', 'web-api'],
           shellPort: mockShell.port,
         }),
         startHttp: true,
@@ -536,7 +536,7 @@ void test.describe('Stage 6 Bot 原生自决 Tools 与桌面右下角原生通�
       const offlineApp = await mainMod.createApp({
         dataDir: tmpOfflineDir,
         configYaml: buildNativeToolsConfigYaml({
-          plugins: ['db', 'workspaces', 'agent-core', 'web-api'],
+          plugins: ['db', 'runtime-tools', 'agent-core', 'web-api'],
           shellPort: closedPort,
         }),
         startHttp: true,
@@ -589,7 +589,7 @@ void test.describe('Stage 6 Bot 原生自决 Tools 与桌面右下角原生通�
       const onlineApp = await mainMod.createApp({
         dataDir: tmpOnlineDir,
         configYaml: buildNativeToolsConfigYaml({
-          plugins: ['db', 'workspaces', 'agent-core', 'web-api'],
+          plugins: ['db', 'runtime-tools', 'agent-core', 'web-api'],
           shellPort: mockShell.port,
         }),
         startHttp: true,

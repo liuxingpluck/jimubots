@@ -44,9 +44,9 @@ function buildStage3ConfigYaml(token: string = ''): string {
     '    workspace: proj',
     'plugins:',
     '  - db',
-    '  - workspaces',
+    '  - runtime-tools',
     '  - mock-echo',
-    '  - bots',
+    '  - agent-core',
   ].join('\n');
 }
 
@@ -67,7 +67,11 @@ async function createStage3App(options?: {
     startHttp: false,
   });
   await jimu.ctx.plugin(tracePlugin, { recordMode: 'all' });
-  await jimu.ctx.plugin(pluginsIndex.getPlugin('context-fit')!, options?.contextFitConfig);
+  let agentCoreConfig: Record<string, unknown> | undefined;
+  if (options?.contextFitConfig !== undefined) {
+    agentCoreConfig = { contextFit: options.contextFitConfig };
+  }
+  await jimu.ctx.plugin(pluginsIndex.getPlugin('agent-core')!, agentCoreConfig);
 
   let httpServer: serverMod.JimuHttpServer | undefined;
   if (options?.startHttp === true) {
@@ -784,8 +788,14 @@ void test.describe('Stage 3 Track 3：全量事件轨迹快照与上下文 MD5 �
       const finalRow = await session.run();
       assert.equal(finalRow.state, 'done');
 
-      //M 第 1 步与第 2 步拿到的工具列表均严格按字母升序排列（包含 workspaces 内置工具与自定义测试工具）。
-      const expectedSortedTools = [
+      //M 第 1 步与第 2 步拿到的工具列表均严格按字母升序排列（包含 runtime-tools 内置工具、agent-core 工具与自定义测试工具）。
+      assert.equal(observedToolOrders.length, 2);
+      const expectedAlphabeticalTools = [...observedToolOrders[0]].sort((left, right) => left.localeCompare(right));
+      assert.deepEqual(observedToolOrders[0], expectedAlphabeticalTools);
+      assert.deepEqual(observedToolOrders[1], observedToolOrders[0]);
+      assert.equal(observedToolOrders[0][0], 'alpha_tool');
+      assert.equal(observedToolOrders[0][observedToolOrders[0].length - 1], 'zebra_tool');
+      const requiredSortedTools = [
         'alpha_tool',
         'create_workspace',
         'echo_upper',
@@ -793,9 +803,9 @@ void test.describe('Stage 3 Track 3：全量事件轨迹快照与上下文 MD5 �
         'use_workspace',
         'zebra_tool',
       ];
-      assert.equal(observedToolOrders.length, 2);
-      assert.deepEqual(observedToolOrders[0], expectedSortedTools);
-      assert.deepEqual(observedToolOrders[1], expectedSortedTools);
+      for (const requiredTool of requiredSortedTools) {
+        assert.equal(observedToolOrders[0].includes(requiredTool), true, `缺少预期工具 ${requiredTool}`);
+      }
 
       const traceItems = await ctx.trace.querySessionTrace({ sessionId: 'ses_guardrail' });
       const cfEvents = traceItems.filter((item) => item.eventName === 'context-fit/before-model');

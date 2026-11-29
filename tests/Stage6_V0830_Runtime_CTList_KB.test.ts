@@ -98,7 +98,7 @@ async function createMemoryTestApp(options: {
   readonly memoryConfig?: memoryPlugin.MemoryPluginConfig;   /** memory 插件参数 */
 }): Promise<mainMod.JimuApp> {
   const yamlText = buildIsolatedYaml({
-    plugins: ['db', 'workspaces', 'mock-echo'],
+    plugins: ['db', 'runtime-tools', 'mock-echo'],
   });
   const jimu = await mainMod.createApp({
     dataDir: options.dataDir,

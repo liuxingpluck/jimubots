@@ -22,11 +22,8 @@ import * as security from '../src/utils/Security.ts';
 import * as testTmp from './TestTmp.ts';
 import type { Session } from '../src/Sessions.ts';
 
-const approvalPlugin = pluginsIndex.getPlugin('approval')!;
-const decisionPlugin = pluginsIndex.getPlugin('decision')!;
-const execPlugin = pluginsIndex.getPlugin('exec')!;
-const fileToolsPlugin = pluginsIndex.getPlugin('file-tools')!;
-const workspacesPlugin = pluginsIndex.getPlugin('workspaces')!;
+const securityGatePlugin = pluginsIndex.getPlugin('security-gate')!;
+const runtimeToolsPlugin = pluginsIndex.getPlugin('runtime-tools')!;
 
 /** 构造用于测试的独立 Cordis 容器与核心服务（不依赖修改 src/plugins/Index.ts）。 */
 async function createToolsSandbox(options: {
@@ -53,20 +50,18 @@ async function createToolsSandbox(options: {
     });
     await ctx.plugin(toolsMod.Tools);
     await ctx.plugin(sessionsMod.Sessions);
-    await ctx.plugin(workspacesPlugin);
 
-    if (options.withDecision === true) {
-      await ctx.plugin(decisionPlugin);
+    if (options.withDecision === true || options.withApproval === true) {
+      await ctx.plugin(securityGatePlugin);
     }
-    if (options.withApproval === true) {
-      await ctx.plugin(approvalPlugin);
-    }
-    await ctx.plugin(fileToolsPlugin, {
-      requireWriteApproval: options.requireWriteApproval === true,
-    });
-    await ctx.plugin(execPlugin, {
-      autoApproveWhitelist: options.execAutoApproveWhitelist === true,
-      maxOutputBytes: options.execMaxOutputBytes,
+    await ctx.plugin(runtimeToolsPlugin, {
+      fileTools: {
+        requireWriteApproval: options.requireWriteApproval === true,
+      },
+      exec: {
+        autoApproveWhitelist: options.execAutoApproveWhitelist === true,
+        maxOutputBytes: options.execMaxOutputBytes,
+      },
     });
 
     if (options.startHttp === true) {
@@ -851,6 +846,9 @@ void test.describe('Stage 3: exec 受控命令执行、SEC-04 防注入与全链
         '  host: 127.0.0.1',
         '  port: 0',
         `  token: "${token}"`,
+        'db:',
+        '  dialect: sqlite',
+        '  file: data/jimubots.db',
         'workspaces:',
         '  proj: proj_ws',
         'providers:',
@@ -861,8 +859,9 @@ void test.describe('Stage 3: exec 受控命令执行、SEC-04 防注入与全链
         '    models:',
         '      - fast-v1',
         'plugins:',
-        '  - workspaces',
-        '  - model-pi',
+        '  - db',
+        '  - runtime-tools',
+        '  - agent-core',
       ].join('\n');
 
       const jimu = await mainMod.createApp({
@@ -875,10 +874,9 @@ void test.describe('Stage 3: exec 受控命令执行、SEC-04 防注入与全链
       let sessionRunPromise: Promise<unknown> | undefined;
       try {
         const { ctx } = jimu;
-        await ctx.plugin(decisionPlugin, { model: 'offline-llm/fast-v1' });
-        await ctx.plugin(approvalPlugin);
-        await ctx.plugin(fileToolsPlugin, { requireWriteApproval: false });
-        await ctx.plugin(execPlugin, { autoApproveWhitelist: false });
+        await ctx.plugin(securityGatePlugin, {
+          decision: { model: 'offline-llm/fast-v1' },
+        });
 
         customServer = new serverMod.JimuHttpServer(
           checks.checkServeOptions({ host: '127.0.0.1', port: 0, dataDir: tmpDir, token }),

@@ -115,9 +115,9 @@ function buildSttConfigYaml(options: {
     'plugins:',
     '  - db',
     '  - auth',
-    '  - workspaces',
+    '  - runtime-tools',
     '  - mock-echo',
-    '  - bots',
+    '  - agent-core',
     '  - web-api',
   ].join('\n');
 }

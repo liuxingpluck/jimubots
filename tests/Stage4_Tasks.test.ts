@@ -44,9 +44,9 @@ function buildStage4ConfigYaml(token = ''): string {
     '    workspace: proj',
     'plugins:',
     '  - db',
-    '  - workspaces',
+    '  - runtime-tools',
     '  - mock-echo',
-    '  - bots',
+    '  - agent-core',
   ].join('\n');
 }
 
@@ -67,7 +67,7 @@ async function createTasksTestApp(options: {
   });
 
   try {
-    await jimu.ctx.plugin(pluginsIndex.getPlugin('tasks')!);
+    await jimu.ctx.plugin(pluginsIndex.getPlugin('ctlist')!);
     let httpServer: serverMod.JimuHttpServer | undefined;
     if (options.startHttp === true) {
       const serveOptions = checks.resolveServeStartupOptions({ host: '127.0.0.1', port: 0 }, jimu.ctx.resources.config);
@@ -243,7 +243,7 @@ void test.describe('Stage 4 Phase 2：统一任务底座（tasks 插件）', () 
 
         let missingErrMsg = '';
         try {
-          await missingApp.ctx.plugin(pluginsIndex.getPlugin('tasks')!);
+          await missingApp.ctx.plugin(pluginsIndex.getPlugin('ctlist')!);
           assert.fail('预期缺少 tasks schema_version 时必须 Fail-Fast 抛错');
         } catch (err: unknown) {
           missingErrMsg = (err as Error).message;
@@ -281,7 +281,7 @@ void test.describe('Stage 4 Phase 2：统一任务底座（tasks 插件）', () 
 
         let mismatchErrMsg = '';
         try {
-          await mismatchApp.ctx.plugin(pluginsIndex.getPlugin('tasks')!);
+          await mismatchApp.ctx.plugin(pluginsIndex.getPlugin('ctlist')!);
           assert.fail('预期 tasks schema_version 版本不匹配时必须 Fail-Fast 抛错');
         } catch (err: unknown) {
           mismatchErrMsg = (err as Error).message;

@@ -56,9 +56,9 @@ function buildStage5ConfigYaml(options: {
     '    workspace: proj',
     'plugins:',
     '  - db',
-    '  - workspaces',
+    '  - runtime-tools',
     '  - mock-echo',
-    '  - bots',
+    '  - agent-core',
   );
   if (options.workerToken !== undefined || options.workerTokens !== undefined) {
     lines.push('relay:');
@@ -104,9 +104,13 @@ async function createRelayTestApp(options: {
   let httpServer: serverMod.JimuHttpServer | undefined;
   try {
     if (options.withApproval === true) {
-      await jimu.ctx.plugin(pluginsIndex.getPlugin('approval')!);
+      await jimu.ctx.plugin(pluginsIndex.getPlugin('security-gate')!);
     }
-    await jimu.ctx.plugin(pluginsIndex.getPlugin('relay')!, options.relayConfig);
+    let collabConfig: Record<string, unknown> | undefined;
+    if (options.relayConfig !== undefined) {
+      collabConfig = { relay: options.relayConfig };
+    }
+    await jimu.ctx.plugin(pluginsIndex.getPlugin('collab')!, collabConfig);
 
     if (options.startHttp === true) {
       const serveOptions = checks.resolveServeStartupOptions({ host: '127.0.0.1', port: 0 }, jimu.ctx.resources.config);
@@ -321,7 +325,7 @@ void test.describe('Stage 5 Phase 3：远端机器人适配器与 130⇄132 双�
 
           let missingErrMsg = '';
           try {
-            await missingApp.ctx.plugin(pluginsIndex.getPlugin('relay')!);
+            await missingApp.ctx.plugin(pluginsIndex.getPlugin('collab')!);
             assert.fail('预期缺少 relay schema_version 时必须 Fail-Fast 抛错');
           } catch (err: unknown) {
             missingErrMsg = (err as Error).message;
@@ -357,7 +361,7 @@ void test.describe('Stage 5 Phase 3：远端机器人适配器与 130⇄132 双�
 
           let mismatchErrMsg = '';
           try {
-            await mismatchApp.ctx.plugin(pluginsIndex.getPlugin('relay')!);
+            await mismatchApp.ctx.plugin(pluginsIndex.getPlugin('collab')!);
             assert.fail('预期 relay 版本不匹配时必须 Fail-Fast 抛错');
           } catch (err: unknown) {
             mismatchErrMsg = (err as Error).message;

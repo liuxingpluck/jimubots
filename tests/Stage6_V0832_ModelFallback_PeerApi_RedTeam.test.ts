@@ -190,7 +190,7 @@ void test.describe('Stage 6 v0.8.032 Track E 核心韧性与红军封口验收',
         '    workspace: default',
         'plugins:',
         '  - db',
-        '  - workspaces',
+        '  - runtime-tools',
         '  - agent-core',
         '  - web-api',
       ].join('\n');
@@ -443,7 +443,7 @@ void test.describe('Stage 6 v0.8.032 Track E 核心韧性与红军封口验收',
         '    workspace: default',
         'plugins:',
         '  - db',
-        '  - workspaces',
+        '  - runtime-tools',
         '  - auth',
         '  - agent-core',
         '  - web-api',
@@ -451,10 +451,14 @@ void test.describe('Stage 6 v0.8.032 Track E 核心韧性与红军封口验收',
 
       const env = await createHttpTestApp({ dataDir: tmpDir, configYaml });
       try {
-        //M 注册高危与业务工具（复用已挂载的 create_workspace），验证 guest 会话彻底看不到也绝对调不动任何工具。
+        //M 注册高危与业务工具（跳过 runtime-tools 已内置的 write_file/image_generate），验证 guest 会话彻底看不到也绝对调不动任何工具。
         let dangerousToolExecCount = 0;
+        const existingFrontTools = new Set(env.jimu.ctx.tools.listForKind('front').map((item) => item.name));
         const customHighRiskTools = ['exec', 'write_file', 'feishu_send_file', 'image_generate'];
         for (const tName of customHighRiskTools) {
+          if (existingFrontTools.has(tName)) {
+            continue;
+          }
           env.jimu.ctx.tools.register({
             name: tName,
             description: `high risk tool ${tName}`,
@@ -1081,10 +1085,10 @@ void test.describe('Stage 6 v0.8.032 Track E 核心韧性与红军封口验收',
         '    workspace: proj',
         'plugins:',
         '  - db',
-        '  - workspaces',
+        '  - runtime-tools',
         '  - mock-echo',
         '  - agent-core',
-        '  - swarm',
+        '  - collab',
       ].join('\n');
 
       const env = await createHttpTestApp({ dataDir: tmpDir, configYaml });
@@ -1193,11 +1197,11 @@ void test.describe('Stage 6 v0.8.032 Track E 核心韧性与红军封口验收',
         `    node-a: "${perWorkerToken}"`,
         'plugins:',
         '  - db',
-        '  - workspaces',
+        '  - runtime-tools',
         '  - mock-echo',
         '  - auth',
         '  - agent-core',
-        '  - relay',
+        '  - collab',
         '  - ctlist',
         '  - programs',
         '  - web-api',
@@ -1439,7 +1443,7 @@ void test.describe('Stage 6 v0.8.032 Track E 核心韧性与红军封口验收',
         '    workspace: default',
         'plugins:',
         '  - db',
-        '  - workspaces',
+        '  - runtime-tools',
         '  - agent-core',
         '  - web-api',
       ].join('\n');

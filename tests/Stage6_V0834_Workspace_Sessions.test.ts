@@ -562,10 +562,10 @@ void test.describe('Stage 6 v0.8.034 工作区增删接口与多会话分组闭�
     }
   });
 
-  void test.it('用例 4：旧版 workspaces 插件别名同样自动挂接 POST/DELETE /api/workspaces', async () => {
-    const tmpRoot = testTmp.createTestTempDir('jimu-v0834-ws-legacy-');
+  void test.it('用例 4：正式 runtime-tools 插件自动挂接 POST/DELETE /api/workspaces', async () => {
+    const tmpRoot = testTmp.createTestTempDir('jimu-v0834-ws-runtime-');
     const configYaml = buildTestConfigYaml({
-      plugins: ['db', 'workspaces', 'agent-core', 'web-api'],
+      plugins: ['db', 'runtime-tools', 'agent-core', 'web-api'],
     });
 
     let app: mainMod.JimuApp | undefined;

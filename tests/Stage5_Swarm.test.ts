@@ -48,9 +48,9 @@ function buildStage5SwarmYaml(options: { readonly token?: string; readonly patro
     '    workspace: docs',
     'plugins:',
     '  - db',
-    '  - workspaces',
+    '  - runtime-tools',
     '  - mock-echo',
-    '  - bots',
+    '  - agent-core',
   ];
   if (options.patrolIntervalMs !== undefined) {
     lines.push('swarm:', `  patrolIntervalMs: ${String(options.patrolIntervalMs)}`);
@@ -82,9 +82,13 @@ async function createSwarmTestApp(options: {
   let httpServer: serverMod.JimuHttpServer | undefined;
   try {
     if (options.withTasks === true) {
-      await jimu.ctx.plugin(pluginsIndex.getPlugin('tasks')!);
+      await jimu.ctx.plugin(pluginsIndex.getPlugin('ctlist')!);
     }
-    await jimu.ctx.plugin(pluginsIndex.getPlugin('swarm')!, options.swarmConfig);
+    let collabConfig: Record<string, unknown> | undefined;
+    if (options.swarmConfig !== undefined) {
+      collabConfig = { swarm: options.swarmConfig };
+    }
+    await jimu.ctx.plugin(pluginsIndex.getPlugin('collab')!, collabConfig);
 
     if (options.startHttp === true) {
       const serveOptions = checks.resolveServeStartupOptions({ host: '127.0.0.1', port: 0 }, jimu.ctx.resources.config);
@@ -303,7 +307,7 @@ void test.describe('Stage 5 Phase 3：后台蜂群协同与零 Token 巡检（sw
 
           let missingErrMsg = '';
           try {
-            await missingApp.ctx.plugin(pluginsIndex.getPlugin('swarm')!);
+            await missingApp.ctx.plugin(pluginsIndex.getPlugin('collab')!);
             assert.fail('预期缺少 swarm schema_version 时必须 Fail-Fast 抛错');
           } catch (err: unknown) {
             missingErrMsg = (err as Error).message;
@@ -339,7 +343,7 @@ void test.describe('Stage 5 Phase 3：后台蜂群协同与零 Token 巡检（sw
 
           let mismatchErrMsg = '';
           try {
-            await mismatchApp.ctx.plugin(pluginsIndex.getPlugin('swarm')!);
+            await mismatchApp.ctx.plugin(pluginsIndex.getPlugin('collab')!);
             assert.fail('预期 swarm 版本不匹配时必须 Fail-Fast 抛错');
           } catch (err: unknown) {
             mismatchErrMsg = (err as Error).message;

@@ -57,10 +57,10 @@ function buildAuthConfigYaml(options?: {
     'plugins:',
     '  - db',
     '  - auth',
-    '  - workspaces',
+    '  - runtime-tools',
     '  - mock-echo',
-    '  - bots',
-    '  - tasks',
+    '  - agent-core',
+    '  - ctlist',
     '  - web-api',
   ].join('\n');
 }
@@ -766,8 +766,8 @@ void test.describe('Stage 6 多账号认证、会话隔离与用户管理 API', 
         assert.equal(fakeTokenMe.statusCode, 401);
         assert.equal(fakeTokenMe.json<{ code: string }>().code, 'SEC-01');
 
-        //M 6e. 确保 tasksPlugin / webApiPlugin 类型引用与注册完整可用。
-        assert.equal(pluginsIndex.getPlugin('tasks')?.name, 'tasks');
+        //M 6e. 确保 ctlistPlugin / webApiPlugin 类型引用与注册完整可用。
+        assert.equal(pluginsIndex.getPlugin('ctlist')?.name, 'ctlist');
         assert.equal(webApiPlugin.name, 'web-api');
       } finally {
         await env.close();
