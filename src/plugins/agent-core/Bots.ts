@@ -125,19 +125,20 @@ declare module '../../Sessions.ts' {
 
 declare module '../../utils/SessionHelpers.ts' {
   interface SessionMeta {
-    maxThinkingEffort?: ThinkingEffort;    /** 会话思考强度上限（front 强制封顶 medium） */
-    brief?: string;                        /** 分叉或后台子会话携带的前台任务简报 */
-    tags?: readonly string[];              /** 后台子会话标签列表 */
-    channel?: MessageChannel;              /** 可选会话来源渠道标记（feishu / http） */
-    workspace?: string;                    /** 可选会话动态绑定的活跃工作区名称 */
-    relayPending?: RelayPendingMeta;       /** 可选正在等待外部 Relay AI 回信的转发挂起态 */
-    peerGuest?: PeerGuestMeta;             /** PeerApi 独立访客客服会话隔离元数据 */
-    fallbackModels?: readonly string[];    /** 可选当前机器人或会话生效的备用模型链 */
-    traceEnabled?: boolean;                /** 可选单会话按需全链路事件轨迹持续录制开关（#762） */
+    maxThinkingEffort?: ThinkingEffort;            /** 会话思考强度上限（front 强制封顶 medium） */
+    brief?: string;                                /** 分叉或后台子会话携带的前台任务简报 */
+    tags?: readonly string[];                      /** 后台子会话标签列表 */
+    channel?: MessageChannel;                      /** 可选会话来源渠道标记（feishu / http） */
+    workspace?: string;                            /** 可选会话动态绑定的活跃工作区名称 */
+    relayPending?: RelayPendingMeta;               /** 可选正在等待外部 Relay AI 回信的转发挂起态 */
+    peerGuest?: PeerGuestMeta;                     /** PeerApi 独立访客客服会话隔离元数据 */
+    fallbackModels?: readonly string[];            /** 可选当前机器人或会话生效的备用模型链 */
+    traceEnabled?: boolean;                        /** 可选单会话按需全链路事件轨迹持续录制开关（#762） */
+    ownerAllowedWorkspaces?: readonly string[];    /** 非管理员会话归属账号的授权工作区白名单边界（P0-1） */
   }
   interface SessionMessage {
-    readonly channel?: MessageChannel;                    /** 可选入站消息来源渠道标记（feishu / http） */
-    readonly from?: string;                               /** 可选入站消息发送方来源标识 */
+    readonly channel?: MessageChannel | 'relay';          /** 可选消息来源渠道标记（feishu / http / relay） */
+    readonly from?: string;                               /** 可选消息发送方来源标识（如 relay:<workerId>） */
     readonly attachments?: readonly ChatAttachment[];     /** 可选入站消息附带的图片或文本文件附件列表 */
   }
 }
@@ -320,6 +321,8 @@ export interface MirrorReplyMessageInput {
   readonly botMessageId?: string;                        /** 可选精确关联的 messages 表主键 ID */
   readonly replyText: string;                            /** 外部 AI 回复正文 */
   readonly workerId?: string;                            /** 回信来源外部 AI 节点 ID */
+  readonly from?: string;                                /** 可选助手消息来源标识（默认按 workerId 生成 relay:<workerId>） */
+  readonly channel?: MessageChannel | 'relay';           /** 可选助手消息来源渠道标记（默认外部回信写为 relay） */
   readonly status?: 'done' | 'failed' | 'stopped';       /** 回写终态状态（默认 done） */
   readonly repliedAt?: number;                           /** 可选回执时间戳 */
 }
@@ -2347,6 +2350,19 @@ export class BotsService extends cordis.Service {
         return this.ctx.db.tableExists(schema.botMessagesTable.tableName);
       },
     );
+
+    //M R6 零停机补建二级索引：在不改动 schema_version=3 的前提下，确保存量 v3 SQLite 库与全新库均具备 messages 高频查询索引。
+    if (this.ctx.db.dialect === 'sqlite') {
+      await this.ctx.db.executeDdl(
+        [
+          'CREATE INDEX IF NOT EXISTS `idx_messages_session_id_updated_at` ON `messages` (`session_id`, `updated_at`);',
+          '--> statement-breakpoint',
+          'CREATE INDEX IF NOT EXISTS `idx_messages_updated_at` ON `messages` (`updated_at`);',
+          '--> statement-breakpoint',
+          'CREATE INDEX IF NOT EXISTS `idx_messages_turn_node_id` ON `messages` (`turn_node_id`);',
+        ].join('\n'),
+      );
+    }
   }
 
   /**
@@ -2892,10 +2908,17 @@ export class BotsService extends cordis.Service {
         throw new Error(`未找到分叉目标机器人：${targetBotKey}`);
       }
 
+      const parentAllowedWs = this.getSessionAllowedWorkspaces(cleanSourceId, sourceSession);
       const wsName = (input.workspace ?? sourceSession.workspace ?? targetBot.workspace).trim();
+      if (parentAllowedWs !== undefined && parentAllowedWs.length > 0 && !parentAllowedWs.includes(wsName)) {
+        throw new security.SecurityError('SEC-03', 403, `源会话归属账号无权分叉至未授权工作区：${wsName}`);
+      }
       const wsInfo = this.ctx.workspaces.getWorkspace(wsName);
       if (wsInfo === undefined) {
         throw new security.SecurityError('SEC-03', 404, `未登记的工作区：${wsName}`);
+      }
+      if (parentAllowedWs !== undefined && parentAllowedWs.length > 0 && !parentAllowedWs.includes(wsInfo.name)) {
+        throw new security.SecurityError('SEC-03', 403, `源会话归属账号无权分叉至未授权工作区：${wsInfo.name}`);
       }
 
       const sourceMessages = await this.listSessionMessages(cleanSourceId);
@@ -2938,6 +2961,9 @@ export class BotsService extends cordis.Service {
       if (targetBot.fallbackModels !== undefined && targetBot.fallbackModels.length > 0) {
         forkedMeta.fallbackModels = [...targetBot.fallbackModels];
       }
+      if (parentAllowedWs !== undefined && parentAllowedWs.length > 0) {
+        forkedMeta.ownerAllowedWorkspaces = [...parentAllowedWs];
+      }
 
       const effectiveEffort = clampThinkingEffortForKind(targetKind, requestedEffort);
       forkedMeta.maxThinkingEffort = effectiveEffort;
@@ -2967,6 +2993,9 @@ export class BotsService extends cordis.Service {
       });
 
       this.forkedSessionIds.add(newSessionId);
+      if (parentAllowedWs !== undefined && parentAllowedWs.length > 0) {
+        this.recordSessionAllowedWorkspaces(newSessionId, parentAllowedWs);
+      }
       this.ctx.sessions.create({
         id: newSessionId,             /** 预热写入内存会话缓存 */
         kind: targetKind,             /** 同步会话类型以匹配可见工具权限 */
@@ -3270,14 +3299,27 @@ export class BotsService extends cordis.Service {
       },
       requiredParams: [],
       sessionKinds: ['front', 'work', 'background'],
-      /** 执行只读历史消息翻查，默认回溯当前分叉会话的 originSessionId。 */
+      /** 执行只读历史消息翻查，严格限定仅可查阅当前会话或其血缘源会话 originSessionId（P0-1 防跨会话读取）。 */
       run: async (args, session) => {
+        const currentStored = await this.getSession(session.row.id);
+        const allowedSessionIds = new Set<string>([session.row.id]);
+        if (currentStored !== undefined && currentStored.originSessionId.length > 0) {
+          allowedSessionIds.add(currentStored.originSessionId);
+        }
+
         let targetSessionId: string | undefined;
         if (typeof args.sessionId === 'string' && args.sessionId.trim().length > 0) {
-          targetSessionId = args.sessionId.trim();
+          const requestedId = args.sessionId.trim();
+          if (!allowedSessionIds.has(requestedId)) {
+            throw new security.SecurityError(
+              'SEC-01',
+              403,
+              `当前会话无权跨会话读取历史记录：${requestedId}`,
+            );
+          }
+          targetSessionId = requestedId;
         }
         if (targetSessionId === undefined) {
-          const currentStored = await this.getSession(session.row.id);
           if (currentStored !== undefined && currentStored.originSessionId.length > 0) {
             targetSessionId = currentStored.originSessionId;
           }
@@ -3311,6 +3353,52 @@ export class BotsService extends cordis.Service {
   }
 
   /**
+   * 查询指定会话关联的授权工作区白名单边界（优先内存 LRU 缓存，次选内存与持久化 `meta.ownerAllowedWorkspaces`）。
+   * @param sessionId 目标会话唯一 ID。
+   * @param stored 可选已查得的持久化会话记录（避免重复读库）。
+   * @returns 非空工作区白名单数组或 undefined（无限制）。
+   */
+  getSessionAllowedWorkspaces(
+    sessionId: string,
+    stored?: StoredSessionRecord,
+  ): readonly string[] | undefined {
+    const cleanId = sessionId.trim();
+    if (cleanId.length === 0) return undefined;
+
+    const cachedBoundary = this.sessionAllowedWorkspaces.get(cleanId);
+    if (cachedBoundary !== undefined && cachedBoundary.length > 0) return cachedBoundary;
+
+    const memSession = this.ctx.sessions.get(cleanId);
+    const rawMetaAllowed: unknown =
+      memSession?.getMeta<unknown>('ownerAllowedWorkspaces') ?? stored?.meta?.ownerAllowedWorkspaces;
+    if (!Array.isArray(rawMetaAllowed)) return undefined;
+
+    const cleanedBoundary = rawMetaAllowed
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .map((item) => item.trim());
+    if (cleanedBoundary.length === 0) return undefined;
+
+    return cleanedBoundary;
+  }
+
+  /**
+   * 在有界 LRU 字典中登记指定会话的工作区白名单边界（最多保留 2000 条，防止长跑内存无界增长）。
+   * @param sessionId 目标会话 ID。
+   * @param allowedWorkspaces 已核验的非空工作区白名单列表。
+   */
+  private recordSessionAllowedWorkspaces(sessionId: string, allowedWorkspaces: readonly string[]): void {
+    if (allowedWorkspaces.length === 0) return;
+
+    sessionHelpers.touchLruEntry(this.sessionAllowedWorkspaces, sessionId, [...allowedWorkspaces]);
+    if (this.sessionAllowedWorkspaces.size > 2000) {
+      const oldestKey = this.sessionAllowedWorkspaces.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.sessionAllowedWorkspaces.delete(oldestKey);
+      }
+    }
+  }
+
+  /**
    * 校验调用者（`actor`）在服务层发起或续聊时的会话归属与授权工作区白名单边界（P0-1 纵深防御）。
    * @param params 包含调用者上下文、会话 ID、目标工作区及已存在会话快照的内部参数对象。
    */
@@ -3329,55 +3417,57 @@ export class BotsService extends cordis.Service {
     }
 
     const allowedWs = params.actor.allowedWorkspaces;
+    if (allowedWs !== undefined && allowedWs.length > 0 && !allowedWs.includes(params.workspace)) {
+      throw new security.SecurityError('SEC-01', 403, `当前账号无权在未授权工作区执行对话：${params.workspace}`);
+    }
+
+    if (params.existingSession !== undefined || params.memSession !== undefined) {
+      const mergedMeta: Record<string, unknown> = {
+        ...(params.memSession?.row.meta ?? {}),
+        ...(params.existingSession?.meta ?? {}),
+      };
+      let ownerRole = '';
+      if (typeof mergedMeta.ownerRole === 'string') {
+        ownerRole = mergedMeta.ownerRole.trim();
+      }
+      if (ownerRole === 'boss_admin') {
+        throw new security.SecurityError('SEC-01', 403, '当前账号无权续聊管理员会话');
+      }
+
+      let authUserId = '';
+      if (typeof params.actor.userId === 'string') {
+        authUserId = params.actor.userId.trim();
+      }
+      let ownerUserId = '';
+      if (typeof mergedMeta.ownerUserId === 'string') {
+        ownerUserId = mergedMeta.ownerUserId.trim();
+      }
+      if (params.actor.role === 'guest') {
+        if (authUserId.length === 0 || ownerUserId.length === 0 || ownerUserId !== authUserId) {
+          throw new security.SecurityError('SEC-01', 403, '访客账号仅可续聊本人归属的会话');
+        }
+      }
+      if (params.actor.role === 'member' && ownerUserId.length > 0) {
+        if (authUserId.length === 0 || ownerUserId !== authUserId) {
+          throw new security.SecurityError('SEC-01', 403, '当前成员无权续聊其他用户的会话');
+        }
+      }
+
+      let sessionWs = '';
+      if (typeof mergedMeta.workspace === 'string' && mergedMeta.workspace.trim().length > 0) {
+        sessionWs = mergedMeta.workspace.trim();
+      }
+      if (sessionWs.length === 0 && params.existingSession !== undefined) {
+        sessionWs = params.existingSession.workspace.trim();
+      }
+      if (allowedWs !== undefined && allowedWs.length > 0 && sessionWs.length > 0 && !allowedWs.includes(sessionWs)) {
+        throw new security.SecurityError('SEC-01', 403, `当前账号无权续聊未授权工作区下的会话：${sessionWs}`);
+      }
+    }
+
+    //G P0-1 TOCTOU 修复：仅在全部归属与工作区校验全部通过后，再向有界 LRU 字典登记会话白名单边界。
     if (allowedWs !== undefined && allowedWs.length > 0) {
-      if (!allowedWs.includes(params.workspace)) {
-        throw new security.SecurityError('SEC-01', 403, `当前账号无权在未授权工作区执行对话：${params.workspace}`);
-      }
-      this.sessionAllowedWorkspaces.set(params.sessionId, [...allowedWs]);
-    }
-
-    if (params.existingSession === undefined && params.memSession === undefined) return;
-
-    const mergedMeta: Record<string, unknown> = {
-      ...(params.memSession?.row.meta ?? {}),
-      ...(params.existingSession?.meta ?? {}),
-    };
-    let ownerRole = '';
-    if (typeof mergedMeta.ownerRole === 'string') {
-      ownerRole = mergedMeta.ownerRole.trim();
-    }
-    if (ownerRole === 'boss_admin') {
-      throw new security.SecurityError('SEC-01', 403, '当前账号无权续聊管理员会话');
-    }
-
-    let authUserId = '';
-    if (typeof params.actor.userId === 'string') {
-      authUserId = params.actor.userId.trim();
-    }
-    let ownerUserId = '';
-    if (typeof mergedMeta.ownerUserId === 'string') {
-      ownerUserId = mergedMeta.ownerUserId.trim();
-    }
-    if (params.actor.role === 'guest') {
-      if (authUserId.length === 0 || ownerUserId.length === 0 || ownerUserId !== authUserId) {
-        throw new security.SecurityError('SEC-01', 403, '访客账号仅可续聊本人归属的会话');
-      }
-    }
-    if (params.actor.role === 'member' && ownerUserId.length > 0) {
-      if (authUserId.length === 0 || ownerUserId !== authUserId) {
-        throw new security.SecurityError('SEC-01', 403, '当前成员无权续聊其他用户的会话');
-      }
-    }
-
-    let sessionWs = '';
-    if (typeof mergedMeta.workspace === 'string' && mergedMeta.workspace.trim().length > 0) {
-      sessionWs = mergedMeta.workspace.trim();
-    }
-    if (sessionWs.length === 0 && params.existingSession !== undefined) {
-      sessionWs = params.existingSession.workspace.trim();
-    }
-    if (allowedWs !== undefined && allowedWs.length > 0 && sessionWs.length > 0 && !allowedWs.includes(sessionWs)) {
-      throw new security.SecurityError('SEC-01', 403, `当前账号无权续聊未授权工作区下的会话：${sessionWs}`);
+      this.recordSessionAllowedWorkspaces(params.sessionId, allowedWs);
     }
   }
 
@@ -3648,7 +3738,8 @@ export class BotsService extends cordis.Service {
           memRelayId = memPending.relayMessageId;
         }
         const shouldClearMem =
-          input.relayMessageId === undefined || memRelayId === undefined || memRelayId === input.relayMessageId;
+          input.relayMessageId === undefined
+          || (memRelayId !== undefined && memRelayId === input.relayMessageId);
         if (shouldClearMem && Object.hasOwn(cachedMem.row.meta, 'relayPending')) {
           delete cachedMem.row.meta.relayPending;
         }
@@ -3665,7 +3756,8 @@ export class BotsService extends cordis.Service {
       const storedPending = existingStored.meta.relayPending;
       const storedRelayId = storedPending?.relayMessageId;
       const shouldClearDb =
-        input.relayMessageId === undefined || storedRelayId === undefined || storedRelayId === input.relayMessageId;
+        input.relayMessageId === undefined
+        || (storedRelayId !== undefined && storedRelayId === input.relayMessageId);
       if (!shouldClearDb) return;
 
       const nextMeta = cloneSafeMeta(existingStored.meta);
@@ -3727,11 +3819,27 @@ export class BotsService extends cordis.Service {
         turnNodeId = `node_${crypto.randomBytes(6).toString('hex')}`;
       }
 
-      session.messages.push({
+      const cleanWorkerId = input.workerId?.trim() ?? '';
+      let replyFrom = input.from?.trim() ?? '';
+      if (replyFrom.length === 0 && cleanWorkerId.length > 0) {
+        replyFrom = `relay:${cleanWorkerId}`;
+      }
+      let replyChannel: MessageChannel | 'relay' | undefined = input.channel;
+      if (replyChannel === undefined && (cleanWorkerId.length > 0 || replyFrom.toLowerCase().startsWith('relay:'))) {
+        replyChannel = 'relay';
+      }
+      const assistantEntry: { -readonly [K in keyof SessionMessage]: SessionMessage[K] } = {
         role: 'assistant',
         text: replyText,
         timestamp: repliedAt,
-      });
+      };
+      if (replyFrom.length > 0) {
+        assistantEntry.from = replyFrom;
+      }
+      if (replyChannel !== undefined) {
+        assistantEntry.channel = replyChannel;
+      }
+      session.messages.push(assistantEntry);
       session.row.steps += 1;
       session.row.state = nextStatus;
       session.row.reply = replyText;

@@ -823,14 +823,21 @@ function resolveResponderIdentity(input: {
   readonly ackRef?: types.SessionReplyAckRef;
   readonly turnFrom?: string;
   readonly turnChannel?: string;
+  readonly allowSessionFallback?: boolean;
 }): ResponderIdentity {
   const rawFrom = (input.turnFrom ?? '').trim();
   if (rawFrom.toLowerCase().startsWith('relay:')) {
-    const workerTag =
-      rawFrom.slice('relay:'.length).trim()
-      || input.relayPending?.displayName
-      || input.exclusiveHelper?.displayName
-      || '协同节点';
+    const rawWorkerId = rawFrom.slice('relay:'.length).trim();
+    let workerTag = rawWorkerId;
+    if (workerTag.length > 0 && input.exclusiveHelper?.workerId === workerTag) {
+      workerTag = input.exclusiveHelper.displayName.trim() || workerTag;
+    }
+    if (workerTag.length > 0 && input.relayPending?.workerId === workerTag) {
+      workerTag = input.relayPending.displayName.trim() || workerTag;
+    }
+    if (workerTag.length === 0) {
+      workerTag = input.relayPending?.displayName || input.exclusiveHelper?.displayName || '协同节点';
+    }
     return {
       kind: 'relay',
       label: `外部 AI · ${workerTag}`,
@@ -866,21 +873,23 @@ function resolveResponderIdentity(input: {
       label: input.botName,
     };
   }
-  if (input.relayPending !== undefined) {
-    const workerTag = input.relayPending.displayName.trim() || input.relayPending.workerId;
-    return {
-      kind: 'relay',
-      label: `外部 AI · ${workerTag}`,
-      workerName: workerTag,
-    };
-  }
-  if (input.exclusiveHelper !== undefined) {
-    const workerTag = input.exclusiveHelper.displayName.trim() || input.exclusiveHelper.workerId;
-    return {
-      kind: 'relay',
-      label: `外部 AI · ${workerTag}`,
-      workerName: workerTag,
-    };
+  if (input.allowSessionFallback !== false) {
+    if (input.relayPending !== undefined) {
+      const workerTag = input.relayPending.displayName.trim() || input.relayPending.workerId;
+      return {
+        kind: 'relay',
+        label: `外部 AI · ${workerTag}`,
+        workerName: workerTag,
+      };
+    }
+    if (input.exclusiveHelper !== undefined) {
+      const workerTag = input.exclusiveHelper.displayName.trim() || input.exclusiveHelper.workerId;
+      return {
+        kind: 'relay',
+        label: `外部 AI · ${workerTag}`,
+        workerName: workerTag,
+      };
+    }
   }
   return {
     kind: 'internal',
@@ -4629,6 +4638,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const replyAckEnabledRef = react.useRef<boolean>(false);
   replyAckEnabledRef.current = replyAckEnabled;
   const pendingJumpMessageIdRef = react.useRef<string | undefined>(undefined);
+  const pendingJumpTimerRef = react.useRef<number | undefined>(undefined);
   const [jumpTriggerSeq, setJumpTriggerSeq] = react.useState<number>(0);
   const [flashingTurnId, setFlashingTurnId] = react.useState<string | undefined>(undefined);
   const flashTimerRef = react.useRef<number | undefined>(undefined);
@@ -5961,15 +5971,19 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     traceFetchSeqRef.current += 1;
     traceModeEpochRef.current += 1;
     abortActiveSse();
-    const previousSid = activeSessionIdRef.current;
-    const retainedOtherFailed = pendingUserMessagesRef.current.filter(
-      (item) => item.status === 'failed' && item.sessionId !== previousSid,
-    );
+    pendingJumpMessageIdRef.current = undefined;
+    if (pendingJumpTimerRef.current !== undefined) {
+      window.clearTimeout(pendingJumpTimerRef.current);
+      pendingJumpTimerRef.current = undefined;
+    }
+    setActiveReplyAckMessageId(undefined);
+    //M UI-1 修复：新建空白对话时保留全部会话的失败气泡，绝不静默丢弃上一会话的失败消息。
+    const retainedAllFailed = pendingUserMessagesRef.current.filter((item) => item.status === 'failed');
     activeSessionIdRef.current = undefined;
     activeTranscriptRef.current = [];
     activeSessionSnapshotRef.current = undefined;
     pendingBaselineUserCountRef.current = 0;
-    pendingUserMessagesRef.current = retainedOtherFailed;
+    pendingUserMessagesRef.current = retainedAllFailed;
     highestTraceSeqRef.current = 0;
     atBottomRef.current = true;
     setShowScrollToBottom(false);
@@ -5989,7 +6003,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     setActiveForkFromNodeId('');
     setActiveTaskId('');
     setActiveLiveStep(undefined);
-    setPendingUserMessages(retainedOtherFailed);
+    setPendingUserMessages(retainedAllFailed);
     setTraceDebugEnabled(false);
     setPendingNewSessionTraceEnabled(false);
     setTogglingTraceDebugMode(false);
@@ -6011,8 +6025,19 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
   /** 通过 GET /api/sessions/:id 加载服务端持久化的完整对话轨迹、步数、类型与分叉溯源字段。 */
   const handleLoadSession = react.useCallback(
-    async (sessionId: string, options?: { readonly syncBotSelection?: boolean }): Promise<void> => {
+    async (
+      sessionId: string,
+      options?: { readonly syncBotSelection?: boolean; readonly keepPendingJump?: boolean },
+    ): Promise<void> => {
       userExplicitNewSessionRef.current = false;
+      if (options?.keepPendingJump !== true) {
+        pendingJumpMessageIdRef.current = undefined;
+        if (pendingJumpTimerRef.current !== undefined) {
+          window.clearTimeout(pendingJumpTimerRef.current);
+          pendingJumpTimerRef.current = undefined;
+        }
+        setActiveReplyAckMessageId(undefined);
+      }
       const loadSeq = sessionLoadSeqRef.current + 1;
       sessionLoadSeqRef.current = loadSeq;
       const switchingSession = activeSessionIdRef.current !== sessionId;
@@ -6463,12 +6488,17 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         }
 
         const acceptedSessionId = asyncAccepted.sessionId;
-        if (activeSessionIdRef.current === targetSessionId) {
+        const isStillOnTargetSession = activeSessionIdRef.current === targetSessionId;
+        if (isStillOnTargetSession) {
           activeSessionIdRef.current = acceptedSessionId;
           setActiveSessionId(acceptedSessionId);
           setActiveSessionBotLabel(asyncAccepted.botName);
-          setPendingUserMessages((prevItems) => {
-            const updated = prevItems.map((item) => {
+        }
+        //M UI-1 修复：无论用户是否已切离原会话，均立即更新或清理该乐观气泡，绝不残留「发送中…」幽灵气泡。
+        setPendingUserMessages((prevItems) => {
+          let updated: PendingUserMessageItem[] = prevItems.filter((item) => item.localId !== bubble.localId);
+          if (isStillOnTargetSession) {
+            updated = prevItems.map((item) => {
               if (item.localId !== bubble.localId) return item;
 
               return {
@@ -6479,11 +6509,21 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                 errorMessage: undefined,
               };
             });
-            pendingUserMessagesRef.current = updated;
-            return updated;
-          });
-        }
+          }
+          pendingUserMessagesRef.current = updated;
+          return updated;
+        });
 
+        let localSteps = 0;
+        let localKind: types.BotSessionKind = 'front';
+        let localChannel: string | undefined;
+        let localOriginSessionId = '';
+        if (isStillOnTargetSession) {
+          localSteps = activeSteps;
+          localKind = activeSessionKind;
+          localChannel = activeSessionChannel;
+          localOriginSessionId = activeOriginSessionId;
+        }
         upsertLocalSession({
           id: acceptedSessionId,
           title: buildSessionTitle(bubble.fallbackSessionTitle),
@@ -6492,10 +6532,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           model: bubble.overrideModel ?? bubble.botDefaultModel,
           workspace: bubble.targetWorkspace ?? 'default',
           state: 'running',
-          steps: activeSteps,
-          kind: activeSessionKind,
-          channel: activeSessionChannel,
-          originSessionId: activeOriginSessionId,
+          steps: localSteps,
+          kind: localKind,
+          channel: localChannel,
+          originSessionId: localOriginSessionId,
           updatedAt: Date.now(),
         });
 
@@ -7383,6 +7423,17 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         setReplyAckDrawerOpen(false);
       }
       pendingJumpMessageIdRef.current = target.messageId;
+      if (pendingJumpTimerRef.current !== undefined) {
+        window.clearTimeout(pendingJumpTimerRef.current);
+      }
+      //M UI-3 修复：若目标消息在 4 秒内未出现在当前视图中，自动清理残留 ref 防止后续延迟误触发滚动。
+      const expectedMsgId = target.messageId;
+      pendingJumpTimerRef.current = window.setTimeout(() => {
+        if (pendingJumpMessageIdRef.current === expectedMsgId) {
+          pendingJumpMessageIdRef.current = undefined;
+        }
+        pendingJumpTimerRef.current = undefined;
+      }, 4_000);
       setActiveReplyAckMessageId(target.messageId);
       setMobileSettingsActive(false);
       setActiveMode('bots');
@@ -7394,7 +7445,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         void refreshUnackedReplies({ silent: true, sessionId: target.sessionId });
         return;
       }
-      void handleLoadSession(target.sessionId);
+      void handleLoadSession(target.sessionId, { keepPendingJump: true });
     },
     [handleLoadSession, isCompactViewport, refreshUnackedReplies],
   );
@@ -7474,7 +7525,8 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     }));
 
     const visiblePendingMessages = pendingUserMessages.filter((pendingItem) => {
-      if (activeSessionId === undefined) return true;
+      //M UI-1 修复：空白新对话视图（activeSessionId === undefined）绝不渲染其他会话遗留的失败气泡。
+      if (activeSessionId === undefined) return false;
 
       return pendingItem.sessionId === activeSessionId;
     });
@@ -7559,6 +7611,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     if (matchedIndex < 0 || matchedTurnId === undefined) return;
 
     pendingJumpMessageIdRef.current = undefined;
+    if (pendingJumpTimerRef.current !== undefined) {
+      window.clearTimeout(pendingJumpTimerRef.current);
+      pendingJumpTimerRef.current = undefined;
+    }
     const targetIndexSnapshot = matchedIndex;
     const targetTurnIdSnapshot = matchedTurnId;
     window.requestAnimationFrame(() => {
@@ -7587,6 +7643,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       if (flashTimerRef.current !== undefined) {
         window.clearTimeout(flashTimerRef.current);
         flashTimerRef.current = undefined;
+      }
+      if (pendingJumpTimerRef.current !== undefined) {
+        window.clearTimeout(pendingJumpTimerRef.current);
+        pendingJumpTimerRef.current = undefined;
       }
     };
   }, []);
@@ -8312,6 +8372,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                       ackRef: matchedAckRef,
                       turnFrom: turnItem.from,
                       turnChannel: turnItem.channel,
+                      allowSessionFallback: false,
                     });
                     const isFlashingTurn = flashingTurnId === turnItem.id;
                     const parsedReplyMedia = api.parseMessageInlineMedia({

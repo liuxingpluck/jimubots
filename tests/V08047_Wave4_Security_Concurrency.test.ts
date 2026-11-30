@@ -16,6 +16,7 @@ import * as test from 'bun:test';
 import * as piAi from '@earendil-works/pi-ai';
 import * as guardMod from '../scripts/Guard_Plugin_Contracts.ts';
 import * as mainMod from '../src/Main.ts';
+import * as sqliteDriverMod from '../src/plugins/db/drivers/SqliteDriver.ts';
 import * as serverMod from '../src/Server.ts';
 import * as checks from '../src/utils/Checks.ts';
 import type {} from '../src/plugins/agent-core/index.ts';
@@ -986,4 +987,299 @@ void test.describe('V08047 Wave 4：红队安全、并发与守卫全量回归�
       testTmp.removeTestTempDir(fixtureRoot);
     }
   });
+
+  void test.it(
+    '5. Wave 4C 残留加固：子会话/分叉白名单、read_session_history、ReplyAck、trace 403、mirrorReplyMessage 与存量 v3 索引',
+    async () => {
+      const tmpDir = testTmp.createTestTempDir('v08047-w4c-residual-');
+      const bossToken = 'w4c-boss-token-001';
+      const sharedWorkerToken = 'w4c-shared-worker-002';
+      const boundXiaoHeToken = 'w4c-bound-xiaohe-003';
+      const cfgYaml = buildWave4ConfigYaml({ bossToken, sharedWorkerToken, boundXiaoHeToken });
+      const env = await createWave4Env({ dataDir: tmpDir, configYaml: cfgYaml });
+
+      try {
+        const app = env.httpServer.getFastify();
+        const remoteAddr = '203.0.113.99';
+        const bossHeaders = { authorization: `Bearer ${bossToken}` };
+        const sharedWorkerHeaders = { authorization: `Bearer ${sharedWorkerToken}` };
+        const boundXiaoHeHeaders = { authorization: `Bearer ${boundXiaoHeToken}` };
+
+        await env.jimu.ctx.auth.createUser({
+          username: 'w4c_mem_a',
+          password: 'Wave4CMemPass!9',
+          role: 'member',
+          allowedWorkspaces: ['ws-a'],
+        });
+        const memLogin = await env.jimu.ctx.auth.login({ username: 'w4c_mem_a', password: 'Wave4CMemPass!9' });
+        const memberHeaders = { authorization: `Bearer ${memLogin.token}` };
+
+        //M 5a. 建立 member(ws-a) 会话与 boss(ws-b) 会话。
+        const memSendRes = await app.inject({
+          method: 'POST',
+          url: '/api/message',
+          remoteAddress: remoteAddr,
+          headers: memberHeaders,
+          payload: { sessionId: 'ses_w4c_mem_a', bot: 'echo-a', workspace: 'ws-a', text: '成员会话第一轮' },
+        });
+        assert.equal(memSendRes.statusCode, 200);
+
+        const bossSendRes = await app.inject({
+          method: 'POST',
+          url: '/api/message',
+          remoteAddress: remoteAddr,
+          headers: bossHeaders,
+          payload: {
+            sessionId: 'ses_w4c_boss_b',
+            bot: 'echo-b',
+            workspace: 'ws-b',
+            text: 'BOSS_SECRET_HISTORY_4C',
+          },
+        });
+        assert.equal(bossSendRes.statusCode, 200);
+        const bossMsgId = bossSendRes.json<{ readonly messageId: string }>().messageId;
+        assert.ok(bossMsgId.length > 0);
+
+        //M 5b. P0-1：forkSession 与 spawnSubSession 强制校验父会话 ownerAllowedWorkspaces（越界 403 SEC-03）。
+        await assert.rejects(
+          () => env.jimu.ctx.bots.forkSession({ sourceSessionId: 'ses_w4c_mem_a', workspace: 'ws-b' }),
+          (err: unknown) =>
+            err instanceof Error
+            && 'code' in err
+            && err.code === 'SEC-03'
+            && 'statusCode' in err
+            && err.statusCode === 403,
+          'forkSession 越界切换至未授权工作区 ws-b 必须返回 SEC-03 403',
+        );
+        const forkedOk = await env.jimu.ctx.bots.forkSession({ sourceSessionId: 'ses_w4c_mem_a', workspace: 'ws-a' });
+        assert.equal(forkedOk.workspace, 'ws-a');
+        assert.deepEqual(forkedOk.meta.ownerAllowedWorkspaces, ['ws-a']);
+
+        await assert.rejects(
+          () =>
+            env.jimu.ctx.subsessions.spawnSubSession({
+              parentSessionId: 'ses_w4c_mem_a',
+              task: '尝试越权访问 ws-b',
+              workspace: 'ws-b',
+            }),
+          (err: unknown) =>
+            err instanceof Error
+            && 'code' in err
+            && err.code === 'SEC-03'
+            && 'statusCode' in err
+            && err.statusCode === 403,
+          'spawnSubSession 越界指定 ws-b 必须返回 SEC-03 403',
+        );
+        const subOk = await env.jimu.ctx.subsessions.spawnSubSession({
+          parentSessionId: 'ses_w4c_mem_a',
+          task: '合法后台子任务',
+          workspace: 'ws-a',
+          notifyOnComplete: false,
+        });
+        assert.equal(subOk.ok, true);
+        await waitUntil(
+          async () => {
+            const subStored = await env.jimu.ctx.bots.getSession(subOk.subSessionId);
+            return subStored !== undefined && subStored.state === 'done';
+          },
+          3000,
+          '后台子会话在 ws-a 内完成并持久化',
+        );
+        const persistedSub = await env.jimu.ctx.bots.getSession(subOk.subSessionId);
+        assert.equal(persistedSub?.meta.ownerUsername, 'w4c_mem_a');
+        assert.deepEqual(persistedSub?.meta.ownerAllowedWorkspaces, ['ws-a']);
+
+        //M 5c. P0-1：read_session_history 工具仅允许读当前会话或 originSessionId，严禁跨会话读取管理员历史！
+        const forkedMemSession = env.jimu.ctx.sessions.get(forkedOk.sessionId);
+        assert.ok(forkedMemSession !== undefined);
+        forkedMemSession.row.state = 'running';
+        const abortCtrl = new AbortController();
+        const crossHistOutcome = await env.jimu.ctx.tools.execute(
+          {
+            id: 'call_hist_cross',
+            name: 'read_session_history',
+            arguments: { sessionId: 'ses_w4c_boss_b' },
+          },
+          forkedMemSession,
+          abortCtrl.signal,
+        );
+        assert.equal(crossHistOutcome.isError, true, 'read_session_history 跨会话读取其他 sessionId 必须被拒');
+        assert.equal(crossHistOutcome.text.includes('SEC-01'), true);
+        assert.equal(crossHistOutcome.text.includes('BOSS_SECRET_HISTORY_4C'), false);
+
+        const ownHistOutcome = await env.jimu.ctx.tools.execute(
+          {
+            id: 'call_hist_own',
+            name: 'read_session_history',
+            arguments: { sessionId: 'ses_w4c_mem_a' },
+          },
+          forkedMemSession,
+          abortCtrl.signal,
+        );
+        forkedMemSession.row.state = 'idle';
+        assert.equal(ownHistOutcome.isError, false);
+        assert.equal(ownHistOutcome.text.includes('成员会话第一轮'), true);
+
+        //M 5d. P0-2：已配置 XiaoHe 专属绑定令牌时，共享 workerToken 即使显式传 workerId=XiaoHe 也必须 403！
+        const relayReqRes = await app.inject({
+          method: 'POST',
+          url: '/api/message',
+          remoteAddress: remoteAddr,
+          headers: bossHeaders,
+          payload: { sessionId: 'ses_w4c_relay_mirror', bot: 'xiaohe', workspace: 'ws-b', text: '测试外部镜像回复字段' },
+        });
+        assert.equal(relayReqRes.statusCode, 200);
+        const relayMsgId = relayReqRes.json<{ readonly relayMessageId?: number }>().relayMessageId;
+        assert.ok(typeof relayMsgId === 'number' && relayMsgId > 0);
+
+        const spoofedSharedReply = await app.inject({
+          method: 'POST',
+          url: '/api/relay/reply',
+          remoteAddress: remoteAddr,
+          headers: sharedWorkerHeaders,
+          payload: { id: relayMsgId, workerId: 'XiaoHe', text: '共享令牌冒充萧何应被拦截' },
+        });
+        assert.equal(spoofedSharedReply.statusCode, 403, '配置节点专属绑定令牌后，共享令牌冒充 XiaoHe 必须 403');
+
+        const boundReplyOk = await app.inject({
+          method: 'POST',
+          url: '/api/relay/reply',
+          remoteAddress: remoteAddr,
+          headers: boundXiaoHeHeaders,
+          payload: { id: relayMsgId, text: '萧何通过绑定令牌合法回信' },
+        });
+        assert.equal(boundReplyOk.statusCode, 200);
+
+        //M 5e. UI-4：验证 mirrorReplyMessage 将 from='relay:XiaoHe' 与 channel='relay' 持久化到 transcript_json。
+        const mirroredSession = await env.jimu.ctx.bots.getSession('ses_w4c_relay_mirror');
+        assert.ok(mirroredSession !== undefined);
+        const assistantMirrorEntry = [...mirroredSession.transcript].reverse().find((m) => m.role === 'assistant');
+        assert.ok(assistantMirrorEntry !== undefined);
+        assert.equal(assistantMirrorEntry.from, 'relay:XiaoHe');
+        assert.equal(assistantMirrorEntry.channel, 'relay');
+
+        //M 5f. P0-3/R1：ReplyAck ackedMessageIds 仅返回可见交集 + 跨租户单条/批量 ack 403/404 且绝不泄露 sessionId。
+        const bossAckRes = await app.inject({
+          method: 'POST',
+          url: `/api/replies/${encodeURIComponent(bossMsgId)}/ack`,
+          remoteAddress: remoteAddr,
+          headers: bossHeaders,
+          payload: { acked: true },
+        });
+        assert.equal(bossAckRes.statusCode, 200);
+
+        const memberUnackedAfterBossAck = await app.inject({
+          method: 'GET',
+          url: '/api/replies/unacked?includeAll=1',
+          remoteAddress: remoteAddr,
+          headers: memberHeaders,
+        });
+        assert.equal(memberUnackedAfterBossAck.statusCode, 200);
+        const memAckedIds = memberUnackedAfterBossAck.json<{ readonly ackedMessageIds: readonly string[] }>()
+          .ackedMessageIds;
+        assert.equal(memAckedIds.includes(bossMsgId), false, 'P0-3: member 严禁在 ackedMessageIds 中看到管理员已读 ID');
+
+        const memCrossAckRes = await app.inject({
+          method: 'POST',
+          url: `/api/replies/${encodeURIComponent(bossMsgId)}/ack`,
+          remoteAddress: remoteAddr,
+          headers: memberHeaders,
+          payload: { acked: false },
+        });
+        assert.equal(memCrossAckRes.statusCode, 403, 'P0-3: member 撤销管理员消息已读必须 403');
+        assert.equal(memCrossAckRes.body.includes('ses_w4c_boss_b'), false, 'P0-3: 错误响应绝不可回显未授权 sessionId');
+
+        const memUnknownAckRes = await app.inject({
+          method: 'POST',
+          url: '/api/replies/msg_does_not_exist_4c/ack',
+          remoteAddress: remoteAddr,
+          headers: memberHeaders,
+          payload: { acked: true },
+        });
+        assert.equal(memUnknownAckRes.statusCode, 404);
+
+        const memBatchCrossAck = await app.inject({
+          method: 'POST',
+          url: '/api/replies/ack-all',
+          remoteAddress: remoteAddr,
+          headers: memberHeaders,
+          payload: { messageIds: [bossMsgId] },
+        });
+        assert.equal(memBatchCrossAck.statusCode, 403);
+
+        const memBatchCrossSession = await app.inject({
+          method: 'POST',
+          url: '/api/replies/ack-all',
+          remoteAddress: remoteAddr,
+          headers: memberHeaders,
+          payload: { sessionId: 'ses_w4c_boss_b' },
+        });
+        assert.equal(memBatchCrossSession.statusCode, 403);
+
+        //M 5g. T1：member 访问不存在或未知会话的 trace 路由必须 Fail-Closed 返回 403。
+        const unknownTraceSessionRes = await app.inject({
+          method: 'GET',
+          url: '/api/sessions/ses_unknown_missing_4c/trace',
+          remoteAddress: remoteAddr,
+          headers: memberHeaders,
+        });
+        assert.equal(unknownTraceSessionRes.statusCode, 403);
+
+        const unknownTraceEventsRes = await app.inject({
+          method: 'GET',
+          url: '/api/trace/events?sessionId=ses_unknown_missing_4c',
+          remoteAddress: remoteAddr,
+          headers: memberHeaders,
+        });
+        assert.equal(unknownTraceEventsRes.statusCode, 403);
+
+        //M 5h. C5：clearSessionRelayPending 传入 relayMessageId 时，若会话当前无 relayPending 绝不可误伤运行中的本地轮次。
+        const memLocalSess = env.jimu.ctx.sessions.get('ses_w4c_mem_a');
+        assert.ok(memLocalSess !== undefined);
+        memLocalSess.row.state = 'running';
+        await env.jimu.ctx.bots.clearSessionRelayPending({
+          sessionId: 'ses_w4c_mem_a',
+          nextState: 'done',
+          relayMessageId: 999_999,
+        });
+        assert.equal(memLocalSess.row.state, 'running', 'C5: 无匹配 relayPending 时严禁误把本地运行中会话改为 done');
+        memLocalSess.row.state = 'done';
+      } finally {
+        await env.close();
+      }
+
+      //M 5i. R6 零停机验证：模拟存量 v3 SQLite 库（删除 3 个 idx_messages_* 索引、保留 schema_version=3），
+      //M     重启应用后必须零报错启动、schema_version 保持 3，且 3 个索引自动幂等补建到位！
+      const dbPath = path.join(tmpDir, 'data', 'jimubots.db');
+      const rawDriver = sqliteDriverMod.createSqliteDriver({ dialect: 'sqlite', location: dbPath });
+      try {
+        await rawDriver.execute('DROP INDEX IF EXISTS `idx_messages_session_id_updated_at`;');
+        await rawDriver.execute('DROP INDEX IF EXISTS `idx_messages_updated_at`;');
+        await rawDriver.execute('DROP INDEX IF EXISTS `idx_messages_turn_node_id`;');
+        const beforeRows = await rawDriver.query<{ name?: string }>("PRAGMA index_list('messages')");
+        const beforeSet = new Set(beforeRows.map((row) => row.name ?? ''));
+        assert.equal(beforeSet.has('idx_messages_session_id_updated_at'), false);
+        assert.equal(beforeSet.has('idx_messages_updated_at'), false);
+        assert.equal(beforeSet.has('idx_messages_turn_node_id'), false);
+      } finally {
+        await rawDriver.close();
+      }
+
+      const envReopened = await createWave4Env({ dataDir: tmpDir, configYaml: cfgYaml });
+      try {
+        const botsVer = await envReopened.jimu.ctx.db.getSchemaVersion('bots');
+        assert.equal(botsVer?.version, 3, 'R6: 严禁变更 BOTS_SCHEMA_VERSION，必须保持 3');
+
+        const afterRows = await envReopened.jimu.ctx.db.query<{ name?: string }>("PRAGMA index_list('messages')");
+        const afterSet = new Set(afterRows.map((row) => row.name ?? ''));
+        assert.equal(afterSet.has('idx_messages_session_id_updated_at'), true);
+        assert.equal(afterSet.has('idx_messages_updated_at'), true);
+        assert.equal(afterSet.has('idx_messages_turn_node_id'), true);
+      } finally {
+        await envReopened.close();
+        testTmp.removeTestTempDir(tmpDir);
+      }
+    },
+    30_000,
+  );
 });

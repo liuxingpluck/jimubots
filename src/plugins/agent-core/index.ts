@@ -84,6 +84,7 @@ export const contract = {
       'ownerUserId',
       'ownerUsername',
       'ownerRole',
+      'ownerAllowedWorkspaces',
       'activeWindowMessages',
       'promptFingerprints',
       'subsessions',

@@ -317,6 +317,7 @@ void test.describe('v0.8.036 Track B：Trace beforeSeq 向前翻页与管理员�
 
       try {
         const fastifyApp = jimu.server!.getFastify();
+        jimu.ctx.sessions.create({ id: 'ses_rbac_normal', model: 'mock/echo', kind: 'front' });
         await jimu.ctx.trace.recordEvent({
           sessionId: 'ses_rbac_normal',
           eventName: 'rbac/check',

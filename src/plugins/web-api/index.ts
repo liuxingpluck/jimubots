@@ -781,6 +781,7 @@ interface AsyncRunState {
   channel: MessageChannel;              /** 来源渠道标识（feishu / http） */
   readonly owner?: SessionOwnerMeta;    /** 首次受理时由服务端鉴权上下文锁定的只读归属元信息 */
   activeCount: number;                  /** 当前排队或执行中的异步轮次计数 */
+  stopEpoch: number;                    /** 单调递增停止代次（C3/C6：防止旧轮次收尾扣减新轮次计数或复活已停止会话） */
   status: SessionState;                 /** 追踪状态（running / done / stopped / failed） */
   lastResult?: ReceiveMessageResult;    /** 最近一轮完成返回结果 */
   lastError?: string;                   /** 最近一轮异常失败摘要 */
@@ -2719,6 +2720,13 @@ export class WebApiService extends cordis.Service {
       const isMemStillRunning = memSession !== undefined && memSession.row.state === 'running';
       if (isMemStillRunning) {
         memSession.stop(stopReason);
+        if (asyncRun !== undefined) {
+          //G C3 修复：递增 stopEpoch 并清零本代次计数，使正在退出的旧轮次 T1 绝不会误扣减后续新轮次 T2 的 activeCount。
+          asyncRun.stopEpoch += 1;
+          asyncRun.activeCount = 0;
+          asyncRun.status = 'stopped';
+          asyncRun.updatedAt = Date.now();
+        }
         stopped = true;
       }
       if (!isMemStillRunning && (isMemRunningBefore || isAsyncRunningBefore || hadRelayPending)) {
@@ -2726,6 +2734,7 @@ export class WebApiService extends cordis.Service {
           memSession.stop(stopReason);
         }
         if (asyncRun !== undefined) {
+          asyncRun.stopEpoch += 1;
           asyncRun.activeCount = 0;
           asyncRun.status = 'stopped';
           asyncRun.updatedAt = Date.now();
@@ -3328,6 +3337,7 @@ export class WebApiService extends cordis.Service {
       channel: params.channel,
       ...(params.owner !== undefined && { owner: params.owner }),
       activeCount: 1,
+      stopEpoch: 0,
       status: 'running',
       createdAt: now,
       updatedAt: now,
@@ -3363,11 +3373,40 @@ export class WebApiService extends cordis.Service {
     runState: AsyncRunState,
     input: ReceiveMessageInput & { readonly actor?: security.AuthContext },
   ): Promise<void> {
+    const turnEpoch = runState.stopEpoch;
     let handedOffToRelay = false;
     let turnTerminalState: SessionState = 'done';
     try {
       const result = await this.ctx.bots.receiveMessage(input);
       if (this.disposed) return;
+
+      //G C3/C6 防复活与防代次串扣：若在 receiveMessage 期间触发了 /stop，新产生的外发 relay 消息必须立即关单，且不覆写后续新轮次状态。
+      if (runState.stopEpoch !== turnEpoch) {
+        if (result.status === 'running' && result.relayMessageId !== undefined) {
+          const relaySvcForStop = this.ctx.get('relay');
+          this.markRelayRunSettled(result.relayMessageId);
+          if (relaySvcForStop !== undefined) {
+            try {
+              await relaySvcForStop.closePendingMessagesForSession({
+                sessionId: runState.sessionId,
+                closeNote: 'stopped_during_dispatch',
+              });
+            } catch {
+              //G 忽略并发关单异常。
+            }
+          }
+          try {
+            await this.ctx.bots.clearSessionRelayPending({
+              sessionId: runState.sessionId,
+              nextState: 'stopped',
+              relayMessageId: result.relayMessageId,
+            });
+          } catch {
+            //G 忽略清理异常。
+          }
+        }
+        return;
+      }
 
       runState.lastResult = result;
       runState.lastError = undefined;
@@ -3383,6 +3422,11 @@ export class WebApiService extends cordis.Service {
         const relaySvc = this.ctx.get('relay');
         const currentRelay = await relaySvc?.getMessage({ id: relayMsgId });
         if (this.disposed) return;
+
+        if (runState.stopEpoch !== turnEpoch) {
+          this.trySettlePendingRelayRun(relayMsgId);
+          return;
+        }
 
         if (currentRelay === undefined || currentRelay.state === 'pending') {
           if (this.pendingRelayRuns.has(relayMsgId) && !this.settledRelayRunIds.has(relayMsgId)) {
@@ -3421,11 +3465,19 @@ export class WebApiService extends cordis.Service {
     } catch (error: unknown) {
       if (this.disposed) return;
 
-      runState.lastError = getErrorMessage(error);
-      turnTerminalState = 'failed';
-      runState.updatedAt = Date.now();
+      if (runState.stopEpoch === turnEpoch) {
+        runState.lastError = getErrorMessage(error);
+        turnTerminalState = 'failed';
+        runState.updatedAt = Date.now();
+      }
     } finally {
-      if (!handedOffToRelay) {
+      if (runState.stopEpoch !== turnEpoch) {
+        //G C3 修复：该轮次已被 /stop 提前结算，绝不可扣减后续新轮次 T2 的 activeCount；仅当无新轮次时收尾 SSE。
+        if (runState.activeCount === 0 && !this.disposed) {
+          await this.finalizeStreamsForSession(runState.sessionId);
+        }
+      }
+      if (runState.stopEpoch === turnEpoch && !handedOffToRelay) {
         runState.activeCount = Math.max(0, runState.activeCount - 1);
         runState.updatedAt = Date.now();
         if (runState.activeCount > 0) {

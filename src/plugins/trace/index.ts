@@ -1079,6 +1079,10 @@ function assertTraceRouteAllowed(
   }
   if (rawAuth.role === 'boss_admin') return;
 
+  if (cleanSessionId.length > 0 && (sessionInfo === undefined || sessionInfo.kind === undefined)) {
+    throw new security.SecurityError('SEC-01', 403, '目标会话不存在或当前成员无权查看该会话的事件轨迹');
+  }
+
   if (sessionInfo !== undefined) {
     const meta = sessionInfo.meta;
     if (meta !== undefined) {

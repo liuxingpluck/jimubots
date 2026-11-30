@@ -13,6 +13,7 @@ import type { Tools, ToolSpec } from '../../Tools.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
+import type { SessionOwnerMeta } from './Bots.ts';
 import * as schema from './BotsSchema.ts';
 
 declare module 'cordis' {
@@ -46,12 +47,13 @@ export interface SubSessionRecord {
 
 /** 派发后台子会话单对象入参（遵循 `#783` 规范）。 */
 export interface SpawnSubSessionInput {
-  readonly parentSessionId: string;       /** 父会话唯一 ID */
-  readonly task: string;                  /** 派发给后台子会话执行的任务正文 */
-  readonly bot?: string;                  /** 可选目标机器人 ID 或名称 */
-  readonly workspace?: string;            /** 可选目标工作区名称 */
-  readonly title?: string;                /** 可选子任务标题（缺省自动取任务前 60 字符） */
-  readonly notifyOnComplete?: boolean;    /** 完成后是否触发桌面原生通知（默认 true） */
+  readonly parentSessionId: string;         /** 父会话唯一 ID */
+  readonly task: string;                    /** 派发给后台子会话执行的任务正文 */
+  readonly bot?: string;                    /** 可选目标机器人 ID 或名称 */
+  readonly workspace?: string;              /** 可选目标工作区名称 */
+  readonly title?: string;                  /** 可选子任务标题（缺省自动取任务前 60 字符） */
+  readonly notifyOnComplete?: boolean;      /** 完成后是否触发桌面原生通知（默认 true） */
+  readonly actor?: security.AuthContext;    /** 可选调用者鉴权上下文（P0-1 工作区与租户透传） */
 }
 
 /** 派发后台子会话即时返回结果（绝不阻塞等待后台执行完毕）。 */
@@ -325,6 +327,39 @@ export class SubSessionsService extends cordis.Service {
     }
 
     const parentStored = await this.ctx.bots.getSession(cleanParentId);
+    const memParent = this.ctx.sessions.get(cleanParentId);
+    const mergedParentMeta: Record<string, unknown> = {
+      ...(parentStored?.meta ?? {}),
+      ...(memParent?.row.meta ?? {}),
+    };
+    const parentAllowedWs = this.ctx.bots.getSessionAllowedWorkspaces(cleanParentId, parentStored);
+
+    let inheritedOwner: SessionOwnerMeta | undefined;
+    let ownerUserId: string | undefined;
+    if (typeof mergedParentMeta.ownerUserId === 'string' && mergedParentMeta.ownerUserId.trim().length > 0) {
+      ownerUserId = mergedParentMeta.ownerUserId.trim();
+    }
+    let ownerUsername: string | undefined;
+    if (typeof mergedParentMeta.ownerUsername === 'string' && mergedParentMeta.ownerUsername.trim().length > 0) {
+      ownerUsername = mergedParentMeta.ownerUsername.trim();
+    }
+    let ownerRole: security.AuthRole | undefined;
+    if (
+      mergedParentMeta.ownerRole === 'boss_admin'
+      || mergedParentMeta.ownerRole === 'member'
+      || mergedParentMeta.ownerRole === 'guest'
+      || mergedParentMeta.ownerRole === 'worker_relay'
+    ) {
+      ownerRole = mergedParentMeta.ownerRole;
+    }
+    if (ownerUserId !== undefined || ownerUsername !== undefined || ownerRole !== undefined) {
+      inheritedOwner = {
+        ...(ownerUserId !== undefined && { ownerUserId }),
+        ...(ownerUsername !== undefined && { ownerUsername }),
+        ...(ownerRole !== undefined && { ownerRole }),
+      };
+    }
+
     let targetBotKey = input.bot?.trim();
     if ((targetBotKey === undefined || targetBotKey.length === 0) && parentStored !== undefined) {
       targetBotKey = parentStored.botId;
@@ -338,9 +373,68 @@ export class SubSessionsService extends cordis.Service {
     if (targetWorkspace === undefined || targetWorkspace.length === 0) {
       targetWorkspace = parentStored?.workspace ?? resolvedBot.workspace;
     }
+
+    //G P0-1 工作区白名单守卫：严格继承父会话 ownerAllowedWorkspaces 与调用者白名单，禁止子会话逃逸至未授权工作区。
+    if (parentAllowedWs !== undefined && parentAllowedWs.length > 0 && !parentAllowedWs.includes(targetWorkspace)) {
+      throw new security.SecurityError('SEC-03', 403, `父会话归属账号无权在未授权工作区派发子会话：${targetWorkspace}`);
+    }
+    if (
+      input.actor !== undefined
+      && input.actor.role !== 'boss_admin'
+      && input.actor.allowedWorkspaces !== undefined
+      && input.actor.allowedWorkspaces.length > 0
+      && !input.actor.allowedWorkspaces.includes(targetWorkspace)
+    ) {
+      throw new security.SecurityError('SEC-03', 403, `当前账号无权在未授权工作区派发子会话：${targetWorkspace}`);
+    }
+
     const workspaceInfo = this.ctx.workspaces.getWorkspace(targetWorkspace);
     if (workspaceInfo === undefined) {
       throw new security.SecurityError('SEC-03', 404, `未登记的工作区：${targetWorkspace}`);
+    }
+    if (parentAllowedWs !== undefined && parentAllowedWs.length > 0 && !parentAllowedWs.includes(workspaceInfo.name)) {
+      throw new security.SecurityError('SEC-03', 403, `父会话归属账号无权在未授权工作区派发子会话：${workspaceInfo.name}`);
+    }
+    if (
+      input.actor !== undefined
+      && input.actor.role !== 'boss_admin'
+      && input.actor.allowedWorkspaces !== undefined
+      && input.actor.allowedWorkspaces.length > 0
+      && !input.actor.allowedWorkspaces.includes(workspaceInfo.name)
+    ) {
+      throw new security.SecurityError('SEC-03', 403, `当前账号无权在未授权工作区派发子会话：${workspaceInfo.name}`);
+    }
+
+    let effectiveAllowedWorkspaces = parentAllowedWs;
+    if (
+      (effectiveAllowedWorkspaces === undefined || effectiveAllowedWorkspaces.length === 0)
+      && input.actor !== undefined
+      && input.actor.role !== 'boss_admin'
+      && input.actor.allowedWorkspaces !== undefined
+      && input.actor.allowedWorkspaces.length > 0
+    ) {
+      effectiveAllowedWorkspaces = input.actor.allowedWorkspaces;
+    }
+
+    let inheritedActor: security.AuthContext | undefined = input.actor;
+    if (
+      inheritedActor === undefined
+      && (
+        (effectiveAllowedWorkspaces !== undefined && effectiveAllowedWorkspaces.length > 0)
+        || (inheritedOwner?.ownerRole !== undefined && inheritedOwner.ownerRole !== 'boss_admin')
+      )
+    ) {
+      inheritedActor = {
+        verified: true,
+        isLocal: false,
+        role: inheritedOwner?.ownerRole ?? 'member',
+        ...(inheritedOwner?.ownerUserId !== undefined && { userId: inheritedOwner.ownerUserId }),
+        ...(inheritedOwner?.ownerUsername !== undefined && { username: inheritedOwner.ownerUsername }),
+        ...(effectiveAllowedWorkspaces !== undefined && effectiveAllowedWorkspaces.length > 0 && {
+          allowedWorkspaces: [...effectiveAllowedWorkspaces],
+        }),
+        reason: 'inherited_parent_session',
+      };
     }
 
     let resolvedTitle = input.title?.trim() ?? '';
@@ -370,6 +464,8 @@ export class SubSessionsService extends cordis.Service {
       record: initialRecord,
       task: cleanTask,
       notifyOnComplete,
+      owner: inheritedOwner,
+      actor: inheritedActor,
     });
 
     return {
@@ -434,12 +530,14 @@ export class SubSessionsService extends cordis.Service {
 
     //M 1. GET /api/sessions/:id/subsessions：查询指定会话关联的全部后台子会话。
     fastifyApp.get<{ Params: { id: string } }>('/api/sessions/:id/subsessions', async (req, reply) => {
-      security.requireVerified(server.getRequestAuth(req));
+      const requestAuth = server.getRequestAuth(req);
+      security.requireVerified(requestAuth);
       const parentSessionId = req.params.id.trim();
       if (parentSessionId.length === 0) {
         await reply.code(400).send({ ok: false, error: '会话 ID 不能为空' });
         return;
       }
+      await this.assertParentSessionAccessForHttp(requestAuth, parentSessionId);
 
       const subsessions = await this.listSubSessions({ parentSessionId });
       await reply.code(200).send({
@@ -451,12 +549,14 @@ export class SubSessionsService extends cordis.Service {
 
     //M 2. POST /api/sessions/:id/subsessions：为指定会话派发后台子会话（参数同 spawn_subsession）。
     fastifyApp.post<{ Params: { id: string } }>('/api/sessions/:id/subsessions', async (req, reply) => {
-      security.requireVerified(server.getRequestAuth(req));
+      const requestAuth = server.getRequestAuth(req);
+      security.requireVerified(requestAuth);
       const parentSessionId = req.params.id.trim();
       if (parentSessionId.length === 0) {
         await reply.code(400).send({ ok: false, error: '会话 ID 不能为空' });
         return;
       }
+      await this.assertParentSessionAccessForHttp(requestAuth, parentSessionId);
 
       const parsed = parseSpawnPayload(req.body);
       if (!parsed.ok) {
@@ -472,6 +572,7 @@ export class SubSessionsService extends cordis.Service {
           workspace: parsed.value.workspace,
           title: parsed.value.title,
           notifyOnComplete: parsed.value.notifyOnComplete,
+          actor: requestAuth,
         });
         await reply.code(200).send(result);
       } catch (error: unknown) {
@@ -481,6 +582,58 @@ export class SubSessionsService extends cordis.Service {
         await reply.code(400).send({ ok: false, error: getErrorSummary(error) });
       }
     });
+  }
+
+  /**
+   * 校验子会话 HTTP 路由调用者是否有权访问或派发指定父会话（P0-1 Fail-Closed 多租户边界）。
+   * @param auth 当前请求 SEC-01 鉴权上下文。
+   * @param parentSessionId 目标父会话 ID。
+   */
+  private async assertParentSessionAccessForHttp(auth: security.AuthContext, parentSessionId: string): Promise<void> {
+    if (auth.role === 'worker_relay' || auth.role === 'guest') {
+      throw new security.SecurityError('SEC-01', 403, '当前角色无权访问或派发后台子会话');
+    }
+    if (auth.role === 'boss_admin') return;
+
+    if (parentSessionId.startsWith('peer_')) {
+      throw new security.SecurityError('SEC-01', 403, '当前成员无权访问访客隔离会话');
+    }
+    const stored = await this.ctx.bots.getSession(parentSessionId);
+    const mem = this.ctx.sessions.get(parentSessionId);
+    if (stored === undefined && mem === undefined) {
+      throw new security.SecurityError('SEC-01', 403, '父会话不存在或无权访问');
+    }
+    if (stored?.kind === 'guest' || mem?.row.kind === 'guest') {
+      throw new security.SecurityError('SEC-01', 403, '当前成员无权访问访客隔离会话');
+    }
+    const mergedMeta: Record<string, unknown> = {
+      ...(stored?.meta ?? {}),
+      ...(mem?.row.meta ?? {}),
+    };
+    if (mergedMeta.ownerRole === 'boss_admin') {
+      throw new security.SecurityError('SEC-01', 403, '当前成员无权访问管理员会话');
+    }
+    let ownerUserId = '';
+    if (typeof mergedMeta.ownerUserId === 'string') {
+      ownerUserId = mergedMeta.ownerUserId.trim();
+    }
+    let authUserId = '';
+    if (typeof auth.userId === 'string') {
+      authUserId = auth.userId.trim();
+    }
+    if (ownerUserId.length > 0 && (authUserId.length === 0 || ownerUserId !== authUserId)) {
+      throw new security.SecurityError('SEC-01', 403, '当前成员无权访问其他用户的会话');
+    }
+    const allowedWs = auth.allowedWorkspaces;
+    if (allowedWs !== undefined && allowedWs.length > 0) {
+      let parentWs = (stored?.workspace ?? '').trim();
+      if (typeof mergedMeta.workspace === 'string' && mergedMeta.workspace.trim().length > 0) {
+        parentWs = mergedMeta.workspace.trim();
+      }
+      if (parentWs.length === 0 || !allowedWs.includes(parentWs)) {
+        throw new security.SecurityError('SEC-01', 403, '当前成员无权访问未授权工作区下的会话');
+      }
+    }
   }
 
   /**
@@ -583,11 +736,13 @@ export class SubSessionsService extends cordis.Service {
    * @param input 初始子会话记录、任务文本及完成通知开关。
    */
   private async runSubSessionInBackground(input: {
-    readonly record: SubSessionRecord;     /** 初始子会话追踪记录 */
-    readonly task: string;                 /** 派发给后台子会话的任务正文 */
-    readonly notifyOnComplete: boolean;    /** 完成后是否发桌面原生通知 */
+    readonly record: SubSessionRecord;         /** 初始子会话追踪记录 */
+    readonly task: string;                     /** 派发给后台子会话的任务正文 */
+    readonly notifyOnComplete: boolean;        /** 完成后是否发桌面原生通知 */
+    readonly owner?: SessionOwnerMeta;         /** 从父会话继承的只读归属元信息 */
+    readonly actor?: security.AuthContext;     /** 从父会话或请求继承的鉴权与工作区白名单上下文 */
   }): Promise<void> {
-    const { record, task, notifyOnComplete } = input;
+    const { record, task, notifyOnComplete, owner, actor } = input;
     let finalRecord: SubSessionRecord;
 
     try {
@@ -598,6 +753,8 @@ export class SubSessionsService extends cordis.Service {
         kind: 'background',
         from: `subsession:${record.parentSessionId}`,
         text: task,
+        ...(owner !== undefined && { owner }),
+        ...(actor !== undefined && { actor }),
       });
 
       const finishedAt = Date.now();

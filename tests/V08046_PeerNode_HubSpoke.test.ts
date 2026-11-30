@@ -432,7 +432,7 @@ void test.describe('v0.8.046 Hub-and-Spoke 远端友机节点互联端到端验�
         );
 
         const inboxRes = await fetch(`${hubBase}/api/relay/inbox?workerId=peer-friend-alpha&state=pending`, {
-          headers: { authorization: `Bearer ${hubWorkerToken}` },
+          headers: { authorization: `Bearer ${peerAlphaBoundToken}` },
         });
         assert.equal(inboxRes.status, 200);
         const inboxJson = (await inboxRes.json()) as {
@@ -445,7 +445,7 @@ void test.describe('v0.8.046 Hub-and-Spoke 远端友机节点互联端到端验�
         const replyRes = await fetch(`${hubBase}/api/relay/reply`, {
           method: 'POST',
           headers: {
-            authorization: `Bearer ${hubWorkerToken}`,
+            authorization: `Bearer ${peerAlphaBoundToken}`,
             'content-type': 'application/json',
           },
           body: JSON.stringify({

@@ -573,7 +573,8 @@ function isSessionMetaVisibleToAuth(auth: security.AuthContext, metaJson: string
       return false;
     }
   } catch {
-    //M 元数据 JSON 解析异常时按无主会话继续交由工作区白名单守卫兜底。
+    //G P0-3 Fail-Closed：非管理员遇到损坏的会话元数据 JSON 时拒绝放行，防止异常数据绕过归属隔离。
+    return false;
   }
   return true;
 }
@@ -691,11 +692,11 @@ export async function queryUnackedReplies(input: {
   await ensureReplyAckTables(db);
   const ackRows = await db.findMany(replyAcksTable);
   const ackMap = new Map<string, ReplyAckRow>();
-  const ackedMessageIds: string[] = [];
   for (const ackRow of ackRows) {
     ackMap.set(ackRow.messageId, ackRow);
-    ackedMessageIds.push(ackRow.messageId);
   }
+  //G P0-3 / R1：仅收集当前账号可见会话内的已读消息 ID，严禁跨租户下发全局 reply_acks ID 列表。
+  const visibleAckedSet = new Set<string>();
 
   const workerNameMap = await loadRelayWorkerNameMap(db);
   const relayReplies = await loadRepliedRelayMessages(db);
@@ -824,6 +825,9 @@ export async function queryUnackedReplies(input: {
       }
 
       const ackRecord = ackMap.get(messageId);
+      if (ackRecord !== undefined) {
+        visibleAckedSet.add(messageId);
+      }
       if (filterSessionId.length > 0 && sessionId === filterSessionId) {
         sessionReplies.push({
           messageId,
@@ -920,6 +924,9 @@ export async function queryUnackedReplies(input: {
     const displayName = workerNameMap.get(relayEntry.toWorker) ?? relayEntry.toWorker;
     const sourceLabel = formatExternalSourceLabel(displayName, relayEntry.toWorker);
     const ackRecord = ackMap.get(syntheticId);
+    if (ackRecord !== undefined) {
+      visibleAckedSet.add(syntheticId);
+    }
 
     if (filterSessionId.length > 0 && relayEntry.sessionId === filterSessionId) {
       sessionReplies.push({
@@ -975,9 +982,118 @@ export async function queryUnackedReplies(input: {
     enabledSince: settings.enabledSince,
     totalCount: unackedItems.length,
     items: unackedItems.slice(0, effectiveLimit),
-    ackedMessageIds,
+    ackedMessageIds: [...visibleAckedSet],
     ...(resultSessionReplies !== undefined && { sessionReplies: resultSessionReplies }),
   };
+}
+
+/** 单条消息多租户可见性判定结果（P0-3 Fail-Closed）。 */
+interface MessageVisibilityResolution {
+  readonly found: boolean;        /** 目标消息是否存在于 messages 或 relay_messages */
+  readonly visible: boolean;      /** 当前鉴权上下文是否有权查看与修改该消息已读状态 */
+  readonly sessionId: string;     /** 关联会话 ID（仅在鉴权通过后可返回给调用方） */
+}
+
+/**
+ * 校验指定会话 ID 对当前鉴权上下文是否可见（Fail-Closed：不存在或 guest/peer_/越界工作区/他人归属一律返回 false）。
+ * @param db 数据库服务实例。
+ * @param auth 当前请求 SEC-01 鉴权上下文。
+ * @param sessionId 目标会话 ID。
+ * @returns 允许访问返回 true。
+ */
+async function isSessionIdVisibleToAuth(
+  db: DbService,
+  auth: security.AuthContext,
+  sessionId: string,
+): Promise<boolean> {
+  if (auth.role === 'boss_admin') return true;
+
+  const cleanSid = sessionId.trim();
+  if (cleanSid.length === 0 || cleanSid.startsWith('peer_')) return false;
+  if (!(await db.tableExists('sessions'))) return false;
+
+  const sRows = await db.query<Record<string, unknown>>(
+    'SELECT kind, workspace, meta_json FROM sessions WHERE id = ? LIMIT 1',
+    [cleanSid],
+  );
+  if (sRows.length === 0) return false;
+
+  const kind = readStringCol(sRows[0].kind).trim();
+  if (kind.length === 0 || kind === 'guest') return false;
+
+  const workspace = readStringCol(sRows[0].workspace).trim();
+  if (!isWorkspaceVisibleToAuth(auth, workspace)) return false;
+
+  const metaJson = readStringCol(sRows[0].meta_json);
+  return isSessionMetaVisibleToAuth(auth, metaJson);
+}
+
+/**
+ * 校验指定消息 ID（`messages.id` 或 `relay_<id>`）的存在性与当前账号的多租户可见性（P0-3 Fail-Closed）。
+ * @param db 数据库服务实例。
+ * @param auth 当前请求 SEC-01 鉴权上下文。
+ * @param messageId 目标消息主键 ID。
+ * @returns 消息存在性、可见性及真实关联 `sessionId`。
+ */
+async function resolveMessageVisibilityForAuth(
+  db: DbService,
+  auth: security.AuthContext,
+  messageId: string,
+): Promise<MessageVisibilityResolution> {
+  if (messageId.startsWith('relay_')) {
+    const rawNum = messageId.slice('relay_'.length);
+    if (!POSITIVE_INT_RE.test(rawNum) || !(await db.tableExists('relay_messages'))) {
+      return { found: false, visible: false, sessionId: '' };
+    }
+    const rows = await db.query<Record<string, unknown>>(
+      'SELECT session_id FROM relay_messages WHERE id = ? LIMIT 1',
+      [Number(rawNum)],
+    );
+    if (rows.length === 0) return { found: false, visible: false, sessionId: '' };
+
+    const sessionId = readStringCol(rows[0].session_id).trim();
+    if (auth.role === 'boss_admin') return { found: true, visible: true, sessionId };
+
+    if (sessionId.length === 0 || sessionId.startsWith('peer_')) {
+      return { found: true, visible: false, sessionId };
+    }
+    const visible = await isSessionIdVisibleToAuth(db, auth, sessionId);
+    return { found: true, visible, sessionId };
+  }
+
+  if (!(await db.tableExists('messages'))) return { found: false, visible: false, sessionId: '' };
+
+  const hasSessionsTable = await db.tableExists('sessions');
+  let sql = 'SELECT m.session_id, m.workspace FROM messages m WHERE m.id = ? LIMIT 1';
+  if (hasSessionsTable) {
+    sql = [
+      'SELECT m.session_id, m.workspace, s.kind AS session_kind, s.meta_json AS session_meta_json',
+      'FROM messages m',
+      'LEFT JOIN sessions s ON s.id = m.session_id',
+      'WHERE m.id = ? LIMIT 1',
+    ].join(' ');
+  }
+  const rows = await db.query<Record<string, unknown>>(sql, [messageId]);
+  if (rows.length === 0) return { found: false, visible: false, sessionId: '' };
+
+  const sessionId = readStringCol(rows[0].session_id).trim();
+  if (auth.role === 'boss_admin') return { found: true, visible: true, sessionId };
+
+  if (sessionId.length === 0 || sessionId.startsWith('peer_')) {
+    return { found: true, visible: false, sessionId };
+  }
+  const sessionKind = readStringCol(rows[0].session_kind).trim();
+  if (sessionKind === 'guest' || (hasSessionsTable && sessionKind.length === 0)) {
+    return { found: true, visible: false, sessionId };
+  }
+  const workspace = readStringCol(rows[0].workspace).trim();
+  if (!isWorkspaceVisibleToAuth(auth, workspace)) return { found: true, visible: false, sessionId };
+
+  const metaJson = readStringCol(rows[0].session_meta_json);
+  if (!isSessionMetaVisibleToAuth(auth, metaJson)) {
+    return { found: true, visible: false, sessionId };
+  }
+  return { found: true, visible: true, sessionId };
 }
 
 /**
@@ -1015,11 +1131,12 @@ async function lookupSessionIdForMessage(db: DbService, messageId: string): Prom
  * @returns 更新后的单条已读状态。
  */
 export async function setSingleReplyAck(input: {
-  readonly ctx: cordis.Context;       /** Cordis 上下文句柄 */
-  readonly messageId: string;         /** 目标消息主键 ID */
-  readonly sessionId?: string;        /** 可选所属会话 ID */
-  readonly acked: boolean;            /** true=确认已读，false=撤销已读 */
-  readonly actor: string;             /** 操作者标识 */
+  readonly ctx: cordis.Context;            /** Cordis 上下文句柄 */
+  readonly auth?: security.AuthContext;    /** 可选请求鉴权上下文（非 boss_admin 强制 Fail-Closed 校验） */
+  readonly messageId: string;              /** 目标消息主键 ID */
+  readonly sessionId?: string;             /** 可选所属会话 ID */
+  readonly acked: boolean;                 /** true=确认已读，false=撤销已读 */
+  readonly actor: string;                  /** 操作者标识 */
 }): Promise<{
   readonly messageId: string;         /** 目标消息主键 ID */
   readonly sessionId: string;         /** 所属会话 ID */
@@ -1034,6 +1151,19 @@ export async function setSingleReplyAck(input: {
 
   await ensureReplyAckTables(db);
   let resolvedSessionId = input.sessionId?.trim() ?? '';
+
+  //G P0-3 Fail-Closed：非 boss_admin 操作单条已读/撤销前必须正向证实消息存在且归属可见会话，绝不回显未授权 sessionId！
+  if (input.auth !== undefined && input.auth.role !== 'boss_admin') {
+    const vis = await resolveMessageVisibilityForAuth(db, input.auth, input.messageId);
+    if (!vis.found) {
+      throw new security.SecurityError('SEC-01', 404, '目标回复消息不存在');
+    }
+    if (!vis.visible) {
+      throw new security.SecurityError('SEC-01', 403, '无权查看或修改该回复消息的已读状态');
+    }
+    resolvedSessionId = vis.sessionId;
+  }
+
   if (resolvedSessionId.length === 0) {
     resolvedSessionId = await lookupSessionIdForMessage(db, input.messageId);
   }
@@ -1094,6 +1224,15 @@ export async function ackAllReplies(input: {
   await ensureReplyAckTables(db);
   const targets: Array<{ readonly messageId: string; readonly sessionId: string }> = [];
   const seen = new Set<string>();
+  const cleanSessionFilter = input.sessionId?.trim() ?? '';
+
+  //G P0-3 Fail-Closed：非 boss_admin 指定 sessionId 时必须先通过会话可见性校验。
+  if (cleanSessionFilter.length > 0 && input.auth.role !== 'boss_admin') {
+    const canAccessSession = await isSessionIdVisibleToAuth(db, input.auth, cleanSessionFilter);
+    if (!canAccessSession) {
+      throw new security.SecurityError('SEC-01', 403, '无权批量修改该会话的已读状态');
+    }
+  }
 
   if (input.messageIds !== undefined && input.messageIds.length > 0) {
     for (const rawId of input.messageIds.slice(0, MAX_BATCH_ACK_IDS)) {
@@ -1102,13 +1241,23 @@ export async function ackAllReplies(input: {
         continue;
       }
       seen.add(cleanId);
+      if (input.auth.role !== 'boss_admin') {
+        const vis = await resolveMessageVisibilityForAuth(db, input.auth, cleanId);
+        if (!vis.found || !vis.visible) {
+          throw new security.SecurityError('SEC-01', 403, '无权批量修改包含未授权或不存在消息的已读状态');
+        }
+        if (cleanSessionFilter.length > 0 && vis.sessionId !== cleanSessionFilter) {
+          throw new security.SecurityError('SEC-01', 403, '无权批量修改其他会话的消息已读状态');
+        }
+        targets.push({ messageId: cleanId, sessionId: vis.sessionId });
+        continue;
+      }
       const foundSid = await lookupSessionIdForMessage(db, cleanId);
       targets.push({ messageId: cleanId, sessionId: foundSid });
     }
   }
 
   if (input.messageIds === undefined || input.messageIds.length === 0) {
-    const cleanSessionFilter = input.sessionId?.trim() ?? '';
     const unackedSnapshot = await queryUnackedReplies({
       ctx: input.ctx,
       auth: input.auth,
@@ -1355,6 +1504,7 @@ export function registerReplyAckRoutes(input: RegisterReplyAckRoutesInput): void
 
     const updated = await setSingleReplyAck({
       ctx,
+      auth,
       messageId,
       sessionId,
       acked,

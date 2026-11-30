@@ -2319,6 +2319,8 @@ export class RelayService extends cordis.Service {
               botMessageId: cachedCtx?.botMessageId ?? relayBotLink?.botMessageId,
               replyText: repliedMessage.replyText ?? '',
               workerId: repliedMessage.toWorker,
+              from: `relay:${repliedMessage.toWorker}`,
+              channel: 'relay',
               status: 'done',
               repliedAt: repliedMessage.repliedAt ?? repliedAt,
             });
@@ -2604,6 +2606,14 @@ export class RelayService extends cordis.Service {
           }
           fromWorker = authCtx.boundWorkerId;
         }
+        if (
+          authCtx.boundWorkerId === undefined
+          && authCtx.role === 'worker_relay'
+          && typeof fromWorker === 'string'
+          && fromWorker.trim().length > 0
+        ) {
+          this.assertWorkerIdentityMatchesToken(authCtx, fromWorker.trim());
+        }
         const enqueued = await this.enqueueInbound({
           toWorker: body.toWorker as string,
           fromWorker,
@@ -2642,6 +2652,9 @@ export class RelayService extends cordis.Service {
             403,
             'worker_relay 回执必须显式提供与目标消息 toWorker 一致的 workerId',
           );
+        }
+        if (workerId !== undefined) {
+          this.assertWorkerIdentityMatchesToken(authCtx, workerId);
         }
         const replyResult = await this.replyMessage({
           id: body.id as number,
@@ -3993,19 +4006,31 @@ export class RelayService extends cordis.Service {
   }
 
   /**
-   * 校验已绑定特定节点的 worker_relay 令牌不得越权冒名操作其他节点。
+   * 校验已绑定特定节点的 worker_relay 令牌不得越权冒名操作其他节点；
+   * 当目标节点已配置专属绑定令牌时，严禁共享 worker_token 冒充该节点操作（P0-2）。
    * @param authCtx 已核验的鉴权上下文。
    * @param targetWorkerId 请求声明操作的节点 ID。
    */
   private assertWorkerIdentityMatchesToken(authCtx: RelayAuthContext, targetWorkerId: string): void {
-    if (authCtx.boundWorkerId === undefined) return;
-    if (authCtx.boundWorkerId === targetWorkerId) return;
+    if (authCtx.role === 'boss_admin') return;
 
-    throw new security.SecurityError(
-      'SEC-01',
-      403,
-      `令牌越权拦截：该 worker_relay 令牌仅限 ${authCtx.boundWorkerId} 使用，禁止冒充 ${targetWorkerId}`,
-    );
+    if (authCtx.boundWorkerId !== undefined) {
+      if (authCtx.boundWorkerId === targetWorkerId) return;
+
+      throw new security.SecurityError(
+        'SEC-01',
+        403,
+        `令牌越权拦截：该 worker_relay 令牌仅限 ${authCtx.boundWorkerId} 使用，禁止冒充 ${targetWorkerId}`,
+      );
+    }
+
+    if (authCtx.role === 'worker_relay' && this.runtimeConfig.workerTokenMap.has(targetWorkerId)) {
+      throw new security.SecurityError(
+        'SEC-01',
+        403,
+        `令牌越权拦截：节点 ${targetWorkerId} 已配置专属绑定令牌，禁止使用共享 worker_token 冒充操作`,
+      );
+    }
   }
 
   /**
@@ -4038,6 +4063,18 @@ export class RelayService extends cordis.Service {
         this.assertWorkerIdentityMatchesToken(authCtx, workerId);
       }
       workerId = authCtx.boundWorkerId;
+    }
+    if (authCtx.boundWorkerId === undefined && authCtx.role === 'worker_relay') {
+      if (workerId !== undefined) {
+        this.assertWorkerIdentityMatchesToken(authCtx, workerId);
+      }
+      if (workerId === undefined && this.runtimeConfig.workerTokenMap.size > 0) {
+        throw new security.SecurityError(
+          'SEC-01',
+          403,
+          '已配置节点专属绑定令牌，共享 worker_token 禁止无过滤拉取全部节点收件箱',
+        );
+      }
     }
 
     let state: RelayMessageState | 'all' | undefined;

@@ -10446,7 +10446,7 @@ body,
 
 .jb-turn-vrow[data-flash="true"] .jb-assistant-card {
   border-radius: 10px;
-  padding: 8px 10px;
+  outline: 2px solid transparent;
   animation: jb-reply-flash 1.8s ease;
 }
 
