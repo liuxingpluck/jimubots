@@ -627,7 +627,7 @@ void test.describe('Stage 4 Phase 2：飞书渠道单入口插件（feishu）', 
           assert.equal(concB.reason, 'duplicate');
           assert.equal(lruEnv.transport.sentMessages.length, 2);
 
-          //M 3. LRU 容量上限为 2：写入第 3 条消息后最早的 om_dup_1 被淘汰，om_dup_concurrent 仍保留。
+          //M 3. LRU 容量上限为 2：内存 LRU 淘汰 om_dup_1 后，持久化 session_queue UNIQUE(claim_key) 仍兜底拦重，不重复回答。
           await lruEnv.jimu.ctx.feishu.handleInboundEvent(
             makeInboundEvent({
               messageId: 'om_lru_3',
@@ -638,13 +638,14 @@ void test.describe('Stage 4 Phase 2：飞书渠道单入口插件（feishu）', 
           const stillCached = await lruEnv.jimu.ctx.feishu.handleInboundEvent(concurrentEvent);
           assert.equal(stillCached.reason, 'duplicate');
 
-          const evictedAccepted = await lruEnv.jimu.ctx.feishu.handleInboundEvent(dupEvent);
-          assert.equal(evictedAccepted.handled, true);
+          const evictedStillDeduped = await lruEnv.jimu.ctx.feishu.handleInboundEvent(dupEvent);
+          assert.equal(evictedStillDeduped.handled, false);
+          assert.equal(evictedStillDeduped.reason, 'duplicate');
         } finally {
           await lruEnv.close();
         }
 
-        //M 4. 独立验证短 TTL 过期后允许重新接收同 message_id。
+        //M 4. 独立验证短内存 TTL 过期后，持久化 session_queue claim_key 依然拦截重复投递（消除重启/过期重答漏洞）。
         const ttlEnv = await createFeishuTestEnv({
           dataDir: tmpDir,
           yamlOptions: {
@@ -671,8 +672,9 @@ void test.describe('Stage 4 Phase 2：飞书渠道单入口插件（feishu）', 
           assert.equal(immediateDup.reason, 'duplicate');
 
           await Bun.sleep(60);
-          const expiredReaccepted = await ttlEnv.jimu.ctx.feishu.handleInboundEvent(ttlEvent);
-          assert.equal(expiredReaccepted.handled, true);
+          const expiredStillDeduped = await ttlEnv.jimu.ctx.feishu.handleInboundEvent(ttlEvent);
+          assert.equal(expiredStillDeduped.handled, false);
+          assert.equal(expiredStillDeduped.reason, 'duplicate');
         } finally {
           await ttlEnv.close();
         }

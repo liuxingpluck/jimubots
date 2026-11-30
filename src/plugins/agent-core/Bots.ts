@@ -142,6 +142,8 @@ declare module '../../utils/SessionHelpers.ts' {
     readonly channel?: MessageChannel | 'relay';          /** 可选消息来源渠道标记（feishu / http / relay） */
     readonly from?: string;                               /** 可选消息发送方来源标识（如 relay:<workerId>） */
     readonly attachments?: readonly ChatAttachment[];     /** 可选入站消息附带的图片或文本文件附件列表 */
+    readonly messageId?: string;                          /** 可选关联 messages 表主键 ID */
+    readonly clientMsgId?: string;                        /** 可选客户端幂等消息 ID（供前端乐观气泡去重对账） */
   }
 }
 
@@ -261,6 +263,8 @@ export interface ReceiveMessageInput {
   readonly owner?: SessionOwnerMeta;                   /** 仅由服务端依据 requestAuth 注入的只读新建会话归属信息 */
   readonly actor?: security.AuthContext;               /** 可选服务端调用者鉴权上下文（P0-1 服务层归属与工作区白名单纵深防御） */
   readonly turnPolicy?: TurnPolicy;                    /** 可选单轮安全隔离策略（非主人访客/非受信群边界控制） */
+  readonly messageId?: string;                         /** 可选队列层预分配消息主键 ID（格式 msg_<12位hex>） */
+  readonly clientMsgId?: string;                       /** 可选客户端幂等消息 ID（随用户消息写入轨迹） */
 }
 
 /** 更新单会话持久调试录制开关入参（单对象入参 `#783`）。 */
@@ -310,6 +314,8 @@ export interface MirrorInboundMessageInput {
   readonly createdAt?: number;                         /** 可选入站时间戳 */
   readonly relayPending?: RelayPendingMeta;            /** 可选写入 session.meta.relayPending 的转发状态信息 */
   readonly owner?: SessionOwnerMeta;                   /** 可选新建会话时由服务端注入的只读归属元信息 */
+  readonly messageId?: string;                         /** 可选预分配 messages 表主键 ID（格式 msg_<12位hex>） */
+  readonly clientMsgId?: string;                       /** 可选客户端幂等消息 ID */
 }
 
 /** 镜像写入外部协同入站消息的回执摘要。 */
@@ -2551,6 +2557,19 @@ export class BotsService extends cordis.Service {
     const sender = (input.from ?? 'anonymous').trim();
     const messageChannel = resolveChannelFromSender(sender);
 
+    let validatedMessageId: string | undefined;
+    if (input.messageId !== undefined && input.messageId.trim().length > 0) {
+      const cleanMessageId = input.messageId.trim();
+      if (!/^msg_[0-9a-f]{12}$/u.test(cleanMessageId)) {
+        throw new Error(`非法的消息主键格式 messageId：${cleanMessageId}`);
+      }
+      validatedMessageId = cleanMessageId;
+    }
+    let cleanClientMsgId: string | undefined;
+    if (input.clientMsgId !== undefined && input.clientMsgId.trim().length > 0) {
+      cleanClientMsgId = input.clientMsgId.trim();
+    }
+
     //M Web / HTTP 聊天入口支持 `@@agr` / `@@萧何` / `@@韩信` / `@@周小灵` 直接点名外部协同 AI，
     //M 以及对配置在 `relay.exclusive_bots` 中的独占机器人免 `@@` 前缀直发至对应外部助手。
     if (messageChannel !== 'feishu') {
@@ -2567,6 +2586,8 @@ export class BotsService extends cordis.Service {
             model: overrideModel,
             attachments: normalizedAttachments,
             owner: input.owner,
+            messageId: validatedMessageId,
+            clientMsgId: cleanClientMsgId,
           });
         }
         if (dispatched === undefined) {
@@ -2579,6 +2600,8 @@ export class BotsService extends cordis.Service {
             model: overrideModel,
             attachments: normalizedAttachments,
             owner: input.owner,
+            messageId: validatedMessageId,
+            clientMsgId: cleanClientMsgId,
           });
         }
         if (dispatched !== undefined) {
@@ -2621,6 +2644,8 @@ export class BotsService extends cordis.Service {
         traceEnabled: input.traceEnabled,             /** 可选新建会话时直接持久化开启调试录制 */
         owner: input.owner,                           /** 服务端依据 requestAuth 注入的只读新建会话归属信息 */
         turnPolicy: input.turnPolicy,                 /** 可选单轮安全隔离策略 */
+        messageId: validatedMessageId,                /** 可选队列层预分配消息主键 ID */
+        clientMsgId: cleanClientMsgId,                /** 可选客户端幂等消息 ID */
       });
     });
   }
@@ -3220,6 +3245,51 @@ export class BotsService extends cordis.Service {
   }
 
   /**
+   * 将因服务重启中断而滞留在 `pending` 的消息标记为 `failed`，并在对应会话仍滞留 `running` 时一并收敛终态（供 SessionQueue 恢复调用）。
+   * @param input 目标消息 ID 与中断原因单对象入参（`#783`）。
+   */
+  async markInterruptedMessage(input: {
+    readonly messageId: string;    /** 中断消息主键 ID */
+    readonly reason: string;       /** 中文中断原因说明 */
+  }): Promise<void> {
+    const cleanId = input.messageId.trim();
+    if (cleanId.length === 0) return;
+
+    const now = Date.now();
+    const msgRow = await this.ctx.db.findOne(schema.botMessagesTable, { id: cleanId });
+    if (msgRow === undefined) return;
+
+    await this.ctx.db.transaction(async (tx) => {
+      await tx.updateWhere(
+        schema.botMessagesTable,
+        {
+          status: 'failed',
+          reply: input.reason,
+          updatedAt: now,
+        },
+        { id: cleanId },
+      );
+      await tx.updateWhere(
+        schema.botSessionsTable,
+        {
+          state: 'failed',
+          reply: input.reason,
+          updatedAt: now,
+        },
+        { id: msgRow.sessionId, state: 'running' },
+      );
+    });
+
+    const memSession = this.ctx.sessions.get(msgRow.sessionId);
+    if (memSession !== undefined && memSession.row.state === 'running') {
+      const prevState = memSession.row.state;
+      memSession.row.state = 'failed';
+      memSession.row.reply = input.reason;
+      this.ctx.emit('session/change', memSession, prevState);
+    }
+  }
+
+  /**
    * 按会话 ID 从数据库异步查询持久化会话状态、完整消息轨迹与分叉溯源字段。
    * @param id 会话 ID。
    * @returns 会话记录或 undefined。
@@ -3229,6 +3299,29 @@ export class BotsService extends cordis.Service {
     if (row === undefined) return undefined;
 
     return toStoredSessionRecord(row);
+  }
+
+  /**
+   * 仅读取指定会话的 `meta_json` 扩展元数据（避免加载数十 MB 的 `transcript_json`，供恢复与补偿路径毫秒级扫描）。
+   * @param id 会话 ID。
+   * @returns 反序列化后的 `SessionMeta` 或 undefined（会话不存在时）。
+   */
+  async getSessionMeta(id: string): Promise<SessionMeta | undefined> {
+    const cleanId = id.trim();
+    if (cleanId.length === 0) return undefined;
+
+    const rows = await this.ctx.db.query<{ readonly meta_json?: unknown }>(
+      'SELECT meta_json FROM sessions WHERE id = ? LIMIT 1',
+      [cleanId],
+    );
+    const firstRow = rows[0];
+    if (firstRow === undefined) return undefined;
+
+    let rawMeta = '{}';
+    if (typeof firstRow.meta_json === 'string' && firstRow.meta_json.length > 0) {
+      rawMeta = firstRow.meta_json;
+    }
+    return parseJsonObject(rawMeta);
   }
 
   /**
@@ -3673,7 +3766,10 @@ export class BotsService extends cordis.Service {
       }
       const prevState = session.row.state;
       const createdAt = input.createdAt ?? Date.now();
-      const messageId = `msg_${crypto.randomBytes(6).toString('hex')}`;
+      let messageId = `msg_${crypto.randomBytes(6).toString('hex')}`;
+      if (input.messageId !== undefined && /^msg_[0-9a-f]{12}$/u.test(input.messageId.trim())) {
+        messageId = input.messageId.trim();
+      }
 
       if (sessionChannel === 'feishu') {
         session.setMeta('channel', 'feishu');
@@ -3688,7 +3784,11 @@ export class BotsService extends cordis.Service {
         timestamp: createdAt,
         channel: messageChannel,
         from: sender,
+        messageId,
       };
+      if (input.clientMsgId !== undefined && input.clientMsgId.trim().length > 0) {
+        userEntry.clientMsgId = input.clientMsgId.trim();
+      }
       if (normalizedAttachments.length > 0) {
         userEntry.attachments = normalizedAttachments;
       }
@@ -4236,6 +4336,8 @@ export class BotsService extends cordis.Service {
     readonly traceEnabled?: boolean;                     /** 可选新建会话时写入 meta.traceEnabled 并同步开启录制 */
     readonly owner?: SessionOwnerMeta;                   /** 可选服务端依据 requestAuth 注入的只读归属元信息 */
     readonly turnPolicy?: TurnPolicy;                    /** 可选单轮安全隔离策略 */
+    readonly messageId?: string;                         /** 可选队列层预分配消息主键 ID */
+    readonly clientMsgId?: string;                       /** 可选客户端幂等消息 ID */
   }): Promise<ReceiveMessageResult> {
     const existingStored = await this.getSession(params.sessionId);
     let effectiveKind: BotSessionKind = normalizeSessionKind(params.requestedKind, 'front');
@@ -4314,7 +4416,7 @@ export class BotsService extends cordis.Service {
     const messageChannel = resolveChannelFromSender(params.sender);
     const turnStartIndex = session.messages.length;
     const stepsBeforeTurn = session.row.steps;
-    const messageId = `msg_${crypto.randomBytes(6).toString('hex')}`;
+    const messageId = params.messageId ?? `msg_${crypto.randomBytes(6).toString('hex')}`;
     const now = Date.now();
     const effectiveTaskId = params.taskId || existingStored?.taskId || '';
 
@@ -4415,24 +4517,22 @@ export class BotsService extends cordis.Service {
       }
 
       session.send(params.promptText);
-      //M 为持久化轨迹中的本轮 user 消息附加渠道、来源与可选附件，零表结构变更满足 #762。
+      //M 为持久化轨迹中的本轮 user 消息附加渠道、来源、messageId、可选 clientMsgId 与附件，零表结构变更满足 #762。
       const pushedUserMsg = session.messages[turnStartIndex];
       if (pushedUserMsg !== undefined && pushedUserMsg.role === 'user') {
+        const nextUserMsg: { -readonly [K in keyof SessionMessage]: SessionMessage[K] } = {
+          ...pushedUserMsg,
+          channel: messageChannel,
+          from: params.sender,
+          messageId,
+        };
+        if (params.clientMsgId !== undefined && params.clientMsgId.trim().length > 0) {
+          nextUserMsg.clientMsgId = params.clientMsgId.trim();
+        }
         if (params.attachments.length > 0) {
-          session.messages[turnStartIndex] = {
-            ...pushedUserMsg,
-            channel: messageChannel,
-            from: params.sender,
-            attachments: params.attachments,
-          };
+          nextUserMsg.attachments = params.attachments;
         }
-        if (params.attachments.length === 0) {
-          session.messages[turnStartIndex] = {
-            ...pushedUserMsg,
-            channel: messageChannel,
-            from: params.sender,
-          };
-        }
+        session.messages[turnStartIndex] = nextUserMsg;
       }
 
       if (session.row.state === 'running') {

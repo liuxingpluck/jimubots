@@ -6565,6 +6565,9 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       setPendingNewSessionTraceEnabled(false);
     }
 
+    pendingMsgSeqRef.current += 1;
+    const nowTimestamp = Date.now();
+    const localBubbleId = `opt_${String(nowTimestamp)}_${String(pendingMsgSeqRef.current)}`;
     const messagePayload: types.SendMessagePayload = {
       text: cleanedDraft,
       bot: targetBotArg,
@@ -6575,11 +6578,8 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       attachments: attachmentsPayload,
       debug: debugFlag,
       traceEnabled: initialTraceFlag,
+      clientMsgId: localBubbleId,
     };
-
-    pendingMsgSeqRef.current += 1;
-    const localBubbleId = `opt_${String(Date.now())}_${String(pendingMsgSeqRef.current)}`;
-    const nowTimestamp = Date.now();
     const hasCurrentActivePending = pendingUserMessagesRef.current.some(
       (item) => item.sessionId === targetSessionId && item.status !== 'failed',
     );

@@ -56,15 +56,16 @@ const EXPECTED_REMOVED_LEGACY_NAMES: readonly string[] = [
   'swarm',
 ];
 
-/** `#762` 7 条基线数据库组件与冻结版本号映射。 */
+/** `#762` 8 条基线数据库组件与冻结版本号映射（bots 严守 v3，新增独立 session_queue@1）。 */
 const EXPECTED_SCHEMA_VERSIONS: Readonly<Record<string, number>> = {
-  auth: 1,      /** 多账号登录与会话表基线版本 */
-  bots: 3,      /** 机器人会话分叉与消息表基线版本 */
-  memory: 1,    /** FTS5 记忆底座表基线版本 */
-  relay: 1,     /** 跨机协同收件箱表基线版本 */
-  swarm: 1,     /** 后台蜂群批次与锁表基线版本 */
-  tasks: 1,     /** 统一任务控制面表基线版本 */
-  trace: 1,     /** 全量事件 seq 快照表基线版本 */
+  auth: 1,             /** 多账号登录与会话表基线版本 */
+  bots: 3,             /** 机器人会话分叉与消息表基线版本 */
+  memory: 1,           /** FTS5 记忆底座表基线版本 */
+  relay: 1,            /** 跨机协同收件箱表基线版本 */
+  session_queue: 1,    /** 会话持久化 FIFO 队列与全局幂等表基线版本 */
+  swarm: 1,            /** 后台蜂群批次与锁表基线版本 */
+  tasks: 1,            /** 统一任务控制面表基线版本 */
+  trace: 1,            /** 全量事件 seq 快照表基线版本 */
 };
 
 /** 单个 YAML 插件条目类型（支持字符串或 `{ name, config? }` 对象）。 */
@@ -361,9 +362,9 @@ void test.describe('Stage 6 插件体系强契约验收（12 正式插件 + 2 �
           assert.equal(httpResponse.status, 200, `路由 ${routePath} 应返回 200，实际为 ${String(httpResponse.status)}`);
         }
 
-        //M 2c. 校验 SQLite schema_version 精确落盘并冻结 7 条基线记录。
+        //M 2c. 校验 SQLite schema_version 精确落盘并冻结 8 条基线记录（bots=3 不变 + session_queue=1）。
         const initialVersionRows = await querySchemaVersions(firstApp);
-        assert.equal(initialVersionRows.length, 7);
+        assert.equal(initialVersionRows.length, 8);
         const versionMap: Record<string, number> = {};
         const initialUpdatedAtMap = new Map<string, number>();
         for (const row of initialVersionRows) {
@@ -372,7 +373,7 @@ void test.describe('Stage 6 插件体系强契约验收（12 正式插件 + 2 �
         }
         assert.deepEqual(versionMap, EXPECTED_SCHEMA_VERSIONS);
 
-        //M 2d. 关闭后在同数据目录二次倒序重启：全部 12 插件 ok 且 7 条 schema_version 零迁移直通（updated_at 不变）。
+        //M 2d. 关闭后在同数据目录二次倒序重启：全部 12 插件 ok 且 8 条 schema_version 零迁移直通（updated_at 不变）。
         await firstApp.close();
         firstApp = undefined;
 
@@ -388,7 +389,7 @@ void test.describe('Stage 6 插件体系强契约验收（12 正式插件 + 2 �
         }
 
         const restartedVersionRows = await querySchemaVersions(restartedApp);
-        assert.equal(restartedVersionRows.length, 7);
+        assert.equal(restartedVersionRows.length, 8);
         for (const row of restartedVersionRows) {
           assert.equal(row.version, EXPECTED_SCHEMA_VERSIONS[row.component]);
           assert.equal(

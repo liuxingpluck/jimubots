@@ -424,7 +424,8 @@ void test.describe('Stage 6 Bot 原生自决 Tools 与桌面右下角原生通�
           },
         });
 
-        //M 3. 通过 list_subsessions 工具查询子会话状态与回复预览。
+        //M 3. 通过 list_subsessions 工具查询子会话状态与回复预览（后台结果已自动回流并收敛父会话终态，模拟新工具调用前恢复 running）。
+        parentSession.row.state = 'running';
         const listToolOutcome = await jimu.ctx.tools.execute(
           {
             id: 'call_list_sub_1',

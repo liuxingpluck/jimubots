@@ -231,6 +231,8 @@ export interface DispatchWebMentionInput {
   readonly model?: string;                             /** 可选模型覆盖标识 */
   readonly attachments?: readonly ChatAttachment[];    /** 可选附件清单 */
   readonly owner?: SessionOwnerMeta;                   /** 可选服务端注入的新建会话只读归属信息 */
+  readonly messageId?: string;                         /** 可选预分配 messages 表主键 ID */
+  readonly clientMsgId?: string;                       /** 可选客户端幂等消息 ID */
 }
 
 /** Web / HTTP 聊天入口 `relay.exclusive_bots` 独占机器人免前缀直发单对象入参（`#783`）。 */
@@ -243,6 +245,8 @@ export interface DispatchExclusiveWebBotInput {
   readonly model?: string;                             /** 可选模型覆盖标识 */
   readonly attachments?: readonly ChatAttachment[];    /** 可选附件清单 */
   readonly owner?: SessionOwnerMeta;                   /** 可选服务端注入的新建会话只读归属信息 */
+  readonly messageId?: string;                         /** 可选预分配 messages 表主键 ID */
+  readonly clientMsgId?: string;                       /** 可选客户端幂等消息 ID */
 }
 
 /** Web / HTTP 聊天入口 `@@` 外部 AI 直发回执摘要。 */
@@ -1650,6 +1654,11 @@ export class RelayService extends cordis.Service {
     });
     //M 严守右侧消费者铁律：仅监听 channel/after-receive，绝不触碰 channel/before-receive。
     ctx.on('channel/after-receive', (rawEvent: unknown) => this.handleFeishuAfterReceive(rawEvent));
+    ctx.on('ready', (argv?: unknown) => {
+      if (!Array.isArray(argv)) return;
+
+      void this.compensateUnmirroredReplies();
+    });
     ctx.on('config/reloaded', () => {
       this.runtimeConfig = this.buildRuntimeConfig();
     });
@@ -1706,6 +1715,58 @@ export class RelayService extends cordis.Service {
     this.registerTools();
     this.startSweepTimerIfConfigured();
     this.initialized = true;
+  }
+
+  /**
+   * 启动 `ready` 补偿：按会话去重扫描最近 200 条已 `replied` 但因崩溃尚未镜像回写到 bots 会话的协同回执并幂等补写。
+   */
+  private async compensateUnmirroredReplies(): Promise<void> {
+    if (this.disposed || !this.initialized) return;
+
+    const botsSvc = this.ctx.get('bots');
+    if (botsSvc === undefined) return;
+
+    try {
+      const repliedRows = await this.ctx.db.findMany(schema.relayMessagesTable, {
+        where: { state: 'replied' },
+        orderBy: 'id',
+        orderDir: 'desc',
+        limit: 200,
+      });
+      const checkedSessions = new Set<string>();
+      for (const row of repliedRows) {
+        if (this.disposed) return;
+
+        const sessionId = (row.sessionId ?? '').trim();
+        if (sessionId.length === 0 || checkedSessions.has(sessionId)) {
+          continue;
+        }
+        checkedSessions.add(sessionId);
+
+        const sessionMeta = await botsSvc.getSessionMeta(sessionId);
+        const pendingMeta = sessionMeta?.relayPending;
+        if (pendingMeta === undefined || pendingMeta.relayMessageId !== row.id) {
+          continue;
+        }
+
+        const sessionMsgs = await botsSvc.listSessionMessages(sessionId);
+        const matchedPendingMsg = sessionMsgs.find(
+          (entry) => entry.status === 'pending' && entry.createdAt === pendingMeta.forwardedAt,
+        );
+        await botsSvc.mirrorReplyMessage({
+          sessionId,
+          botMessageId: matchedPendingMsg?.id,
+          replyText: row.replyText ?? '',
+          workerId: row.toWorker,
+          from: `relay:${row.toWorker}`,
+          channel: 'relay',
+          status: 'done',
+          repliedAt: row.repliedAt ?? Date.now(),
+        });
+      }
+    } catch (error: unknown) {
+      console.warn(`[relay] 启动补偿未镜像回执失败：${sessionHelpers.getErrorSummary(error)}`);
+    }
   }
 
   /**
@@ -2937,6 +2998,8 @@ export class RelayService extends cordis.Service {
       workspace: input.workspace,
       attachments: input.attachments,
       owner: input.owner,
+      messageId: input.messageId,
+      clientMsgId: input.clientMsgId,
     });
   }
 
@@ -2979,6 +3042,8 @@ export class RelayService extends cordis.Service {
       workspace: input.workspace,
       attachments: input.attachments,
       owner: input.owner,
+      messageId: input.messageId,
+      clientMsgId: input.clientMsgId,
     });
   }
 
@@ -3064,6 +3129,8 @@ export class RelayService extends cordis.Service {
     readonly workspace?: string;                         /** 绑定工作区名 */
     readonly attachments?: readonly ChatAttachment[];    /** 可选聊天附件清单 */
     readonly owner?: SessionOwnerMeta;                   /** 可选服务端注入的新建会话只读归属信息 */
+    readonly messageId?: string;                         /** 可选预分配 messages 表主键 ID */
+    readonly clientMsgId?: string;                       /** 可选客户端幂等消息 ID */
   }): Promise<DispatchWebMentionResult> {
     const nowMs = Date.now();
     const senderTag = params.from?.trim() || `web:${params.sessionId}`;
@@ -3109,6 +3176,8 @@ export class RelayService extends cordis.Service {
         relayPending,
         createdAt: nowMs,
         owner: params.owner,
+        messageId: params.messageId,
+        clientMsgId: params.clientMsgId,
       });
       botMessageId = mirrored.messageId;
     }

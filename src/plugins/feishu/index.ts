@@ -23,6 +23,7 @@ import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
 import type { ChatAttachment, ReceiveMessageResult, TurnPolicy } from '../../types/AgentCore.ts';
+import type { QueueSettled } from '../agent-core/SessionQueue.ts';
 import type { PluginContract } from '../Contract.ts';
 import * as transportMod from './Transport.ts';
 import type {
@@ -93,14 +94,14 @@ export const contract = {
   entry: {
     function: 'apply',
     inject,
-    optionalInject: ['subsessions', 'swarm', 'workspaces'],
+    optionalInject: ['sessionQueue', 'subsessions', 'swarm', 'workspaces'],
     coreServices: ['resources', 'sessions', 'tools'],
   },
   reads: {
     configKeys: ['config.channels.feishu', 'plugins[feishu].*'],
     envVars: [],
     tables: [],
-    events: ['http/register', 'ready', 'config/reloaded', 'channel/send'],
+    events: ['http/register', 'ready', 'config/reloaded', 'channel/send', 'session-queue/settled'],
   },
   writes: {
     tables: [],
@@ -1323,6 +1324,25 @@ export class FeishuService extends cordis.Service {
     //M 监听 channel/send 事件（仅响应 channel === 'feishu'），衔接 relay 等异步消费端原路回信。
     ctx.on('channel/send', (payload: unknown) => this.handleChannelSendEvent(payload));
 
+    //M 监听 session-queue/settled：补发重启恢复完成或后台子会话回流至飞书父会话且无本进程等待者的回复。
+    ctx.on('session-queue/settled', (settled: QueueSettled) => {
+      if (this.disposed || settled.delivered) return;
+      if (settled.item.origin.channel !== 'feishu') return;
+      if (settled.item.status !== 'done' || settled.outcome.status === 'stopped') return;
+
+      const replyText = settled.outcome.reply.trim();
+      const chatId = settled.item.origin.chatId?.trim() ?? '';
+      if (replyText.length === 0 || chatId.length === 0) return;
+
+      void this.trySendReply({
+        appId: settled.item.origin.appId,
+        chatId,
+        sessionId: settled.item.sessionId,
+        replyToMessageId: settled.item.origin.replyToMessageId,
+        text: settled.outcome.reply,
+      });
+    });
+
     //M 插件卸载或容器关闭时干净停掉全部 WSClient 与定时清理器，确保零泄漏。
     ctx.effect(() => {
       return async () => {
@@ -1896,12 +1916,21 @@ export class FeishuService extends cordis.Service {
       effectiveAppId = eventAppId;
     }
 
-    //G 1. 基于 (appId, messageId) 复合键做幂等去重（防止多应用同群收到同消息 ID 互判重复）。
+    //G 1. 基于 (appId, messageId) 复合键做幂等去重（内存 LRU + session_queue 持久化双保险，跨重启仍去重）。
     const dedupKey = buildMessageDedupKey(effectiveAppId, messageId);
     const nowMs = Date.now();
     this.pruneExpiredSeenMessages(nowMs);
     if (this.inFlightMessageIds.has(dedupKey) || this.isMessageSeen(dedupKey, nowMs)) {
       return { handled: false, reason: 'duplicate', appId: effectiveAppId, chatId, messageId };
+    }
+    const queueClaimKey = `feishu:${effectiveAppId}:${messageId}`;
+    const sessionQueueSvc = this.ctx.get('sessionQueue');
+    if (sessionQueueSvc !== undefined) {
+      const existingClaim = await sessionQueueSvc.findByClaim(queueClaimKey);
+      if (existingClaim !== undefined) {
+        this.recordSeenMessage(dedupKey, nowMs);
+        return { handled: false, reason: 'duplicate', appId: effectiveAppId, chatId, messageId };
+      }
     }
 
     this.inFlightMessageIds.add(dedupKey);
@@ -1979,6 +2008,7 @@ export class FeishuService extends cordis.Service {
           selfOpenId,
           targetBotId,
           targetBotName,
+          observedAt: nowMs,
         });
       });
     } finally {
@@ -2003,6 +2033,7 @@ export class FeishuService extends cordis.Service {
     readonly selfOpenId: string;                     /** 机器人自身 open_id */
     readonly targetBotId: string;                    /** 目标前台机器人 ID */
     readonly targetBotName?: string;                 /** 可选目标前台机器人名称 */
+    readonly observedAt: number;                     /** 入站首次观测毫秒时间戳（用于 /stop 截断） */
   }): Promise<FeishuInboundResult> {
     const commandCheck = parseNewSessionCommand(params.parsedBody.text);
     let effectiveText = commandCheck.restText;
@@ -2213,15 +2244,85 @@ export class FeishuService extends cordis.Service {
             memoryScopes: [`feishu:group:${params.chatId}`],
           };
         }
-        botResult = await this.ctx.bots.receiveMessage({
-          bot: params.targetBotId,
-          sessionId,
-          text: effectiveText,
-          from: senderTag,
-          kind: 'front',
-          attachments: normalizedBotAttachments,
-          turnPolicy,
-        });
+        const sessionQueueSvc = this.ctx.get('sessionQueue');
+        let queuedBotResult: ReceiveMessageResult | undefined;
+        if (sessionQueueSvc !== undefined) {
+          const handle = await sessionQueueSvc.enqueue({
+            sessionId,
+            claimKey: `feishu:${params.effectiveAppId}:${params.messageId}`,
+            kind: 'user',
+            observedAt: params.observedAt,
+            awaitResult: true,
+            origin: {
+              channel: 'feishu',
+              appId: params.effectiveAppId,
+              chatId: params.chatId,
+              replyToMessageId: params.messageId,
+            },
+            input: {
+              bot: params.targetBotId,
+              text: effectiveText,
+              from: senderTag,
+              kind: 'front',
+              attachments: normalizedBotAttachments,
+              turnPolicy,
+            },
+          });
+          if (handle.duplicate) {
+            return {
+              handled: false,
+              reason: 'duplicate',
+              appId: params.effectiveAppId,
+              chatId: params.chatId,
+              sessionId,
+              messageId: params.messageId,
+              botId: params.targetBotId,
+            };
+          }
+          const settled = await handle.settled;
+          if (settled.item.status === 'cancelled') {
+            return {
+              handled: true,
+              action: 'routed',
+              reason: 'cancelled_by_stop',
+              appId: params.effectiveAppId,
+              chatId: params.chatId,
+              sessionId,
+              messageId: params.messageId,
+              botId: params.targetBotId,
+            };
+          }
+          if (settled.error !== undefined) {
+            if (settled.error instanceof Error) {
+              throw settled.error;
+            }
+            throw new Error(sessionHelpers.getErrorSummary(settled.error));
+          }
+          queuedBotResult = settled.receiveResult ?? {
+            ok: settled.outcome.ok,
+            messageId: settled.outcome.messageId,
+            sessionId,
+            turnNodeId: settled.outcome.turnNodeId ?? '',
+            bot: params.targetBotName ?? params.targetBotId,
+            reply: settled.outcome.reply,
+            status: settled.outcome.status,
+            steps: 0,
+            toolRecords: [],
+            channel: 'feishu',
+          };
+        }
+        if (queuedBotResult === undefined) {
+          queuedBotResult = await this.ctx.bots.receiveMessage({
+            bot: params.targetBotId,
+            sessionId,
+            text: effectiveText,
+            from: senderTag,
+            kind: 'front',
+            attachments: normalizedBotAttachments,
+            turnPolicy,
+          });
+        }
+        botResult = queuedBotResult;
       } catch (botError: unknown) {
         const safeErr = this.sanitizeErrorMessage(botError);
         this.logSafeError('飞书入站分派机器人失败', botError);
@@ -2401,6 +2502,22 @@ export class FeishuService extends cordis.Service {
 
     const cleanSessionId = input.sessionId?.trim() ?? '';
     if (cleanSessionId.length === 0) return { stoppedAny };
+
+    //M 0. 先于 Session.stop 持久化作废全部 pending 队列项并写入 stop 时间锚点，阻断等锁消息与迟到后台结果。
+    const sessionQueueSvc = this.ctx.get('sessionQueue');
+    if (sessionQueueSvc !== undefined) {
+      try {
+        const cancelRes = await sessionQueueSvc.cancelPending({
+          sessionId: cleanSessionId,
+          reason: input.reason,
+        });
+        if (cancelRes.cancelledIds.length > 0) {
+          stoppedAny = true;
+        }
+      } catch {
+        //G 队列作废异常绝不阻断主会话停止与子会话清理。
+      }
+    }
 
     //M 1. 中止主会话内存状态机与底层 AbortController 信号。
     const sessionsSvc = this.ctx.get('sessions');

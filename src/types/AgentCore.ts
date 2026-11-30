@@ -95,6 +95,8 @@ export interface ReceiveMessageInput {
   readonly traceEnabled?: boolean;                     /** 可选新建会话时直接开启本会话调试录制 */
   readonly owner?: SessionOwnerMeta;                   /** 仅由服务端注入的只读会话归属信息 */
   readonly turnPolicy?: TurnPolicy;                    /** 可选单轮隔离策略（非主人/非受信群安全隔离） */
+  readonly messageId?: string;                         /** 可选队列层预分配消息主键 ID */
+  readonly clientMsgId?: string;                       /** 可选客户端幂等消息 ID */
 }
 
 /** 消息处理返回结果。 */

@@ -145,6 +145,8 @@ export interface SessionMessage {
   readonly channel?: string;                                /** 可选消息入站渠道标识（如 feishu / http） */
   readonly from?: string;                                   /** 可选消息发送方标识（如 feishu:ou_xxx / web-ui） */
   readonly attachments?: readonly ChatAttachment[];         /** 可选随消息发送的图片或文件附件列表 */
+  readonly messageId?: string;                              /** 可选服务端 messages 表主键 ID */
+  readonly clientMsgId?: string;                            /** 可选前端乐观气泡幂等消息 ID */
 }
 
 /** 单条工具调用与执行结果摘要。 */
@@ -170,6 +172,7 @@ export interface SendMessagePayload {
   readonly attachments?: readonly ChatAttachment[];     /** 可选随消息发送的图片或文件附件列表 */
   readonly debug?: boolean;                             /** 可选单轮开启 #调试 全链路事件轨迹录制 */
   readonly traceEnabled?: boolean;                      /** 可选新建空白会话首轮即持久化开启调试录制 */
+  readonly clientMsgId?: string;                        /** 可选客户端幂等消息 ID（防网络重试重复执行） */
 }
 
 /** POST /api/message 返回结果。 */
@@ -189,10 +192,15 @@ export interface SendMessageResponse {
 export interface SendMessageAsyncResponse {
   readonly ok: boolean;             /** 异步受理成功标记 */
   readonly accepted: boolean;       /** 已进入后台异步执行标记 */
+  readonly duplicate?: boolean;     /** 是否命中已有 clientMsgId 幂等去重 */
   readonly sessionId: string;       /** 所属会话唯一 ID */
   readonly botId: string;           /** 实际受理机器人 ID */
   readonly botName: string;         /** 实际受理机器人显示名 */
   readonly status: SessionState;    /** 初始执行状态（running） */
+  readonly messageId?: string;      /** 预分配服务端消息 ID */
+  readonly queueItemId?: number;    /** 持久化队列项主键 ID */
+  readonly queueStatus?: string;    /** 队列项状态（pending / processing / done / dead / cancelled） */
+  readonly position?: number;       /** 同会话排队位次（0 表示队首） */
 }
 
 /** GET /api/sessions/:id 返回的持久化会话完整记录。 */

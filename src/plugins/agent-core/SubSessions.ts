@@ -15,6 +15,8 @@ import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
 import type { SessionOwnerMeta } from './Bots.ts';
 import * as schema from './BotsSchema.ts';
+import * as sessionQueueMod from './SessionQueue.ts';
+import type { QueueSettled } from './SessionQueue.ts';
 
 declare module 'cordis' {
   interface Context {
@@ -283,13 +285,14 @@ function registerToolIfMissing(input: {
  */
 export class SubSessionsService extends cordis.Service {
   private readonly recordsByParent = new Map<string, SubSessionRecord[]>();       /** parentSessionId → 子会话记录列表 */
+  private readonly notifyBySubId = new Map<string, boolean>();                    /** subSessionId → 完成后是否弹窗通知 */
   private readonly parentSyncQueue = new sessionHelpers.SerialKeyQueue();         /** 同父会话 meta 写回串行化锁 */
   private readonly mountedServers = new WeakSet<JimuHttpServer>();                /** 已挂接路由的 HTTP 服务集合 */
   private toolsRegistered = false;                                                /** 是否已向 ctx.tools 注册工具 */
   private disposed = false;                                                       /** 服务是否已卸载停止 */
 
   /**
-   * 初始化后台子会话派发服务：注册 Bot 工具、订阅 `http/register` 与卸载清理钩子。
+   * 初始化后台子会话派发服务：注册 Bot 工具、订阅 `http/register`、`session-queue/settled` 与卸载清理钩子。
    * @param ctx Cordis 插件上下文句柄。
    */
   constructor(ctx: cordis.Context) {
@@ -303,6 +306,9 @@ export class SubSessionsService extends cordis.Service {
     });
     ctx.on('http/register', (server: JimuHttpServer) => {
       this.registerRoutes(server);
+    });
+    ctx.on('session-queue/settled', (settled: QueueSettled) => {
+      this.handleQueueSettled(settled);
     });
     ctx.effect(() => {
       return () => {
@@ -459,14 +465,41 @@ export class SubSessionsService extends cordis.Service {
     //M 后台异步回写数据库父会话 meta.subsessions（若已落库），不阻断即时返回。
     void this.persistParentMetaToDb(cleanParentId);
 
-    //M 在后台异步执行子会话主循环，绝不 await 阻塞前台工具或 HTTP 请求。
-    void this.runSubSessionInBackground({
-      record: initialRecord,
-      task: cleanTask,
-      notifyOnComplete,
-      owner: inheritedOwner,
-      actor: inheritedActor,
-    });
+    //M 优先经持久化 sessionQueue 派发（含 returnTo 原子回流父会话）；未挂载队列时回退旧路径。
+    const sessionQueueSvc = this.ctx.get('sessionQueue');
+    if (sessionQueueSvc !== undefined) {
+      this.notifyBySubId.set(subSessionId, notifyOnComplete);
+      const projectedActor = sessionQueueMod.projectPersistedActor(inheritedActor);
+      await sessionQueueSvc.enqueue({
+        sessionId: subSessionId,
+        claimKey: `sub:${subSessionId}:run`,
+        kind: 'user',
+        observedAt: initialRecord.createdAt,
+        returnTo: cleanParentId,
+        origin: {
+          channel: 'subsession',
+          childSessionId: subSessionId,
+        },
+        input: {
+          bot: resolvedBot.id,
+          workspace: workspaceInfo.name,
+          kind: 'background',
+          from: `subsession:${cleanParentId}`,
+          text: cleanTask,
+          ...(inheritedOwner !== undefined && { owner: inheritedOwner }),
+          ...(projectedActor !== undefined && { actor: projectedActor }),
+        },
+      });
+    }
+    if (sessionQueueSvc === undefined) {
+      void this.runSubSessionInBackground({
+        record: initialRecord,
+        task: cleanTask,
+        notifyOnComplete,
+        owner: inheritedOwner,
+        actor: inheritedActor,
+      });
+    }
 
     return {
       ok: true,
@@ -732,7 +765,78 @@ export class SubSessionsService extends cordis.Service {
   }
 
   /**
-   * 在后台异步触发 `ctx.bots.receiveMessage` 并于结束后更新子会话状态、同步父会话 meta 及按需弹窗通知。
+   * 响应 `session-queue/settled`：统一收敛直接运行与重启恢复的子会话终态，同步更新父会话内存 meta 再落盘与通知。
+   * @param settled 已到达终态的队列项通知载荷。
+   */
+  private handleQueueSettled(settled: QueueSettled): void {
+    if (this.disposed) return;
+
+    const parentSessionId = settled.item.returnTo.trim();
+    if (parentSessionId.length === 0 || !settled.item.claimKey.startsWith('sub:')) return;
+
+    const subSessionId = settled.item.sessionId;
+    const notifyPref = this.notifyBySubId.get(subSessionId) ?? true;
+    this.notifyBySubId.delete(subSessionId);
+
+    const existingList = this.recordsByParent.get(parentSessionId) ?? [];
+    const baseRecord = existingList.find((entry) => entry.subSessionId === subSessionId) ?? {
+      subSessionId,
+      parentSessionId,
+      bot: settled.item.input.bot ?? 'default',
+      workspace: settled.item.input.workspace ?? 'default',
+      title: truncateTextByChars({ text: subSessionId, maxChars: MAX_SUBSESSION_TITLE_CHARS }),
+      status: 'running' as const,
+      createdAt: settled.item.createdAt,
+    };
+
+    const finishedAt = Date.now();
+    let failDetail = `状态异常：${settled.outcome.status}`;
+    if (settled.outcome.reply.trim().length > 0) {
+      failDetail = settled.outcome.reply;
+    }
+    const hasReason = settled.outcome.reason !== undefined && settled.outcome.reason.trim().length > 0;
+    if (hasReason && settled.outcome.reply.trim().length === 0) {
+      failDetail = settled.outcome.reason!;
+    }
+    let finalRecord: SubSessionRecord = {
+      ...baseRecord,
+      status: 'error',
+      error: truncateTextByChars({ text: failDetail, maxChars: MAX_REPLY_PREVIEW_CHARS }),
+      finishedAt,
+    };
+    if (settled.outcome.ok) {
+      finalRecord = {
+        ...baseRecord,
+        status: 'done',
+        replyPreview: truncateTextByChars({ text: settled.outcome.reply, maxChars: MAX_REPLY_PREVIEW_CHARS }),
+        finishedAt,
+      };
+    }
+
+    //M 先同步更新内存注册表与父会话内存 meta，确保紧随其后的父会话 result 轮落盘时包含最新 done 状态。
+    this.upsertMemoryRecord(finalRecord);
+    this.syncInMemoryParentMeta(parentSessionId);
+    void this.persistAndNotifySubSession({ finalRecord, notifyOnComplete: notifyPref });
+  }
+
+  /**
+   * 将已到达终态的子会话记录持久化回父会话 `meta.subsessions`，并按需触发桌面完成通知。
+   * @param input 终态子会话记录与通知开关单对象入参。
+   */
+  private async persistAndNotifySubSession(input: {
+    readonly finalRecord: SubSessionRecord;    /** 已收敛终态的子会话记录 */
+    readonly notifyOnComplete: boolean;        /** 是否触发桌面弹窗通知 */
+  }): Promise<void> {
+    if (this.disposed) return;
+
+    await this.persistParentMetaToDb(input.finalRecord.parentSessionId);
+    if (!this.disposed && input.notifyOnComplete) {
+      await this.tryNotifyCompletion(input.finalRecord);
+    }
+  }
+
+  /**
+   * 在后台异步触发 `ctx.bots.receiveMessage` 并于结束后更新子会话状态、同步父会话 meta 及按需弹窗通知（无队列时的降级回退）。
    * @param input 初始子会话记录、任务文本及完成通知开关。
    */
   private async runSubSessionInBackground(input: {

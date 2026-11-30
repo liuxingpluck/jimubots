@@ -841,6 +841,10 @@ function buildSendMessageRequestBody(messagePayload: types.SendMessagePayload): 
   if (messagePayload.traceEnabled !== undefined) {
     traceEnabledFlag = messagePayload.traceEnabled === true;
   }
+  let cleanClientMsgId: string | undefined;
+  if (messagePayload.clientMsgId !== undefined && messagePayload.clientMsgId.trim().length > 0) {
+    cleanClientMsgId = messagePayload.clientMsgId.trim();
+  }
 
   return {
     text: messagePayload.text,
@@ -855,6 +859,7 @@ function buildSendMessageRequestBody(messagePayload: types.SendMessagePayload): 
     attachments: cleanAttachments,
     debug: debugFlag,
     traceEnabled: traceEnabledFlag,
+    clientMsgId: cleanClientMsgId,
   };
 }
 

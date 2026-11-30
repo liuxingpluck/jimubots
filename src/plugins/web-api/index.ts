@@ -31,6 +31,12 @@ import type {
 } from '../../types/AgentCore.ts';
 import type { RelayExclusiveHelperInfo, RelayMessageRecord } from '../../types/Collab.ts';
 import type { TraceEventItem, TraceRecordPayload } from '../../types/Trace.ts';
+import type {
+  EnqueueResult,
+  PersistedActor,
+  QueueChange,
+  QueueSettled,
+} from '../agent-core/SessionQueue.ts';
 import type { SwarmService } from '../collab/index.ts';
 import type { TraceService } from '../trace/index.ts';
 import type { PluginContract } from '../Contract.ts';
@@ -64,7 +70,7 @@ export const contract = {
   entry: {
     function: 'apply',
     inject,
-    optionalInject: ['db', 'modelPi', 'trace', 'swarm', 'relay'],
+    optionalInject: ['db', 'modelPi', 'trace', 'swarm', 'relay', 'sessionQueue'],
     coreServices: ['resources', 'sessions', 'tools'],
   },
   reads: {
@@ -86,6 +92,8 @@ export const contract = {
       'internal/dispatch',
       'trace/record',
       'session/change',
+      'session-queue/changed',
+      'session-queue/settled',
       'relay/message-replied',
       'relay/message-closed',
     ],
@@ -740,6 +748,7 @@ interface ParsedMessageBody {
   readonly attachments?: readonly ChatAttachment[];    /** 可选图片或文本文件附件列表 */
   readonly debug?: boolean;                            /** 可选显式单轮开启全链路事件轨迹调试录制 */
   readonly traceEnabled?: boolean;                     /** 可选新建会话时直接持久化开启本会话调试录制 */
+  readonly clientMsgId?: string;                       /** 可选客户端幂等消息 ID（≤64 位 [A-Za-z0-9_-]） */
 }
 
 /** 跨端会话列表条目摘要（供 GET /api/sessions 返回，避免携带巨量 transcript）。 */
@@ -1039,6 +1048,20 @@ function parseMessageBody(
     traceEnabled = rawBody.traceEnabled;
   }
 
+  let clientMsgId: string | undefined;
+  if (rawBody.clientMsgId !== undefined && rawBody.clientMsgId !== null && rawBody.clientMsgId !== '') {
+    if (typeof rawBody.clientMsgId !== 'string') {
+      return { ok: false, error: '参数 clientMsgId 必须为字符串' };
+    }
+    const cleanClientMsgId = rawBody.clientMsgId.trim();
+    if (cleanClientMsgId.length > 0) {
+      if (!/^[A-Za-z0-9_-]{1,64}$/u.test(cleanClientMsgId)) {
+        return { ok: false, error: '参数 clientMsgId 须为 1-64 位字母、数字、下划线或短横线' };
+      }
+      clientMsgId = cleanClientMsgId;
+    }
+  }
+
   return {
     ok: true,
     value: {
@@ -1054,7 +1077,26 @@ function parseMessageBody(
       attachments,        /** 可选图片或文本文件附件列表 */
       debug,              /** 可选单轮开启全链路事件轨迹调试录制 */
       traceEnabled,       /** 可选新建会话时直接持久化开启本会话调试录制 */
+      clientMsgId,        /** 可选客户端幂等消息 ID */
     },
+  };
+}
+
+/**
+ * 将已核验 HTTP 鉴权上下文投影为不含令牌的最小可持久化队列鉴权对象。
+ * @param auth 服务端核验后的 AuthContext。
+ * @returns 最小鉴权投影或 undefined。
+ */
+function buildPersistedQueueActor(auth: security.AuthContext): PersistedActor | undefined {
+  if (!auth.verified) return undefined;
+
+  return {
+    verified: true,
+    isLocal: auth.isLocal,
+    role: auth.role,
+    ...(auth.userId !== undefined && { userId: auth.userId }),
+    ...(auth.username !== undefined && { username: auth.username }),
+    ...(auth.allowedWorkspaces !== undefined && { allowedWorkspaces: [...auth.allowedWorkspaces] }),
   };
 }
 
@@ -1510,6 +1552,16 @@ class SseSessionStream {
   }
 
   /**
+   * 向客户端推送一条 `event: queue` 持久化队列状态变化帧。
+   * @param payload 队列状态变化载荷。
+   */
+  sendQueueEvent(payload: QueueChange): void {
+    if (this.closed) return;
+
+    this.writeRaw(formatSseFrame({ event: 'queue', data: payload }), true);
+  }
+
+  /**
    * 排空所有挂起 trace 事件，并在需要时补发终态 `session` 事件与 `done` 事件后干净关闭连接。
    * @param sessionPayload 终态会话快照载荷。
    * @param donePayload 终态完成载荷。
@@ -1717,6 +1769,18 @@ export class WebApiService extends cordis.Service {
       if (this.disposed) return;
 
       this.handleSessionChange(session, prevState);
+    });
+
+    ctx.on('session-queue/changed', (change: QueueChange) => {
+      if (this.disposed) return;
+
+      this.handleQueueChanged(change);
+    });
+
+    ctx.on('session-queue/settled', (settled: QueueSettled) => {
+      if (this.disposed) return;
+
+      void this.handleQueueSettled(settled);
     });
 
     ctx.on('relay/message-replied', (repliedMessage: RelayMessageRecord) => {
@@ -1956,25 +2020,88 @@ export class WebApiService extends cordis.Service {
         });
       }
 
-      //M 调度机器人收消息并持久化全链路记录；SecurityError 交由统一错误处理器映射状态码。
+      //M 调度机器人收消息并持久化全链路记录（优先经 sessionQueue 共用同会话 FIFO）；SecurityError 交由统一错误处理器映射状态码。
       try {
-        const result = await this.ctx.bots.receiveMessage({
-          text: payload.text,                        /** 用户发送的原始消息文本 */
-          bot: payload.bot,                          /** 可选目标机器人名称或 ID */
-          from: payload.from,                        /** 可选发信来源或发送者标识 */
-          workspace: payload.workspace,              /** 可选覆盖绑定的工作区名称 */
-          sessionId: payload.sessionId,              /** 可选复用的历史会话 ID */
-          kind: payload.kind,                        /** 可选会话类型 */
-          taskId: payload.taskId,                    /** 可选任务 ID */
-          thinkingEffort: payload.thinkingEffort,    /** 可选思考强度 */
-          model: payload.model,                      /** 可选单轮模型覆盖标识 */
-          attachments: payload.attachments,          /** 可选图片或文本文件附件列表 */
-          debug: payload.debug,                      /** 可选单轮开启全链路事件轨迹调试录制 */
-          traceEnabled: payload.traceEnabled,        /** 可选新建会话时直接持久化开启调试录制 */
-          owner: serverOwner,                        /** 服务端依据 requestAuth 强制写入的只读会话归属信息 */
-          actor: requestAuth,                        /** 服务端鉴权上下文（服务层纵深校验归属与工作区边界） */
-        });
-        await reply.code(200).send(result);
+        const requestArrivedAt = Date.now();
+        const sessionQueueSvc = this.ctx.get('sessionQueue');
+        let syncResult: ReceiveMessageResult | undefined;
+        if (sessionQueueSvc !== undefined) {
+          let syncSessionId = `ses_${crypto.randomBytes(4).toString('hex')}`;
+          if (payload.sessionId !== undefined && payload.sessionId.trim().length > 0) {
+            syncSessionId = payload.sessionId.trim();
+          }
+          let syncClaimKey = `web:sync:${crypto.randomBytes(8).toString('hex')}`;
+          if (payload.clientMsgId !== undefined) {
+            syncClaimKey = `web:${requestAuth.userId ?? 'local'}:${payload.clientMsgId}`;
+          }
+          const handle = await sessionQueueSvc.enqueue({
+            sessionId: syncSessionId,
+            claimKey: syncClaimKey,
+            kind: 'user',
+            observedAt: requestArrivedAt,
+            awaitResult: true,
+            origin: {
+              channel: 'http',
+              ...(payload.clientMsgId !== undefined && { clientMsgId: payload.clientMsgId }),
+            },
+            input: {
+              text: payload.text,
+              bot: payload.bot,
+              from: payload.from,
+              workspace: payload.workspace,
+              kind: payload.kind,
+              taskId: payload.taskId,
+              thinkingEffort: payload.thinkingEffort,
+              model: payload.model,
+              attachments: payload.attachments,
+              debug: payload.debug,
+              traceEnabled: payload.traceEnabled,
+              owner: serverOwner,
+              actor: buildPersistedQueueActor(requestAuth),
+            },
+          });
+          const settled = await handle.settled;
+          if (settled.error !== undefined) {
+            if (settled.error instanceof Error) {
+              throw settled.error;
+            }
+            throw new Error(getErrorMessage(settled.error));
+          }
+          syncResult = settled.receiveResult ?? {
+            ok: settled.outcome.ok,
+            messageId: settled.outcome.messageId,
+            sessionId: handle.item.sessionId,
+            turnNodeId: settled.outcome.turnNodeId ?? '',
+            bot: previewBot?.name ?? payload.bot ?? 'default',
+            reply: settled.outcome.reply,
+            status: settled.outcome.status,
+            steps: 0,
+            toolRecords: [],
+            channel: 'http',
+            routedTo: settled.outcome.routedTo,
+            relayMessageId: settled.outcome.relayMessageId,
+          };
+        }
+        if (syncResult === undefined) {
+          syncResult = await this.ctx.bots.receiveMessage({
+            text: payload.text,                        /** 用户发送的原始消息文本 */
+            bot: payload.bot,                          /** 可选目标机器人名称或 ID */
+            from: payload.from,                        /** 可选发信来源或发送者标识 */
+            workspace: payload.workspace,              /** 可选覆盖绑定的工作区名称 */
+            sessionId: payload.sessionId,              /** 可选复用的历史会话 ID */
+            kind: payload.kind,                        /** 可选会话类型 */
+            taskId: payload.taskId,                    /** 可选任务 ID */
+            thinkingEffort: payload.thinkingEffort,    /** 可选思考强度 */
+            model: payload.model,                      /** 可选单轮模型覆盖标识 */
+            attachments: payload.attachments,          /** 可选图片或文本文件附件列表 */
+            debug: payload.debug,                      /** 可选单轮开启全链路事件轨迹调试录制 */
+            traceEnabled: payload.traceEnabled,        /** 可选新建会话时直接持久化开启调试录制 */
+            owner: serverOwner,                        /** 服务端依据 requestAuth 强制写入的只读会话归属信息 */
+            actor: requestAuth,                        /** 服务端鉴权上下文（服务层纵深校验归属与工作区边界） */
+            clientMsgId: payload.clientMsgId,          /** 可选客户端幂等消息 ID */
+          });
+        }
+        await reply.code(200).send(syncResult);
       } catch (error: unknown) {
         if (error instanceof security.SecurityError) {
           throw error;
@@ -1983,8 +2110,9 @@ export class WebApiService extends cordis.Service {
       }
     });
 
-    //M 2b. POST /api/message/async：校验入参后立即创建/续接会话并在后台执行，秒回 HTTP 202 Accepted。
+    //M 2b. POST /api/message/async：校验入参后先落库 session_queue 持久化再秒回 HTTP 202 Accepted（重复 clientMsgId 幂等回 200）。
     app.post('/api/message/async', { bodyLimit: MESSAGE_ROUTE_BODY_LIMIT }, async (req, reply) => {
+      const requestArrivedAt = Date.now();
       const requestAuth = server.getRequestAuth(req);
       security.requireVerified(requestAuth);
       if (requestAuth.role === 'worker_relay') {
@@ -2087,6 +2215,80 @@ export class WebApiService extends cordis.Service {
       if (channelHelpers.isFeishuSessionId(targetSessionId)) {
         effectiveChannel = 'feishu';
       }
+
+      const asyncInput: ReceiveMessageInput & { readonly actor?: security.AuthContext } = {
+        text: payload.text,
+        bot: resolvedBot.id,
+        from: payload.from,
+        workspace: wsInfo.name,
+        sessionId: targetSessionId,
+        kind: payload.kind,
+        taskId: payload.taskId,
+        thinkingEffort: payload.thinkingEffort,
+        model: payload.model,
+        attachments: payload.attachments,
+        debug: payload.debug,
+        traceEnabled: payload.traceEnabled,
+        owner: serverOwner,
+        actor: requestAuth,
+        clientMsgId: payload.clientMsgId,
+      };
+
+      const sessionQueueSvc = this.ctx.get('sessionQueue');
+      let queueHandle: EnqueueResult | undefined;
+      if (sessionQueueSvc !== undefined) {
+        let claimKey = `web:async:${crypto.randomBytes(8).toString('hex')}`;
+        if (payload.clientMsgId !== undefined) {
+          claimKey = `web:${requestAuth.userId ?? 'local'}:${payload.clientMsgId}`;
+        }
+        queueHandle = await sessionQueueSvc.enqueue({
+          sessionId: targetSessionId,
+          claimKey,
+          kind: 'user',
+          observedAt: requestArrivedAt,
+          awaitResult: true,
+          origin: {
+            channel: 'http',
+            ...(payload.clientMsgId !== undefined && { clientMsgId: payload.clientMsgId }),
+          },
+          input: {
+            text: payload.text,
+            bot: resolvedBot.id,
+            from: payload.from,
+            workspace: wsInfo.name,
+            kind: payload.kind,
+            taskId: payload.taskId,
+            thinkingEffort: payload.thinkingEffort,
+            model: payload.model,
+            attachments: payload.attachments,
+            debug: payload.debug,
+            traceEnabled: payload.traceEnabled,
+            owner: serverOwner,
+            actor: buildPersistedQueueActor(requestAuth),
+          },
+        });
+        if (queueHandle.duplicate) {
+          let dupStatus = queueHandle.item.status;
+          if (dupStatus === 'pending' || dupStatus === 'processing') {
+            dupStatus = 'running' as typeof dupStatus;
+          }
+          await reply.code(200).send({
+            ok: true,
+            duplicate: true,
+            accepted: true,
+            sessionId: queueHandle.item.sessionId,
+            botId: resolvedBot.id,
+            botName: resolvedBot.name,
+            status: dupStatus,
+            messageId: queueHandle.item.messageId,
+            queueItemId: queueHandle.item.id,
+            queueStatus: queueHandle.item.status,
+            position: queueHandle.position,
+          });
+          return;
+        }
+      }
+
       const runState = this.markAsyncRunStarted({
         sessionId: targetSessionId,    /** 新建或续接的会话唯一 ID */
         botId: resolvedBot.id,         /** 受理机器人 ID */
@@ -2103,30 +2305,21 @@ export class WebApiService extends cordis.Service {
       }
 
       //M 后台异步启动执行循环，严禁 await 阻塞当前 HTTP 请求响应（彻底消除 60s 网关超时）。
-      void this.executeAsyncMessage(runState, {
-        text: payload.text,
-        bot: resolvedBot.id,
-        from: payload.from,
-        workspace: wsInfo.name,
-        sessionId: targetSessionId,
-        kind: payload.kind,
-        taskId: payload.taskId,
-        thinkingEffort: payload.thinkingEffort,
-        model: payload.model,
-        attachments: payload.attachments,
-        debug: payload.debug,
-        traceEnabled: payload.traceEnabled,
-        owner: serverOwner,
-        actor: requestAuth,
-      });
+      void this.executeAsyncMessage(runState, asyncInput, queueHandle);
 
       await reply.code(202).send({
-        ok: true,                      /** 异步受理成功标志 */
-        accepted: true,                /** 请求已进入后台异步执行标志 */
-        sessionId: targetSessionId,    /** 所属会话 ID */
-        botId: resolvedBot.id,         /** 实际受理机器人 ID */
-        botName: resolvedBot.name,     /** 实际受理机器人显示名 */
-        status: 'running',             /** 初始执行状态 */
+        ok: true,                                                          /** 异步受理成功标志 */
+        accepted: true,                                                    /** 请求已进入后台异步执行标志 */
+        sessionId: targetSessionId,                                        /** 所属会话 ID */
+        botId: resolvedBot.id,                                             /** 实际受理机器人 ID */
+        botName: resolvedBot.name,                                         /** 实际受理机器人显示名 */
+        status: 'running',                                                 /** 初始执行状态 */
+        ...(queueHandle !== undefined && {
+          messageId: queueHandle.item.messageId,                           /** 预分配服务端消息 ID */
+          queueItemId: queueHandle.item.id,                                /** 持久化队列项主键 ID */
+          queueStatus: queueHandle.item.status,                            /** 队列当前状态 */
+          position: queueHandle.position,                                  /** 同会话 pending 排位 */
+        }),
       });
     });
 
@@ -2665,6 +2858,22 @@ export class WebApiService extends cordis.Service {
       const isMemRunningBefore = memSession !== undefined && memSession.row.state === 'running';
       const isAsyncRunningBefore = asyncRun !== undefined && asyncRun.activeCount > 0;
 
+      //G 0. 先于 Relay 关单与 Session.stop 持久化作废全部 pending 队列项并写 stop 标记，阻断后续排队轮次与迟到子会话结果。
+      const sessionQueueSvc = this.ctx.get('sessionQueue');
+      if (sessionQueueSvc !== undefined) {
+        try {
+          const cancelRes = await sessionQueueSvc.cancelPending({
+            sessionId,
+            reason: stopReason,
+          });
+          if (cancelRes.cancelledIds.length > 0) {
+            stopped = true;
+          }
+        } catch {
+          //G 队列作废异常绝不阻碍主停止流程继续执行。
+        }
+      }
+
       //G C6 修复：清理该会话名下全部挂起的 pendingRelayRuns 与数据库 pending 协同消息，避免会话永久卡死在 running。
       const clearedPendingRelayIds: number[] = [];
       for (const [relayMsgId, linkedRun] of [...this.pendingRelayRuns.entries()]) {
@@ -2781,6 +2990,79 @@ export class WebApiService extends cordis.Service {
         abortedBatches,            /** 同步级联中止的活跃蜂群批次数 */
       });
     });
+
+    //M 4c2. GET /api/sessions/:id/queue：查询指定会话的持久化队列项状态（供刷新页面后与乐观气泡对账）。
+    app.get<{ Params: { id: string }; Querystring: { limit?: string } }>(
+      '/api/sessions/:id/queue',
+      async (req, reply) => {
+        const requestAuth = server.getRequestAuth(req);
+        security.requireVerified(requestAuth);
+        if (requestAuth.role === 'worker_relay') {
+          throw new security.SecurityError('SEC-01', 403, 'worker_relay 令牌无权查询会话队列');
+        }
+        const sessionId = req.params.id.trim();
+        if (sessionId.length === 0) {
+          await reply.code(400).send({ ok: false, error: '会话 ID 不能为空' });
+          return;
+        }
+        const memSession = this.ctx.sessions.get(sessionId);
+        const storedSession = await this.ctx.bots.getSession(sessionId);
+        const asyncRun = this.asyncRuns.get(sessionId);
+        if (memSession !== undefined || storedSession !== undefined || asyncRun !== undefined) {
+          this.assertTenantSessionAccess({
+            auth: requestAuth,
+            sessionId,
+            storedSession,
+            memSession,
+            asyncRun,
+          });
+        }
+        if (memSession === undefined && storedSession === undefined && asyncRun === undefined) {
+          if (requestAuth.role !== 'boss_admin') {
+            throw new security.SecurityError('SEC-01', 403, '会话不存在或无权访问');
+          }
+        }
+        let limit = 50;
+        const rawLimit = req.query?.limit;
+        if (typeof rawLimit === 'string' && rawLimit.trim().length > 0) {
+          const parsedLimit = Number(rawLimit);
+          if (Number.isInteger(parsedLimit) && parsedLimit > 0) {
+            limit = Math.min(parsedLimit, 200);
+          }
+        }
+        const sessionQueueSvc = this.ctx.get('sessionQueue');
+        let queueItems: Array<{
+          readonly id: number;              /** 队列项主键 ID */
+          readonly kind: string;            /** 队列项类型 */
+          readonly status: string;          /** 当前状态 */
+          readonly attempts: number;        /** 认领次数 */
+          readonly messageId: string;       /** 预分配消息 ID */
+          readonly clientMsgId?: string;    /** 客户端幂等 ID */
+          readonly returnTo: string;        /** 回传父会话 ID */
+          readonly outcome?: unknown;       /** 终态结果摘要 */
+          readonly createdAt: number;       /** 入队时间戳 */
+        }> = [];
+        if (sessionQueueSvc !== undefined) {
+          const rows = await sessionQueueSvc.listForSession({ sessionId, limit });
+          queueItems = rows.map((entry) => ({
+            id: entry.id,
+            kind: entry.kind,
+            status: entry.status,
+            attempts: entry.attempts,
+            messageId: entry.messageId,
+            ...(entry.origin.clientMsgId !== undefined && { clientMsgId: entry.origin.clientMsgId }),
+            returnTo: entry.returnTo,
+            ...(entry.outcome !== undefined && { outcome: entry.outcome }),
+            createdAt: entry.createdAt,
+          }));
+        }
+        await reply.code(200).send({
+          ok: true,
+          sessionId,
+          items: queueItems,
+        });
+      },
+    );
 
     //M 4d. GET /api/sessions/:id/trace-mode：查询单会话按需调试录制状态（受 SEC-01 保护，拒 guest/worker_relay）。
     app.get<{ Params: { id: string } }>('/api/sessions/:id/trace-mode', async (req, reply) => {
@@ -3372,12 +3654,39 @@ export class WebApiService extends cordis.Service {
   private async executeAsyncMessage(
     runState: AsyncRunState,
     input: ReceiveMessageInput & { readonly actor?: security.AuthContext },
+    queueHandle?: EnqueueResult,
   ): Promise<void> {
     const turnEpoch = runState.stopEpoch;
     let handedOffToRelay = false;
     let turnTerminalState: SessionState = 'done';
     try {
-      const result = await this.ctx.bots.receiveMessage(input);
+      let result: ReceiveMessageResult | undefined;
+      if (queueHandle !== undefined) {
+        const settled = await queueHandle.settled;
+        if (settled.error !== undefined) {
+          if (settled.error instanceof Error) {
+            throw settled.error;
+          }
+          throw new Error(getErrorMessage(settled.error));
+        }
+        result = settled.receiveResult ?? {
+          ok: settled.outcome.ok,
+          messageId: settled.outcome.messageId,
+          sessionId: runState.sessionId,
+          turnNodeId: settled.outcome.turnNodeId ?? '',
+          bot: runState.botName,
+          reply: settled.outcome.reply,
+          status: settled.outcome.status,
+          steps: 0,
+          toolRecords: [],
+          channel: runState.channel,
+          routedTo: settled.outcome.routedTo,
+          relayMessageId: settled.outcome.relayMessageId,
+        };
+      }
+      if (result === undefined) {
+        result = await this.ctx.bots.receiveMessage(input);
+      }
       if (this.disposed) return;
 
       //G C3/C6 防复活与防代次串扣：若在 receiveMessage 期间触发了 /stop，新产生的外发 relay 消息必须立即关单，且不覆写后续新轮次状态。
@@ -3704,6 +4013,45 @@ export class WebApiService extends cordis.Service {
     //M 若当前会话正由 POST /api/message/async 托管运行，等 bots DB 事务落库后再由 executeAsyncMessage 收尾 done。
     if (isTerminal && (asyncRun === undefined || asyncRun.activeCount === 0)) {
       void this.finalizeStreamsForSession(sessionId);
+    }
+  }
+
+  /**
+   * 响应 `session-queue/changed`：向目标会话的全部活跃 SSE 流推送 `event: queue` 实时排位与状态帧。
+   * @param change 队列项状态变化载荷。
+   */
+  private handleQueueChanged(change: QueueChange): void {
+    const streamSet = this.sseStreamsBySession.get(change.sessionId);
+    if (streamSet === undefined || streamSet.size === 0) return;
+
+    for (const stream of [...streamSet]) {
+      stream.sendQueueEvent(change);
+    }
+  }
+
+  /**
+   * 响应 `session-queue/settled`：当该会话已无待处理队列项且内存会话非运行态时，收尾活跃 SSE 流防永久转圈。
+   * @param settled 队列项终态通知载荷。
+   */
+  private async handleQueueSettled(settled: QueueSettled): Promise<void> {
+    const sessionId = settled.item.sessionId;
+    const streamSet = this.sseStreamsBySession.get(sessionId);
+    if (streamSet === undefined || streamSet.size === 0) return;
+
+    const asyncRun = this.asyncRuns.get(sessionId);
+    if (asyncRun !== undefined && asyncRun.activeCount > 0) return;
+
+    const memSession = this.ctx.sessions.get(sessionId);
+    if (memSession !== undefined && memSession.row.state === 'running') return;
+
+    const sessionQueueSvc = this.ctx.get('sessionQueue');
+    if (sessionQueueSvc !== undefined) {
+      const stillActive = await sessionQueueSvc.hasActiveItems(sessionId);
+      if (stillActive) return;
+    }
+
+    if (!this.disposed) {
+      await this.finalizeStreamsForSession(sessionId);
     }
   }
 
