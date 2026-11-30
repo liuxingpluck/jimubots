@@ -84,6 +84,7 @@ export interface ReceiveMessageInput {
   readonly bot?: string;                               /** 指定机器人 id 或名称 */
   readonly text: string;                               /** 用户输入消息文本（携带附件时允许为空串） */
   readonly from?: string;                              /** 消息发送者标识 */
+  readonly channel?: MessageChannel;                   /** 可选服务端显式声明的真实传输渠道（严禁由 HTTP 请求体伪造） */
   readonly workspace?: string;                         /** 覆盖使用的工作区名称 */
   readonly sessionId?: string;                         /** 指定续聊会话 ID（省略则新建） */
   readonly kind?: BotSessionKind;                      /** 新建会话类型（front / background） */

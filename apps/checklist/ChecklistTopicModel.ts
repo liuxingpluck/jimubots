@@ -593,8 +593,35 @@ export function buildTopicBlocks(input: BuildTopicBlocksInput): TopicBlockSummar
 
   if (groupingMode === 'by_tag') {
     const facets = viewStateMod.computeTagFacets(input.items);
+    const itemsByLowerTag = new Map<string, TopicChecklistItem[]>();
+    const untaggedItems: TopicChecklistItem[] = [];
+
+    //M C8 + C9：单遍按大小写无关键聚合任务与标签，避免 `AI` / `ai` 重复建卡并消除 O(F*N*T) 重复建集。
+    for (const item of input.items) {
+      const uniqueItemTags = normalizeUniqueTopicTags(item.tags);
+      if (uniqueItemTags.length === 0) {
+        untaggedItems.push(item);
+        continue;
+      }
+      for (const cleanTag of uniqueItemTags) {
+        const lowerKey = cleanTag.toLowerCase();
+        const bucket = itemsByLowerTag.get(lowerKey);
+        if (bucket !== undefined) {
+          bucket.push(item);
+          continue;
+        }
+        itemsByLowerTag.set(lowerKey, [item]);
+      }
+    }
+
+    const seenLowerFacetKeys = new Set<string>();
     for (const facet of facets) {
-      const matchedItems = input.items.filter((item) => itemMatchesAllTags(item.tags, [facet.tag]));
+      const lowerKey = viewStateMod.normalizeChecklistTag(facet.tag).toLowerCase();
+      if (lowerKey.length === 0 || seenLowerFacetKeys.has(lowerKey)) {
+        continue;
+      }
+      seenLowerFacetKeys.add(lowerKey);
+      const matchedItems = itemsByLowerTag.get(lowerKey) ?? [];
       const blockId = `tag:${facet.tag}`;
       blocks.push(
         createTopicBlockSummary({
@@ -611,9 +638,6 @@ export function buildTopicBlocks(input: BuildTopicBlocksInput): TopicBlockSummar
       );
     }
 
-    const untaggedItems = input.items.filter(
-      (item) => normalizeUniqueTopicTags(item.tags).length === 0,
-    );
     if (untaggedItems.length > 0) {
       blocks.push(
         createTopicBlockSummary({
@@ -723,6 +747,24 @@ export function buildTopicBlocks(input: BuildTopicBlocksInput): TopicBlockSummar
     matchesTopicOverviewQuery(block, overviewTokens, graph.itemById),
   );
   return sortTopicBlocks(filtered);
+}
+
+/**
+ * 在已构建好的全量主题块列表上按总览搜索词执行轻量二次过滤，避免重复执行 `buildTopicBlocks`（C9）。
+ * @param blocks 已排序的全量主题块列表。
+ * @param searchQuery 主题总览搜索关键词。
+ * @param itemById 全量任务 ID 索引表。
+ * @returns 命中搜索词的主题块列表（无搜索词时原样返回）。
+ */
+export function filterTopicBlocks(
+  blocks: readonly TopicBlockSummary[],
+  searchQuery: string,
+  itemById: ReadonlyMap<string, TopicChecklistItem>,
+): readonly TopicBlockSummary[] {
+  const overviewTokens = viewStateMod.splitSearchTokens(searchQuery.trim().toLowerCase());
+  if (overviewTokens.length === 0) return blocks;
+
+  return blocks.filter((block) => matchesTopicOverviewQuery(block, overviewTokens, itemById));
 }
 
 /**

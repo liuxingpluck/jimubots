@@ -113,6 +113,8 @@ export interface ResolveInitialSelectionParams<TItem extends FilterableChecklist
 export interface ResolveInitialSelectionResult<TItem extends FilterableChecklistItem> {
   readonly selectedItem: TItem | undefined;     /** 有效的历史选中任务；不存在或已关闭时为 undefined */
   readonly shouldClearStaleSelection: boolean;  /** 是否存在失效/已关闭的旧选中残留需要清除 */
+  readonly requiredSmartView?: SmartViewId;     /** URL `?item=` 显式直达项被当前视图过滤时需切换的目标视图 */
+  readonly urlTargetMissing?: boolean;          /** URL `?item=` 指定的任务不存在（禁止静默回落至历史缓存项） */
 }
 
 /**
@@ -305,22 +307,31 @@ export function computeSmartViewCounts(
  * @returns 排序后的标签聚合列表。
  */
 export function computeTagFacets(items: readonly FilterableChecklistItem[]): TagFacetEntry[] {
-  const countByTag = new Map<string, number>();
+  const countByLowerKey = new Map<string, number>();
+  const displayByLowerKey = new Map<string, string>();
   for (const record of items) {
-    const seenInItem = new Set<string>();
+    const seenLowerInItem = new Set<string>();
     for (const rawTag of record.tags) {
       const cleaned = normalizeChecklistTag(rawTag);
-      if (cleaned.length === 0 || seenInItem.has(cleaned)) {
+      if (cleaned.length === 0) {
         continue;
       }
-      seenInItem.add(cleaned);
-      const prevCount = countByTag.get(cleaned) ?? 0;
-      countByTag.set(cleaned, prevCount + 1);
+      const lowerKey = cleaned.toLowerCase();
+      if (seenLowerInItem.has(lowerKey)) {
+        continue;
+      }
+      seenLowerInItem.add(lowerKey);
+      if (!displayByLowerKey.has(lowerKey)) {
+        displayByLowerKey.set(lowerKey, cleaned);
+      }
+      const prevCount = countByLowerKey.get(lowerKey) ?? 0;
+      countByLowerKey.set(lowerKey, prevCount + 1);
     }
   }
 
   const facetList: TagFacetEntry[] = [];
-  for (const [tag, count] of countByTag.entries()) {
+  for (const [lowerKey, count] of countByLowerKey.entries()) {
+    const tag = displayByLowerKey.get(lowerKey) ?? lowerKey;
     facetList.push({ tag, count });
   }
   facetList.sort((leftEntry, rightEntry) => {
@@ -496,33 +507,54 @@ export function evaluateChecklistFilter(params: EvaluateFilterParams): FilterMat
 }
 
 /**
- * 在首次打开或刷新工作清单时，校验 URL / localStorage 中的历史选中项是否仍有效且可见（未完成）；
- * 若不存在、已归档/已完成，或无任何历史选中项，则返回 `undefined` 并提示上层清除失效缓存残留。
+ * 在首次打开或刷新工作清单时，校验 URL `?item=` / localStorage 中的历史选中项：
+ * - 若 URL `?item=` 显式指定了已存在的条目（即使 `done === true` 被默认 `todo` 视图过滤），仍严格尊重深度链接并返回 `requiredSmartView: 'all'`；
+ * - 若 URL `?item=` 指向不存在的条目，禁止静默回落至 `storedItemId` 覆盖原链接，标记 `urlTargetMissing: true`；
+ * - 无 URL 直达参数时，仅在 `storedItemId` 存在且命中当前 `smartView` 时恢复，否则提示清除失效缓存残留。
  * @param params 历史选中校验参数（已排序任务列表、当前默认视图、当前选中及存储 ID）。
- * @returns 有效历史选中结果与是否需清理旧选中残留标记。
+ * @returns 有效历史选中结果、可选需切换视图与残留清理标记。
  */
 export function resolveInitialChecklistSelection<TItem extends FilterableChecklistItem>(
   params: ResolveInitialSelectionParams<TItem>,
 ): ResolveInitialSelectionResult<TItem> {
-  const candidateIds: string[] = [];
-  for (const rawCandidate of [params.currentSelectedId, params.urlItemId, params.storedItemId]) {
-    if (typeof rawCandidate !== 'string') continue;
+  const cleanCurrentId = typeof params.currentSelectedId === 'string' ? params.currentSelectedId.trim() : '';
+  const cleanUrlId = typeof params.urlItemId === 'string' ? params.urlItemId.trim() : '';
+  const cleanStoredId = typeof params.storedItemId === 'string' ? params.storedItemId.trim() : '';
 
-    const trimmedId = rawCandidate.trim();
-    if (trimmedId.length > 0 && !candidateIds.includes(trimmedId)) {
-      candidateIds.push(trimmedId);
-    }
-  }
-  if (candidateIds.length === 0) {
-    return { selectedItem: undefined, shouldClearStaleSelection: false };
+  if (cleanCurrentId.length === 0 && cleanUrlId.length === 0 && cleanStoredId.length === 0) {
+    return { selectedItem: undefined, shouldClearStaleSelection: false, urlTargetMissing: false };
   }
 
-  for (const candidateId of candidateIds) {
-    const matchedRecord = params.items.find((record) => record.id === candidateId);
-    if (matchedRecord !== undefined && matchesSmartView(matchedRecord, params.smartView, params.nowMs)) {
-      return { selectedItem: matchedRecord, shouldClearStaleSelection: false };
+  if (cleanCurrentId.length > 0) {
+    const matchedCurrent = params.items.find((record) => record.id === cleanCurrentId);
+    if (matchedCurrent !== undefined && matchesSmartView(matchedCurrent, params.smartView, params.nowMs)) {
+      return { selectedItem: matchedCurrent, shouldClearStaleSelection: false, urlTargetMissing: false };
     }
   }
 
-  return { selectedItem: undefined, shouldClearStaleSelection: true };
+  //G C2：URL `?item=` 显式深度链接具有最高权威，绝不因默认 todo 过滤静默掉换为 storedItemId 覆盖链接。
+  if (cleanUrlId.length > 0) {
+    const matchedUrl = params.items.find((record) => record.id === cleanUrlId);
+    if (matchedUrl !== undefined) {
+      if (matchesSmartView(matchedUrl, params.smartView, params.nowMs)) {
+        return { selectedItem: matchedUrl, shouldClearStaleSelection: false, urlTargetMissing: false };
+      }
+      return {
+        selectedItem: matchedUrl,
+        shouldClearStaleSelection: false,
+        requiredSmartView: 'all',
+        urlTargetMissing: false,
+      };
+    }
+    return { selectedItem: undefined, shouldClearStaleSelection: true, urlTargetMissing: true };
+  }
+
+  if (cleanStoredId.length > 0) {
+    const matchedStored = params.items.find((record) => record.id === cleanStoredId);
+    if (matchedStored !== undefined && matchesSmartView(matchedStored, params.smartView, params.nowMs)) {
+      return { selectedItem: matchedStored, shouldClearStaleSelection: false, urlTargetMissing: false };
+    }
+  }
+
+  return { selectedItem: undefined, shouldClearStaleSelection: true, urlTargetMissing: false };
 }

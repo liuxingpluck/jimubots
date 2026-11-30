@@ -989,6 +989,18 @@ function parseMessageBody(
   }
   let from: string | undefined;
   if (typeof rawBody.from === 'string') {
+    const normalizedFrom = rawBody.from.trim().toLowerCase();
+    //G R-01：严禁 HTTP 客户端通过伪造内部保留来源前缀（peer:/feishu:/subsession:）绕过 A1 隔离门禁。
+    if (
+      normalizedFrom === 'peer'
+      || normalizedFrom.startsWith('peer:')
+      || normalizedFrom === 'feishu'
+      || normalizedFrom.startsWith('feishu:')
+      || normalizedFrom === 'subsession'
+      || normalizedFrom.startsWith('subsession:')
+    ) {
+      return { ok: false, error: 'HTTP 入口禁止伪造内部保留来源前缀（peer:/feishu:/subsession:）' };
+    }
     from = rawBody.from;
   }
   let workspace: string | undefined;
@@ -2106,6 +2118,7 @@ export class WebApiService extends cordis.Service {
               text: payload.text,
               bot: payload.bot,
               from: payload.from,
+              channel: 'http',
               workspace: payload.workspace,
               kind: payload.kind,
               taskId: payload.taskId,
@@ -2145,6 +2158,7 @@ export class WebApiService extends cordis.Service {
             text: payload.text,                        /** 用户发送的原始消息文本 */
             bot: payload.bot,                          /** 可选目标机器人名称或 ID */
             from: payload.from,                        /** 可选发信来源或发送者标识 */
+            channel: 'http',                           /** 服务端强制声明 HTTP 渠道（防 R-01 伪造 from 绕过 A1） */
             workspace: payload.workspace,              /** 可选覆盖绑定的工作区名称 */
             sessionId: payload.sessionId,              /** 可选复用的历史会话 ID */
             kind: payload.kind,                        /** 可选会话类型 */
@@ -2313,7 +2327,7 @@ export class WebApiService extends cordis.Service {
       }
 
       const effectiveKind: BotSessionKind = payload.kind ?? existingKind ?? 'front';
-      let effectiveChannel: MessageChannel = channelHelpers.resolveChannelFromSender(payload.from ?? '');
+      let effectiveChannel: MessageChannel = 'http';
       if (channelHelpers.isFeishuSessionId(targetSessionId)) {
         effectiveChannel = 'feishu';
       }
@@ -2322,6 +2336,7 @@ export class WebApiService extends cordis.Service {
         text: payload.text,
         bot: resolvedBot.id,
         from: payload.from,
+        channel: 'http',
         workspace: wsInfo.name,
         sessionId: targetSessionId,
         kind: payload.kind,
@@ -2357,6 +2372,7 @@ export class WebApiService extends cordis.Service {
             text: payload.text,
             bot: resolvedBot.id,
             from: payload.from,
+            channel: 'http',
             workspace: wsInfo.name,
             kind: payload.kind,
             taskId: payload.taskId,

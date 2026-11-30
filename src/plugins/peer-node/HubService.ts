@@ -2113,6 +2113,7 @@ export class HubService {
         sessionId: peerSessionId,
         text: taggedText,
         from: `peer:${node.nodeId}`,
+        channel: 'peer',
         workspace: targetBot.workspace,
         owner: { ownerRole: 'boss_admin' },
         turnPolicy: {

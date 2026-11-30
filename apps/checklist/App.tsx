@@ -440,6 +440,19 @@ function readInitialLayoutMode(): topicModelMod.ChecklistLayoutMode {
   return 'topics';
 }
 
+/** 主题块总览未激活时的共享空列表常量（C9 避免无效重算与引用抖动）。 */
+const EMPTY_TOPIC_BLOCKS: readonly topicModelMod.TopicBlockSummary[] = [];
+
+/** 主题块总览未激活时的共享空统计常量。 */
+const EMPTY_TOPIC_OVERVIEW_STATS: topicModelMod.TopicOverviewStats = {
+  topicCount: 0,
+  totalItems: 0,
+  todoCount: 0,
+  activeClaimCount: 0,
+  pendingDecisionCount: 0,
+  doneCount: 0,
+};
+
 /**
  * 将用户主动切换的布局模式持久化至 localStorage。
  * @param mode 目标布局模式。
@@ -3228,6 +3241,12 @@ function ChecklistApp(): React.JSX.Element {
   const smartViewRef = React.useRef<navRailMod.SmartViewId>(smartView);
   smartViewRef.current = smartView;
 
+  const layoutModeRef = React.useRef<topicModelMod.ChecklistLayoutMode>(layoutMode);
+  layoutModeRef.current = layoutMode;
+
+  const activeTopicIdRef = React.useRef<string | null>(activeTopicId);
+  activeTopicIdRef.current = activeTopicId;
+
   const sidebarWidthRef = React.useRef<number>(sidebarWidth);
   sidebarWidthRef.current = sidebarWidth;
 
@@ -3535,33 +3554,32 @@ function ChecklistApp(): React.JSX.Element {
     [items],
   );
 
-  const allTopicBlocks = React.useMemo(
-    () =>
-      topicModelMod.buildTopicBlocks({
-        items,
-        customTopics: savedViews,
-        groupingMode: topicGroupingMode,
-        nowMs: nowTickMs,
-      }),
-    [items, savedViews, topicGroupingMode, nowTickMs],
-  );
+  //M C9：仅在主题块总览或存在聚焦主题横幅时计算 buildTopicBlocks，树形清单下零冗余重算。
+  const needTopicBlocks = layoutMode === 'topics' || activeTopicId !== null;
+  const needTopicOverview = layoutMode === 'topics' && activeTopicId === null;
 
-  const filteredTopicBlocks = React.useMemo(
-    () =>
-      topicModelMod.buildTopicBlocks({
-        items,
-        customTopics: savedViews,
-        groupingMode: topicGroupingMode,
-        nowMs: nowTickMs,
-        searchQuery: topicSearchQuery,
-      }),
-    [items, savedViews, topicGroupingMode, nowTickMs, topicSearchQuery],
-  );
+  const allTopicBlocks = React.useMemo((): readonly topicModelMod.TopicBlockSummary[] => {
+    if (!needTopicBlocks) return EMPTY_TOPIC_BLOCKS;
 
-  const topicOverviewStats = React.useMemo(
-    () => topicModelMod.computeTopicOverviewStats(items, filteredTopicBlocks, nowTickMs),
-    [items, filteredTopicBlocks, nowTickMs],
-  );
+    return topicModelMod.buildTopicBlocks({
+      items,
+      customTopics: savedViews,
+      groupingMode: topicGroupingMode,
+      nowMs: nowTickMs,
+    });
+  }, [needTopicBlocks, items, savedViews, topicGroupingMode, nowTickMs]);
+
+  const filteredTopicBlocks = React.useMemo((): readonly topicModelMod.TopicBlockSummary[] => {
+    if (!needTopicOverview) return EMPTY_TOPIC_BLOCKS;
+
+    return topicModelMod.filterTopicBlocks(allTopicBlocks, topicSearchQuery, itemByIdMap);
+  }, [needTopicOverview, allTopicBlocks, topicSearchQuery, itemByIdMap]);
+
+  const topicOverviewStats = React.useMemo((): topicModelMod.TopicOverviewStats => {
+    if (!needTopicOverview) return EMPTY_TOPIC_OVERVIEW_STATS;
+
+    return topicModelMod.computeTopicOverviewStats(items, filteredTopicBlocks, nowTickMs);
+  }, [needTopicOverview, items, filteredTopicBlocks, nowTickMs]);
 
   const activeTopicScope = React.useMemo((): topicModelMod.TopicBlockSummary | null => {
     if (activeTopicId === null) return null;
@@ -3569,8 +3587,30 @@ function ChecklistApp(): React.JSX.Element {
     const liveMatched = allTopicBlocks.find((block) => block.id === activeTopicId);
     if (liveMatched !== undefined) return liveMatched;
 
+    //G C7：若聚焦的顶层根任务已被删除或降级为子节点（或自定义主题已删除），立即返回 null，杜绝僵尸横幅与死父节点新建。
+    if (activeTopicSnapshot !== null) {
+      if (activeTopicSnapshot.kind === 'root_tree' && activeTopicSnapshot.rootItemId !== undefined) {
+        const rootRecord = itemByIdMap.get(activeTopicSnapshot.rootItemId);
+        if (rootRecord === undefined) return null;
+        const rawParentId = rootRecord.parentId ?? null;
+        if (
+          rawParentId !== null
+          && rawParentId.trim().length > 0
+          && rawParentId !== rootRecord.id
+          && itemByIdMap.has(rawParentId)
+        ) {
+          return null;
+        }
+      }
+      if (activeTopicSnapshot.kind === 'custom_tag' && activeTopicSnapshot.savedViewId !== undefined) {
+        if (!savedViews.some((entry) => entry.id === activeTopicSnapshot.savedViewId)) {
+          return null;
+        }
+      }
+    }
+
     return activeTopicSnapshot;
-  }, [activeTopicId, allTopicBlocks, activeTopicSnapshot]);
+  }, [activeTopicId, allTopicBlocks, activeTopicSnapshot, itemByIdMap, savedViews]);
 
   const activeTopicScopeIds = React.useMemo((): ReadonlySet<string> | null => {
     if (activeTopicScope === null) return null;
@@ -4113,7 +4153,10 @@ function ChecklistApp(): React.JSX.Element {
       setDraftTitle(targetItem.title);
       setSaveStatusText(`已保存 ${formatClockTime(targetItem.updatedAt)}`);
       writeStoredSelectedId(targetItem.id);
-      syncUrlSelectedItemId(targetItem.id);
+      //G C5：在主题块总览态（未聚焦具体主题）下不往地址栏写 `?item=`，避免刷新时覆盖用户的 topics 偏好。
+      if (layoutModeRef.current !== 'topics' || activeTopicIdRef.current !== null) {
+        syncUrlSelectedItemId(targetItem.id);
+      }
     },
     [clearCopyIdTimer, clearTitleTimer],
   );
@@ -4589,6 +4632,10 @@ function ChecklistApp(): React.JSX.Element {
         storedItemId: readStoredSelectedId(),
       });
       if (selectionResult.selectedItem !== undefined) {
+        if (selectionResult.requiredSmartView !== undefined) {
+          setSmartView(selectionResult.requiredSmartView);
+          setActiveSavedViewId(null);
+        }
         expandAncestorsOfItem(selectionResult.selectedItem, sortedItems);
         syncEditorToItem(selectionResult.selectedItem);
         scrollSidebarRowIntoView(selectionResult.selectedItem.id);
@@ -4596,6 +4643,9 @@ function ChecklistApp(): React.JSX.Element {
         return;
       }
 
+      if (selectionResult.urlTargetMissing === true) {
+        showSyncNotice('链接指向的事项不存在或已删除', true);
+      }
       if (selectionResult.shouldClearStaleSelection || selectedIdRef.current !== null) {
         syncEditorToItem(undefined);
       }
@@ -4619,7 +4669,7 @@ function ChecklistApp(): React.JSX.Element {
         setLoading(false);
       }
     }
-  }, [expandAncestorsOfItem, hydrateItemDetail, scrollSidebarRowIntoView, setNeedsLogin, syncEditorToItem]);
+  }, [expandAncestorsOfItem, hydrateItemDetail, scrollSidebarRowIntoView, setNeedsLogin, showSyncNotice, syncEditorToItem]);
 
   //M 初始化主题到 DOM，并监听主台 BroadcastChannel('jb-theme') 与 storage 跨窗实时同步。
   React.useEffect(() => {
@@ -5132,7 +5182,11 @@ function ChecklistApp(): React.JSX.Element {
       await flushAllPendingEdits();
       const createBody: Record<string, unknown> = { title: trimmedTitle };
       if (activeTopicScope !== null) {
-        if (activeTopicScope.kind === 'root_tree' && activeTopicScope.rootItemId !== undefined) {
+        if (
+          activeTopicScope.kind === 'root_tree'
+          && activeTopicScope.rootItemId !== undefined
+          && itemByIdMapRef.current.has(activeTopicScope.rootItemId)
+        ) {
           createBody.parentId = activeTopicScope.rootItemId;
         } else if (
           (activeTopicScope.kind === 'custom_tag' || activeTopicScope.kind === 'tag_facet')
@@ -5671,8 +5725,8 @@ function ChecklistApp(): React.JSX.Element {
     scheduleTitleAutosave();
   };
 
-  /** 立即 PATCH 当前项的新标签列表。 */
-  const persistTagsNow = async (targetItemId: string, nextTags: string[]): Promise<void> => {
+  /** 立即 PATCH 当前项的新标签列表（返回是否真正持久化成功，C1 严禁失败时假成功）。 */
+  const persistTagsNow = async (targetItemId: string, nextTags: string[]): Promise<boolean> => {
     try {
       const responseData = await requestJson<{ readonly ok: boolean; readonly item: ChecklistItem }>({
         url: `${ITEMS_API_URL}/${encodeURIComponent(targetItemId)}`,
@@ -5684,17 +5738,19 @@ function ChecklistApp(): React.JSX.Element {
         setSaveIsError(false);
         setSaveStatusText(`已保存 ${formatClockTime(responseData.item.updatedAt)}`);
       }
+      return true;
     } catch (thrownError: unknown) {
       if (thrownError instanceof ChecklistHttpError && thrownError.statusCode === 401) {
         setNeedsLogin(true);
-        return;
+        return false;
       }
       setSaveIsError(true);
       setSaveStatusText('标签保存失败');
+      return false;
     }
   };
 
-  /** 回车添加标签（去除前导 #、去重并立即落盘）。 */
+  /** 回车添加标签（去除前导 #、大小写无关去重并立即落盘，C8）。 */
   const handleTagInputKeyDown = async (
     keyboardEvent: React.KeyboardEvent<HTMLInputElement>,
   ): Promise<void> => {
@@ -5703,7 +5759,11 @@ function ChecklistApp(): React.JSX.Element {
 
     keyboardEvent.preventDefault();
     const cleanedTag = tagDraft.trim().replace(/^#+/u, '').trim();
-    if (cleanedTag.length === 0 || selectedItem.tags.includes(cleanedTag)) {
+    const cleanedLower = cleanedTag.toLowerCase();
+    const alreadyHasTag = selectedItem.tags.some(
+      (existingTag) => navRailMod.normalizeChecklistTag(existingTag).toLowerCase() === cleanedLower,
+    );
+    if (cleanedTag.length === 0 || alreadyHasTag) {
       setTagDraft('');
       return;
     }
@@ -5756,16 +5816,38 @@ function ChecklistApp(): React.JSX.Element {
       const sortedRemaining = sortChecklistRecords(remainingItems);
       setItems(sortedRemaining);
       syncKnownRevisionInBackground();
+
+      //G C7：若删除的正是当前聚焦的顶层主题根任务，立即清理聚焦态；否则优先在当前主题作用域内选取下一条。
+      const deletedFocusedRoot =
+        activeTopicScope !== null
+        && activeTopicScope.kind === 'root_tree'
+        && activeTopicScope.rootItemId === targetId;
+      let candidateItemsForNextSelection: readonly ChecklistItem[] = sortedRemaining;
+      if (deletedFocusedRoot) {
+        activeTopicIdRef.current = null;
+        setActiveTopicId(null);
+        setActiveTopicSnapshot(null);
+        setFocusedTopicTagModalOpen(false);
+        if (layoutModeRef.current === 'topics') {
+          syncUrlSelectedItemId(null);
+        }
+      } else if (activeTopicScope !== null) {
+        const nextScopeIds = topicModelMod.getTopicScopeItemIds(activeTopicScope, sortedRemaining);
+        if (nextScopeIds.size > 0) {
+          candidateItemsForNextSelection = sortedRemaining.filter((record) => nextScopeIds.has(record.id));
+        }
+      }
+
       const nextFilterMatch = navRailMod.evaluateChecklistFilter({
-        items: sortedRemaining,
+        items: candidateItemsForNextSelection,
         smartView: smartViewRef.current,
         selectedTags,
         searchQuery,
         nowMs: Date.now(),
-        searchIndex: navRailMod.buildChecklistSearchIndex(sortedRemaining),
+        searchIndex: navRailMod.buildChecklistSearchIndex(candidateItemsForNextSelection),
         extraSearchMatchedIds: activeServerSearch?.matchedIds,
       });
-      const nextTree = buildVisibleTreeNodes(sortedRemaining, collapsedIds, nextFilterMatch);
+      const nextTree = buildVisibleTreeNodes(candidateItemsForNextSelection, collapsedIds, nextFilterMatch);
       syncEditorToItem(nextTree[0]?.item);
       setMobileView('list');
 
@@ -6706,9 +6788,13 @@ function ChecklistApp(): React.JSX.Element {
     async (nextLayout: topicModelMod.ChecklistLayoutMode): Promise<void> => {
       if (nextLayout === 'topics') {
         await flushAllPendingEdits();
+        //G C5：切回主题块总览时清理地址栏 `?item=`，避免刷新时被旧深度链接永久劫持回 tree 模式。
+        syncUrlSelectedItemId(null);
       }
       setPageMode('checklist');
       syncUrlPageMode('checklist');
+      layoutModeRef.current = nextLayout;
+      activeTopicIdRef.current = null;
       setLayoutMode(nextLayout);
       writeStoredLayoutMode(nextLayout);
       setActiveTopicId(null);
@@ -6731,6 +6817,7 @@ function ChecklistApp(): React.JSX.Element {
   const handleEnterTopic = React.useCallback(
     (topic: topicModelMod.TopicBlockSummary, focusItemId?: string): void => {
       setPageMode('checklist');
+      activeTopicIdRef.current = topic.id;
       setActiveTopicId(topic.id);
       setActiveTopicSnapshot(topic);
       setSelectedTags([]);
@@ -6757,11 +6844,10 @@ function ChecklistApp(): React.JSX.Element {
         chosenItem = currentItems.find((record) => scopeIds.has(record.id));
       }
 
-      if (chosenItem !== undefined && (chosenItem.done || topic.todoCount === 0)) {
+      //G C6：进入主题时重置过严的 smartView（如 ai_ready / ai_claimed / recent / done），避免非空主题出现幽灵空列表。
+      if (topic.todoCount === 0 || chosenItem?.done === true) {
         setSmartView('all');
-      } else if (topic.todoCount === 0) {
-        setSmartView('all');
-      } else if (smartViewRef.current === 'done') {
+      } else if (smartViewRef.current !== 'todo' && smartViewRef.current !== 'all') {
         setSmartView('todo');
       }
 
@@ -6779,9 +6865,12 @@ function ChecklistApp(): React.JSX.Element {
     [expandAncestorsOfItem, syncEditorToItem],
   );
 
-  /** 从聚焦主题模式返回全部主题块总览（先落盘未保存编辑）。 */
+  /** 从聚焦主题模式返回全部主题块总览（先落盘未保存编辑并清理 `?item=`，C5）。 */
   const handleBackToAllTopics = React.useCallback(async (): Promise<void> => {
     await flushAllPendingEdits();
+    layoutModeRef.current = 'topics';
+    activeTopicIdRef.current = null;
+    syncUrlSelectedItemId(null);
     setActiveTopicId(null);
     setActiveTopicSnapshot(null);
     setFocusedTopicTagModalOpen(false);
@@ -6789,10 +6878,14 @@ function ChecklistApp(): React.JSX.Element {
     writeStoredLayoutMode('topics');
   }, [flushAllPendingEdits]);
 
-  /** 在主题块卡片或聚焦条内 PATCH 更新顶层根任务的标签列表。 */
+  /** 在主题块卡片或聚焦条内 PATCH 更新顶层根任务的标签列表（C1：仅持久化成功才提示成功，失败抛错保持弹窗打开）。 */
   const handleUpdateRootTopicTags = React.useCallback(
     async (rootItemId: string, nextTags: string[]): Promise<void> => {
-      await persistTagsNow(rootItemId, nextTags);
+      const savedOk = await persistTagsNow(rootItemId, nextTags);
+      if (!savedOk) {
+        showSyncNotice('主题标签保存失败，请检查登录状态或网络后重试', true);
+        throw new Error('主题标签保存失败，请重试');
+      }
       showSyncNotice('已保存主题标签');
     },
     [showSyncNotice],
@@ -6869,6 +6962,9 @@ function ChecklistApp(): React.JSX.Element {
     (savedViewId: string): void => {
       handleDeleteSavedView(savedViewId);
       if (activeTopicId === `custom:${savedViewId}`) {
+        layoutModeRef.current = 'topics';
+        activeTopicIdRef.current = null;
+        syncUrlSelectedItemId(null);
         setActiveTopicId(null);
         setActiveTopicSnapshot(null);
         setLayoutMode('topics');
@@ -6878,6 +6974,49 @@ function ChecklistApp(): React.JSX.Element {
     },
     [activeTopicId, handleDeleteSavedView, showSyncNotice],
   );
+
+  //M C7：聚焦主题根任务被删除或降级（不再是顶层根），或自定义主题被删除时，自动退出单主题聚焦避免僵尸横幅。
+  React.useEffect(() => {
+    if (activeTopicId === null || activeTopicSnapshot === null) return;
+
+    if (activeTopicSnapshot.kind === 'root_tree' && activeTopicSnapshot.rootItemId !== undefined) {
+      const rootRecord = itemByIdMap.get(activeTopicSnapshot.rootItemId);
+      const rawParentId = rootRecord?.parentId ?? null;
+      const isDemoted =
+        rootRecord !== undefined
+        && rawParentId !== null
+        && rawParentId.trim().length > 0
+        && rawParentId !== rootRecord.id
+        && itemByIdMap.has(rawParentId);
+      if (rootRecord === undefined || isDemoted) {
+        activeTopicIdRef.current = null;
+        setActiveTopicId(null);
+        setActiveTopicSnapshot(null);
+        setFocusedTopicTagModalOpen(false);
+        if (layoutModeRef.current === 'topics') {
+          syncUrlSelectedItemId(null);
+        }
+        showSyncNotice(
+          rootRecord === undefined ? '当前聚焦主题已删除，已退出主题聚焦' : '当前主题已移入其他父任务，已退出主题聚焦',
+        );
+      }
+      return;
+    }
+
+    if (activeTopicSnapshot.kind === 'custom_tag' && activeTopicSnapshot.savedViewId !== undefined) {
+      const stillExists = savedViews.some((entry) => entry.id === activeTopicSnapshot.savedViewId);
+      if (!stillExists) {
+        activeTopicIdRef.current = null;
+        setActiveTopicId(null);
+        setActiveTopicSnapshot(null);
+        setFocusedTopicTagModalOpen(false);
+        if (layoutModeRef.current === 'topics') {
+          syncUrlSelectedItemId(null);
+        }
+        showSyncNotice('当前自定义主题已删除，已退出主题聚焦');
+      }
+    }
+  }, [activeTopicId, activeTopicSnapshot, itemByIdMap, savedViews, showSyncNotice]);
 
   /** 从任务详情头便捷派单栏向目标协作节点投递任务并回写派单回执块。 */
   const handleDispatchExternalAi = async (): Promise<void> => {

@@ -14,6 +14,7 @@ import * as path from 'node:path';
 import * as test from 'bun:test';
 import * as topicModel from '../apps/checklist/ChecklistTopicModel.ts';
 import type { TopicChecklistItem } from '../apps/checklist/ChecklistTopicModel.ts';
+import * as viewState from '../apps/checklist/ChecklistViewState.ts';
 import type { SavedVirtualView } from '../apps/checklist/ChecklistViewState.ts';
 
 /** 仓库根目录路径。 */
@@ -313,6 +314,108 @@ test.describe('v0.8.054 Checklist Topic-Blocks Model & View Integration', () => 
     for (const banned of bannedWords) {
       assert.equal(topicModelSrc.includes(banned), false);
       assert.equal(topicViewSrc.includes(banned), false);
+      assert.equal(appSrc.includes(banned), false);
     }
+  });
+
+  test.it(
+    'C2: honors explicit ?item= deep link to a completed item instead of falling back to storedItemId',
+    () => {
+      const items: TopicChecklistItem[] = [
+        makeItem({ id: 'done_target', title: '已完成的目标任务', done: true }),
+        makeItem({ id: 'stored_todo', title: '本地缓存的旧待办', done: false }),
+      ];
+
+      //M 1. URL `?item=` 显式指向已完成条目：必须保留目标并提示切换 smartView='all'，绝不掉换为 storedItemId。
+      const deepLinkRes = viewState.resolveInitialChecklistSelection({
+        items,
+        smartView: viewState.DEFAULT_CHECKLIST_SMART_VIEW,
+        nowMs: NOW_MS,
+        urlItemId: 'done_target',
+        storedItemId: 'stored_todo',
+      });
+      assert.equal(deepLinkRes.selectedItem?.id, 'done_target');
+      assert.equal(deepLinkRes.requiredSmartView, 'all');
+      assert.equal(deepLinkRes.shouldClearStaleSelection, false);
+      assert.equal(deepLinkRes.urlTargetMissing, false);
+
+      //M 2. URL `?item=` 指向不存在的条目：必须标记 urlTargetMissing=true，绝不静默回落至 storedItemId。
+      const missingUrlRes = viewState.resolveInitialChecklistSelection({
+        items,
+        smartView: viewState.DEFAULT_CHECKLIST_SMART_VIEW,
+        nowMs: NOW_MS,
+        urlItemId: 'nonexistent_id',
+        storedItemId: 'stored_todo',
+      });
+      assert.equal(missingUrlRes.selectedItem, undefined);
+      assert.equal(missingUrlRes.shouldClearStaleSelection, true);
+      assert.equal(missingUrlRes.urlTargetMissing, true);
+    },
+  );
+
+  test.it('C8 & C9: merges case-variant tags in by_tag mode and filters prebuilt blocks without rebuilding', () => {
+    const items: TopicChecklistItem[] = [
+      makeItem({ id: 'a1', title: '大写标签任务', tags: ['AI'] }),
+      makeItem({ id: 'a2', title: '小写标签任务', tags: ['ai'] }),
+      makeItem({ id: 'a3', title: '混合大小写带井号', tags: ['#Ai', 'AI'] }),
+    ];
+
+    const facets = viewState.computeTagFacets(items);
+    assert.equal(facets.length, 1);
+    assert.equal(facets[0]?.tag, 'AI');
+    assert.equal(facets[0]?.count, 3);
+
+    const blocks = topicModel.buildTopicBlocks({
+      items,
+      groupingMode: 'by_tag',
+      nowMs: NOW_MS,
+    });
+    const tagBlocks = blocks.filter((entry) => entry.kind === 'tag_facet');
+    assert.equal(tagBlocks.length, 1);
+    assert.equal(tagBlocks[0]?.totalCount, 3);
+    assert.deepEqual(tagBlocks[0]?.itemIds, ['a1', 'a2', 'a3']);
+
+    //M C9：filterTopicBlocks 在空搜索词时原样复用数组引用，非空时精准过滤。
+    const itemMap = new Map<string, TopicChecklistItem>();
+    for (const item of items) {
+      itemMap.set(item.id, item);
+    }
+    assert.equal(topicModel.filterTopicBlocks(blocks, '', itemMap), blocks);
+    assert.equal(topicModel.filterTopicBlocks(blocks, '小写标签', itemMap).length, 1);
+    assert.equal(topicModel.filterTopicBlocks(blocks, '不存在关键词', itemMap).length, 0);
+  });
+
+  test.it(
+    'C1/C5/C6/C7/C10/C11: verifies tag-save failure handling, URL cleanup, keyboard isolation, and modal scroll CSS',
+    () => {
+    const appSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'apps', 'checklist', 'App.tsx'),
+      'utf8',
+    );
+    const topicViewSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'apps', 'checklist', 'TopicBlocksView.tsx'),
+      'utf8',
+    );
+    const cssSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'apps', 'checklist', 'Checklist.css'),
+      'utf8',
+    );
+
+    //M C1：persistTagsNow 返回 Promise<boolean>，失败时抛错并保留弹窗不假成功。
+    assert.equal(appSrc.includes('Promise<boolean>'), true);
+    assert.equal(appSrc.includes('const savedOk = await persistTagsNow(rootItemId, nextTags);'), true);
+    assert.equal(topicViewSrc.includes('catch (saveError: unknown)'), true);
+
+    //M C5 / C9：返回主题块总览清理 ?item= 且非总览态门控 buildTopicBlocks。
+    assert.equal(appSrc.includes('syncUrlSelectedItemId(null)'), true);
+    assert.equal(appSrc.includes('const needTopicBlocks = layoutMode === \'topics\' || activeTopicId !== null;'), true);
+
+    //M C10：主题卡片 onKeyDown 防嵌套按钮冒泡误入主题，嵌套按钮显式阻断 Enter/Space 冒泡。
+    assert.equal(topicViewSrc.includes('if (event.target !== event.currentTarget) return;'), true);
+    assert.equal(topicViewSrc.includes('event.stopPropagation();'), true);
+
+    //M C11：弹窗限高 85vh + flex-direction: column + 表单主体可滚，移动端不裁切底部操作栏。
+    assert.equal(cssSrc.includes('max-height: 85vh;'), true);
+    assert.equal(cssSrc.includes('overflow-y: auto;'), true);
   });
 });

@@ -174,8 +174,16 @@ export function TopicTagEditModal(props: TopicTagEditModalProps): React.JSX.Elem
     }
 
     if (topic.rootItemId !== undefined) {
-      await onSaveRootTags(topic.rootItemId, mergedTags);
-      onClose();
+      try {
+        await onSaveRootTags(topic.rootItemId, mergedTags);
+        onClose();
+      } catch (saveError: unknown) {
+        let message = '主题标签保存失败，请重试';
+        if (saveError instanceof Error && saveError.message.trim().length > 0) {
+          message = saveError.message.trim();
+        }
+        setErrorText(message);
+      }
     }
   };
 
@@ -947,6 +955,7 @@ export function TopicBlocksView(props: TopicBlocksViewProps): React.JSX.Element 
                       tabIndex={0}
                       onClick={() => props.onEnterTopic(block)}
                       onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
                         if (event.key === 'Enter' || event.key === ' ') {
                           event.preventDefault();
                           props.onEnterTopic(block);
@@ -968,6 +977,11 @@ export function TopicBlocksView(props: TopicBlocksViewProps): React.JSX.Element 
                             type="button"
                             className="chk-topic-edit-btn"
                             title="编辑该主题标签"
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter' || event.key === ' ') {
+                                event.stopPropagation();
+                              }
+                            }}
                             onClick={(event) => {
                               event.stopPropagation();
                               setEditingTopic(block);
@@ -992,6 +1006,11 @@ export function TopicBlocksView(props: TopicBlocksViewProps): React.JSX.Element 
                           <button
                             type="button"
                             className="chk-topic-tag-add-inline"
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter' || event.key === ' ') {
+                                event.stopPropagation();
+                              }
+                            }}
                             onClick={(event) => {
                               event.stopPropagation();
                               setEditingTopic(block);
@@ -1047,6 +1066,11 @@ export function TopicBlocksView(props: TopicBlocksViewProps): React.JSX.Element 
                           type="button"
                           className={`chk-topic-preview-toggle${isExpanded ? ' is-open' : ''}`}
                           aria-expanded={isExpanded}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.stopPropagation();
+                            }
+                          }}
                           onClick={(event) => handleTogglePreview(event, block.id)}
                         >
                           {isExpanded ? '▴ 收起' : `▾ 展开任务预览 (${String(previewCount)})`}

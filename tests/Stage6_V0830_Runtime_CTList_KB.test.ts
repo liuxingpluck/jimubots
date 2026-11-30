@@ -535,12 +535,12 @@ void test.describe('Stage 6 v0.8.030 Track A：VGR :30188 / Checklist 单调版�
       assert.equal(missingRes.selectedItem, undefined);
       assert.equal(missingRes.shouldClearStaleSelection, true);
 
-      //M 历史选中条目已完成/已关闭：在默认未完成视图下返回 undefined 并要求清除旧残留。
+      //M 历史缓存选中条目已完成/已关闭（无显式 URL 深度链接）：在默认未完成视图下返回 undefined 并要求清除旧残留。
       const closedRes = checklistViewState.resolveInitialChecklistSelection({
         items: mockItems,
         smartView: checklistViewState.DEFAULT_CHECKLIST_SMART_VIEW,
         nowMs,
-        urlItemId: 'done_12',
+        urlItemId: null,
         storedItemId: 'done_12',
       });
       assert.equal(closedRes.selectedItem, undefined);

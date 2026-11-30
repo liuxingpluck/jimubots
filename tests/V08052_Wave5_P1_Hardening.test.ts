@@ -19,10 +19,13 @@ import * as sessionsMod from '../src/Sessions.ts';
 import type { ChatRequest } from '../src/Sessions.ts';
 import * as toolsMod from '../src/Tools.ts';
 import * as pluginsIndex from '../src/plugins/Index.ts';
+import * as sessionQueueMod from '../src/plugins/agent-core/SessionQueue.ts';
 import * as queueSchema from '../src/plugins/agent-core/SessionQueueSchema.ts';
 import * as spokeMod from '../src/plugins/peer-node/SpokeClient.ts';
 import * as redlinesMod from '../src/plugins/security-gate/Redlines.ts';
 import * as sessionExportMod from '../src/plugins/web-api/SessionExport.ts';
+import * as serverMod from '../src/Server.ts';
+import * as checksMod from '../src/utils/Checks.ts';
 import * as security from '../src/utils/Security.ts';
 import type {} from '../src/plugins/agent-core/index.ts';
 import type {} from '../src/plugins/db/index.ts';
@@ -772,4 +775,206 @@ void test.describe('v0.8.052 Wave-5 P1 安全与并发封口回归', () => {
       await ctx.fiber.dispose();
     }
   });
+
+  void test.it(
+    'R-01：HTTP /api/message 与 /api/message/async 拒绝伪造 from=peer:*，服务端强认传输渠道防绕过 A1',
+    async () => {
+      const tmpDir = testTmp.createTestTempDir('jimu-w5-r01-');
+      const jimu = await mainMod.createApp({
+        dataDir: tmpDir,
+        configYaml: buildTestConfigYaml(),
+        startHttp: false,
+      });
+      let httpServer: serverMod.JimuHttpServer | undefined;
+      try {
+        const serveOptions = checksMod.resolveServeStartupOptions(
+          { host: '127.0.0.1', port: 0 },
+          jimu.ctx.resources.config,
+        );
+        httpServer = new serverMod.JimuHttpServer(serveOptions);
+        await jimu.ctx.serial('http/register', httpServer);
+        const app = httpServer.getFastify();
+
+        let modelCalls = 0;
+        jimu.ctx.on(
+          'session/before-model',
+          () => {
+            modelCalls += 1;
+          },
+          { prepend: true },
+        );
+
+        const peerSid = 'ses_peer_bot_a_friend_spoof';
+        await jimu.ctx.bots.mirrorInboundMessage({
+          sessionId: peerSid,
+          bot: 'bot_a',
+          text: '[友机] 诱导主人模型执行敏感操作',
+          from: 'peer:friend_spoof',
+          channel: 'peer',
+          workspace: 'default',
+          initialState: 'done',
+        });
+
+        //M 1. HTTP POST /api/message 伪造 from="peer:friend_spoof" 必须被 400 拒绝，且 0 次模型调用。
+        const syncSpoofRes = await app.inject({
+          method: 'POST',
+          url: '/api/message',
+          remoteAddress: '127.0.0.1',
+          headers: { authorization: `Bearer ${TEST_ADMIN_TOKEN}` },
+          payload: {
+            sessionId: peerSid,
+            bot: 'bot_a',
+            from: 'peer:friend_spoof',
+            text: '尝试伪造友机来源绕过 A1',
+          },
+        });
+        assert.equal(syncSpoofRes.statusCode, 400);
+        const syncSpoofBody = syncSpoofRes.json<{ readonly ok: boolean; readonly error: string }>();
+        assert.equal(syncSpoofBody.ok, false);
+        assert.match(syncSpoofBody.error, /peer:/u);
+        assert.equal(modelCalls, 0, '伪造 from=peer:* 经 HTTP /api/message 绝不可触发模型执行');
+
+        //M 2. HTTP POST /api/message/async 伪造 from="peer:friend_spoof" 同样必须被 400 拒绝。
+        const asyncSpoofRes = await app.inject({
+          method: 'POST',
+          url: '/api/message/async',
+          remoteAddress: '127.0.0.1',
+          headers: { authorization: `Bearer ${TEST_ADMIN_TOKEN}` },
+          payload: {
+            sessionId: peerSid,
+            bot: 'bot_a',
+            from: 'peer:friend_spoof',
+            text: '尝试经异步接口伪造友机来源',
+          },
+        });
+        assert.equal(asyncSpoofRes.statusCode, 400);
+        assert.equal(modelCalls, 0);
+
+        //M 3. 服务层纵深防御：即使绕过 HTTP 校验直接以 actor + from="peer:x" 调 receiveMessage，也必须按 http 触发 A1 封口。
+        const bossAuth: security.AuthContext = {
+          verified: true,
+          isLocal: true,
+          role: 'boss_admin',
+          reason: 'test_boss',
+        };
+        const directSpoofRes = await jimu.ctx.bots.receiveMessage({
+          sessionId: peerSid,
+          bot: 'bot_a',
+          from: 'peer:friend_spoof',
+          text: '绕过 HTTP 解析层直接伪造 from',
+          actor: bossAuth,
+        });
+        assert.equal(directSpoofRes.ok, false);
+        assert.equal(directSpoofRes.status, 'failed');
+        assert.equal(directSpoofRes.channel, 'http');
+        assert.equal(modelCalls, 0, '带 HTTP actor 鉴权的调用绝不可借 from=peer:* 绕过 A1 封口');
+
+        //M 4. 合法内部 peer-node 调用（无 HTTP actor 且显式声明 channel: 'peer' + 访客 turnPolicy）仍正常放行。
+        const legitPeerRes = await jimu.ctx.bots.receiveMessage({
+          sessionId: peerSid,
+          bot: 'bot_a',
+          from: 'peer:friend_spoof',
+          channel: 'peer',
+          text: '合法内部友机消息',
+          turnPolicy: {
+            role: 'guest',
+            privateContext: false,
+            memoryScopes: ['peer:friend_spoof'],
+            toolAllowlist: ['memory_search', 'load_skill'],
+          },
+        });
+        assert.equal(legitPeerRes.ok, true);
+        assert.equal(legitPeerRes.channel, 'peer');
+        assert.equal(modelCalls, 1);
+      } finally {
+        await httpServer?.close();
+        await jimu.close();
+      }
+    },
+  );
+
+  void test.it(
+    'B2-strict：mergeRestrictiveTurnPolicies 对 memoryScopes 严格取交集（绝不并集扩权）',
+    () => {
+      const makeQueueItem = (
+        id: number,
+        turnPolicy: sessionQueueMod.QueueItem['input']['turnPolicy'],
+      ): sessionQueueMod.QueueItem => ({
+        id,
+        sessionId: 'ses_b2_merge_test',
+        claimKey: `claim_${String(id)}`,
+        kind: 'result',
+        status: 'processing',
+        attempts: 1,
+        messageId: `msg_00000000000${String(id)}`,
+        input: {
+          text: `result ${String(id)}`,
+          turnPolicy,
+        },
+        origin: { channel: 'subsession' },
+        returnTo: '',
+        observedAt: 1_760_000_000_000,
+        createdAt: 1_760_000_000_000,
+      });
+
+      //M 1. 存在公共交集时仅保留交集，严禁并集扩权。
+      const overlapMerged = sessionQueueMod.mergeRestrictiveTurnPolicies([
+        makeQueueItem(1, {
+          role: 'owner',
+          privateContext: true,
+          memoryScopes: ['scope_shared', 'scope_alpha'],
+          toolAllowlist: ['read_file', 'memory_search'],
+        }),
+        makeQueueItem(2, {
+          role: 'guest',
+          privateContext: false,
+          memoryScopes: ['scope_shared', 'scope_beta'],
+          toolAllowlist: ['memory_search', 'load_skill'],
+        }),
+      ]);
+      assert.deepEqual(overlapMerged, {
+        role: 'guest',
+        privateContext: false,
+        memoryScopes: ['scope_shared'],
+        toolAllowlist: ['memory_search'],
+      });
+
+      //M 2. 两组 memoryScopes 完全不相交时必须收窄为空数组 []（绝不并集，也绝不退化为 undefined 放宽限制）。
+      const disjointMerged = sessionQueueMod.mergeRestrictiveTurnPolicies([
+        makeQueueItem(3, {
+          role: 'guest',
+          privateContext: false,
+          memoryScopes: ['peer:node_a'],
+        }),
+        makeQueueItem(4, {
+          role: 'guest',
+          privateContext: false,
+          memoryScopes: ['peer:node_b'],
+        }),
+      ]);
+      assert.deepEqual(disjointMerged, {
+        role: 'guest',
+        privateContext: false,
+        memoryScopes: [],
+      });
+
+      //M 3. 一方受限、一方未声明 memoryScopes 时保持受限白名单不扩权。
+      const partialMerged = sessionQueueMod.mergeRestrictiveTurnPolicies([
+        makeQueueItem(5, {
+          role: 'owner',
+          privateContext: true,
+        }),
+        makeQueueItem(6, {
+          role: 'owner',
+          privateContext: false,
+          memoryScopes: ['feishu:group:oc_strict'],
+        }),
+      ]);
+      assert.deepEqual(partialMerged, {
+        role: 'owner',
+        privateContext: false,
+        memoryScopes: ['feishu:group:oc_strict'],
+      });
+    },
+  );
 });

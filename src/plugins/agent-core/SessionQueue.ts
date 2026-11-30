@@ -66,20 +66,21 @@ export interface PersistedActor {
 
 /** 可 JSON 序列化的 receiveMessage 入参子集（不含 sessionId/messageId/actor 原对象）。 */
 export interface QueuedReceiveInput {
-  readonly text: string;                               /** 消息正文 */
-  readonly bot?: string;                               /** 机器人 ID 或名称 */
-  readonly from?: string;                              /** 发送方标识 */
-  readonly workspace?: string;                         /** 工作区名称 */
-  readonly kind?: BotSessionKind;                      /** 会话类型 */
-  readonly taskId?: string;                            /** 关联任务 ID */
-  readonly thinkingEffort?: ThinkingEffort;            /** 思考强度 */
-  readonly model?: string;                             /** 单轮模型覆盖 */
-  readonly attachments?: readonly ChatAttachment[];    /** 附件列表（终态即清空） */
-  readonly debug?: boolean;                            /** 单轮调试开关 */
-  readonly traceEnabled?: boolean;                     /** 录制开关 */
-  readonly owner?: ReceiveMessageInput['owner'];       /** 服务端归属元信息 */
-  readonly actor?: PersistedActor;                     /** 最小鉴权投影 */
-  readonly turnPolicy?: TurnPolicy;                    /** 可选单轮安全隔离策略 */
+  readonly text: string;                                /** 消息正文 */
+  readonly bot?: string;                                /** 机器人 ID 或名称 */
+  readonly from?: string;                               /** 发送方标识 */
+  readonly channel?: ReceiveMessageInput['channel'];    /** 可选服务端真实传输渠道（防 R-01 伪造 from 绕过 A1） */
+  readonly workspace?: string;                          /** 工作区名称 */
+  readonly kind?: BotSessionKind;                       /** 会话类型 */
+  readonly taskId?: string;                             /** 关联任务 ID */
+  readonly thinkingEffort?: ThinkingEffort;             /** 思考强度 */
+  readonly model?: string;                              /** 单轮模型覆盖 */
+  readonly attachments?: readonly ChatAttachment[];     /** 附件列表（终态即清空） */
+  readonly debug?: boolean;                             /** 单轮调试开关 */
+  readonly traceEnabled?: boolean;                      /** 录制开关 */
+  readonly owner?: ReceiveMessageInput['owner'];        /** 服务端归属元信息 */
+  readonly actor?: PersistedActor;                      /** 最小鉴权投影 */
+  readonly turnPolicy?: TurnPolicy;                     /** 可选单轮安全隔离策略 */
 }
 
 /** 入队单对象入参（`#783`）。 */
@@ -225,11 +226,11 @@ interface ActiveBatchAbortState {
 }
 
 /**
- * 合并同一批次内多条队列项的单轮安全隔离策略（遵循最小权限原则：最严格策略优先）。
+ * 合并同一批次内多条队列项的单轮安全隔离策略（遵循最小权限原则：最严格策略优先，memoryScopes/toolAllowlist 严格取交集绝不扩权）。
  * @param batch 待执行的队列项批次。
  * @returns 合并后的 `TurnPolicy` 或 undefined。
  */
-function mergeRestrictiveTurnPolicies(batch: readonly QueueItem[]): TurnPolicy | undefined {
+export function mergeRestrictiveTurnPolicies(batch: readonly QueueItem[]): TurnPolicy | undefined {
   const policies: TurnPolicy[] = [];
   for (const entry of batch) {
     if (entry.input.turnPolicy !== undefined) {
@@ -241,7 +242,7 @@ function mergeRestrictiveTurnPolicies(batch: readonly QueueItem[]): TurnPolicy |
 
   let role: TurnPolicy['role'] = 'owner';
   let privateContext = true;
-  const mergedScopes = new Set<string>();
+  let intersectedScopes: Set<string> | undefined;
   let intersectedTools: Set<string> | undefined;
 
   for (const policy of policies) {
@@ -252,9 +253,17 @@ function mergeRestrictiveTurnPolicies(batch: readonly QueueItem[]): TurnPolicy |
       privateContext = false;
     }
     if (policy.memoryScopes !== undefined) {
-      for (const scope of policy.memoryScopes) {
-        if (scope.trim().length > 0) {
-          mergedScopes.add(scope.trim());
+      const currentScopes = new Set(
+        policy.memoryScopes.map((scope) => scope.trim()).filter((scope) => scope.length > 0),
+      );
+      if (intersectedScopes === undefined) {
+        intersectedScopes = currentScopes;
+      }
+      if (intersectedScopes !== currentScopes) {
+        for (const existingScope of [...intersectedScopes]) {
+          if (!currentScopes.has(existingScope)) {
+            intersectedScopes.delete(existingScope);
+          }
         }
       }
     }
@@ -275,7 +284,7 @@ function mergeRestrictiveTurnPolicies(batch: readonly QueueItem[]): TurnPolicy |
   return {
     role,
     privateContext,
-    ...(mergedScopes.size > 0 && { memoryScopes: [...mergedScopes] }),
+    ...(intersectedScopes !== undefined && { memoryScopes: [...intersectedScopes] }),
     ...(intersectedTools !== undefined && { toolAllowlist: [...intersectedTools] }),
   };
 }
@@ -1097,11 +1106,19 @@ export class SessionQueueService extends cordis.Service {
         effectiveText = `${mergedResults}\n请把以上结果整理成给用户的回复：先说结论，简短。这一轮不要再派子会话。`;
       }
       const effectiveTurnPolicy = mergeRestrictiveTurnPolicies(batch);
+      let effectiveChannel = head.input.channel;
+      if (effectiveChannel === undefined && head.origin.channel === 'http') {
+        effectiveChannel = 'http';
+      }
+      if (effectiveChannel === undefined && head.origin.channel === 'feishu') {
+        effectiveChannel = 'feishu';
+      }
       let abortedBeforeRun = false;
       const receiveResult = await this.ctx.bots.receiveMessage({
         text: effectiveText,
         bot: head.input.bot,
         from: head.input.from,
+        channel: effectiveChannel,
         workspace: head.input.workspace,
         sessionId: head.sessionId,
         kind: head.input.kind,

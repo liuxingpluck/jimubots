@@ -258,6 +258,7 @@ export interface ReceiveMessageInput {
   readonly bot?: string;                               /** 指定机器人 id 或名称（新建默认首位，续聊默认沿用会话原机器人） */
   readonly text: string;                               /** 用户输入消息文本（携带附件时允许为空串） */
   readonly from?: string;                              /** 消息发送者标识 */
+  readonly channel?: MessageChannel;                   /** 可选服务端显式声明的真实传输渠道（防 R-01 伪造 from 绕过 A1） */
   readonly workspace?: string;                         /** 覆盖使用的工作区名称 */
   readonly sessionId?: string;                         /** 指定续聊会话 ID（省略则新建） */
   readonly kind?: BotSessionKind;                      /** 新建会话类型（front / background，默认 front） */
@@ -2596,7 +2597,11 @@ export class BotsService extends cordis.Service {
     }
 
     const sender = (input.from ?? 'anonymous').trim();
-    const messageChannel = resolveChannelFromSender(sender);
+    let messageChannel: MessageChannel = input.channel ?? resolveChannelFromSender(sender);
+    //G R-01：携带 HTTP 鉴权上下文（input.actor）且未显式声明内部渠道时强制视为 http，严禁借伪造 `from: "peer:..."` 绕过 A1 封口。
+    if (input.channel === undefined && input.actor !== undefined) {
+      messageChannel = 'http';
+    }
 
     let validatedMessageId: string | undefined;
     if (input.messageId !== undefined && input.messageId.trim().length > 0) {
@@ -2812,6 +2817,7 @@ export class BotsService extends cordis.Service {
         promptText: parsedDebugTag.promptText,        /** 剥离行内调试标签后送往模型的纯净文本 */
         traceDebugEnabled,                            /** 是否启用本轮全链路调试追踪 */
         sender,                                       /** 消息发送方标识 */
+        channel: messageChannel,                      /** 服务端核验后的真实传输渠道 */
         bot,                                          /** 生效机器人配置 */
         workspaceName: wsInfo.name,                   /** 已校验工作区名称 */
         hasExplicitWorkspace,                         /** 本轮是否显式覆盖了工作区参数 */
@@ -4618,6 +4624,7 @@ export class BotsService extends cordis.Service {
     readonly promptText: string;                         /** 剥离行内调试标签后送往大模型的纯净文本 */
     readonly traceDebugEnabled: boolean;                 /** 是否开启本轮行内全链路调试追踪 */
     readonly sender: string;                             /** 发送方标识 */
+    readonly channel?: MessageChannel;                   /** 可选服务端核验后的真实传输渠道 */
     readonly bot: BotConfig;                             /** 目标机器人配置 */
     readonly workspaceName: string;                      /** 已核验工作区名称 */
     readonly hasExplicitWorkspace: boolean;              /** 本轮是否显式覆盖了工作区参数 */
@@ -4635,7 +4642,7 @@ export class BotsService extends cordis.Service {
     readonly shouldAbort?: () => boolean;                /** 可选队列层轮次启动前中止检查回调 */
   }): Promise<ReceiveMessageResult> {
     const existingStored = await this.getSession(params.sessionId);
-    const messageChannel = resolveChannelFromSender(params.sender);
+    const messageChannel = params.channel ?? resolveChannelFromSender(params.sender);
     const messageId = params.messageId ?? `msg_${crypto.randomBytes(6).toString('hex')}`;
     if (params.shouldAbort?.() === true) {
       return {
