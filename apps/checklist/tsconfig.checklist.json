@@ -26,8 +26,10 @@
     "./ChecklistGuide.tsx",
     "./ChecklistImage.tsx",
     "./ChecklistNavRail.tsx",
+    "./ChecklistTopicModel.ts",
     "./ChecklistViewState.ts",
     "./DecisionCenter.tsx",
+    "./TopicBlocksView.tsx",
     "./TiptapBlockEditor.tsx",
     "./WorkerTokensModal.tsx",
     "./Build_Checklist.ts"

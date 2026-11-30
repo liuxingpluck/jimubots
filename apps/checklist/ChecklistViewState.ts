@@ -63,13 +63,14 @@ export interface FilterableChecklistItem {
   readonly updatedAt: number;                           /** 最近更新毫秒时间戳 */
 }
 
-/** 用户自定义保存的虚拟目录定义。 */
+/** 用户自定义保存的虚拟目录定义（同时兼容主题块总览的自定义标签主题）。 */
 export interface SavedVirtualView {
   readonly id: string;                /** 虚拟目录主键 ID */
   readonly name: string;              /** 虚拟目录显示名称 */
   readonly smartView?: SmartViewId;   /** 可选内置目录过滤条件 */
   readonly tags?: readonly string[];  /** 可选多选标签过滤条件（AND） */
   readonly searchQuery?: string;      /** 可选关键词搜索条件 */
+  readonly color?: string;            /** 可选主题块强调色（兼容主题块总览卡片） */
 }
 
 /** 标签云聚合统计单项。 */

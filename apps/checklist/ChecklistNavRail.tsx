@@ -163,12 +163,18 @@ function sanitizeSavedViewCandidate(candidate: unknown): SavedVirtualView | null
     searchQuery = rawRecord.searchQuery.trim();
   }
 
+  let color: string | undefined;
+  if (typeof rawRecord.color === 'string' && rawRecord.color.trim().length > 0) {
+    color = rawRecord.color.trim();
+  }
+
   return {
     id: rawId,
     name: rawName,
     smartView,
     tags,
     searchQuery,
+    color,
   };
 }
 
