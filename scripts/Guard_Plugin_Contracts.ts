@@ -462,6 +462,39 @@ function isTypeOnlyImportDeclaration(decl: ts.ImportDeclaration): boolean {
 }
 
 /**
+ * 判断一条 TypeScript `ExportDeclaration` 是否为纯类型重导出（`export type * from` / `export type { ... } from`）。
+ * @param decl AST 重导出声明节点。
+ * @returns 纯类型重导出返回 true，含运行时值重导出返回 false。
+ */
+function isTypeOnlyExportDeclaration(decl: ts.ExportDeclaration): boolean {
+  if (decl.isTypeOnly) return true;
+  if (decl.exportClause === undefined) return false;
+  if (!ts.isNamedExports(decl.exportClause)) return false;
+  if (decl.exportClause.elements.length === 0) return false;
+
+  return decl.exportClause.elements.every((spec) => spec.isTypeOnly);
+}
+
+/**
+ * 提取动态调用表达式（`import('...')` 或 `require('...')`）中的静态字符串路径字面量。
+ * @param callExpr AST 调用表达式节点。
+ * @returns 若属于静态字面量动态导入或 require，返回路径字面量；否则返回 undefined。
+ */
+function extractDynamicModuleSpecifier(callExpr: ts.CallExpression): string | undefined {
+  const isDynamicImport = callExpr.expression.kind === ts.SyntaxKind.ImportKeyword;
+  const isRequireCall = ts.isIdentifier(callExpr.expression) && callExpr.expression.text === 'require';
+  if (!isDynamicImport && !isRequireCall) return undefined;
+
+  const firstArg = callExpr.arguments[0];
+  if (firstArg === undefined) return undefined;
+
+  if (ts.isStringLiteral(firstArg) || ts.isNoSubstitutionTemplateLiteral(firstArg)) {
+    return firstArg.text;
+  }
+  return undefined;
+}
+
+/**
  * 判断相对仓库根路径是否落在插件允许的仓内外部导入白名单内（`src/types/`、`src/utils/`、四件套骨架及 Contract.ts）。
  * @param relRepoPath 相对仓库根的正斜杠路径。
  * @returns 命中允许白名单返回 true。
@@ -476,7 +509,7 @@ function isAllowedPluginExternalPath(relRepoPath: string): boolean {
 }
 
 /**
- * 扫描插件目录下所有 `.ts` 文件，提取全部跨插件相对导入与越出白名单的外部相对导入记录。
+ * 扫描插件目录下所有 `.ts` 文件，提取全部跨插件相对导入、重导出（G1）与动态导入/require（G2）记录。
  * @param repoRoot 仓库根目录绝对路径。
  * @param pluginsRoot `src/plugins` 目录绝对路径。
  * @param pluginDir 当前插件目录名。
@@ -497,54 +530,70 @@ function scanCrossPluginImports(
     const relFile = getRelPosixPath(repoRoot, absFile);
     const fileDir = path.dirname(absFile);
 
-    for (const stmt of sourceFile.statements) {
-      if (!ts.isImportDeclaration(stmt)) {
-        continue;
-      }
-      if (!ts.isStringLiteral(stmt.moduleSpecifier)) {
-        continue;
-      }
-
-      const specifier = stmt.moduleSpecifier.text;
-      if (!specifier.startsWith('.')) {
-        continue;
-      }
+    const recordSpecifier = (node: ts.Node, specifier: string, isTypeOnly: boolean): void => {
+      if (!specifier.startsWith('.')) return;
 
       const resolvedAbs = path.resolve(fileDir, specifier);
       const relFromPlugins = path.relative(pluginsRoot, resolvedAbs).split(path.sep).join('/');
-      const lineInfo = sourceFile.getLineAndCharacterOfPosition(stmt.getStart(sourceFile));
+      const lineInfo = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
 
-      //M 1. 目标落在 src/plugins/<other>/**：记录跨插件导入。
+      //M 1. 目标落在 src/plugins/<other>/**：记录跨插件导入或重导出。
       if (!relFromPlugins.startsWith('..') && relFromPlugins.includes('/')) {
         const targetPlugin = relFromPlugins.split('/')[0];
-        if (targetPlugin.length === 0 || targetPlugin === pluginDir) {
-          continue;
-        }
+        if (targetPlugin.length === 0 || targetPlugin === pluginDir) return;
+
         found.push({
           file: relFile,
           line: lineInfo.line + 1,
           specifier,
           targetPlugin,
-          isTypeOnly: isTypeOnlyImportDeclaration(stmt),
+          isTypeOnly,
         });
-        continue;
+        return;
       }
 
       //M 2. 目标落在插件目录之外：仅允许 src/types/、src/utils/、核心骨架与 src/plugins/Contract.ts。
       const relFromRepo = getRelPosixPath(repoRoot, resolvedAbs);
-      if (isAllowedPluginExternalPath(relFromRepo)) {
-        continue;
-      }
+      if (isAllowedPluginExternalPath(relFromRepo)) return;
 
       found.push({
         file: relFile,
         line: lineInfo.line + 1,
         specifier,
         targetPlugin: relFromRepo,
-        isTypeOnly: isTypeOnlyImportDeclaration(stmt),
+        isTypeOnly,
         isExternalDisallowed: true,
       });
-    }
+    };
+
+    const visitNode = (node: ts.Node): void => {
+      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+        recordSpecifier(node, node.moduleSpecifier.text, isTypeOnlyImportDeclaration(node));
+      }
+      if (
+        ts.isExportDeclaration(node)
+        && node.moduleSpecifier !== undefined
+        && ts.isStringLiteral(node.moduleSpecifier)
+      ) {
+        recordSpecifier(node, node.moduleSpecifier.text, isTypeOnlyExportDeclaration(node));
+      }
+      if (
+        ts.isImportEqualsDeclaration(node)
+        && ts.isExternalModuleReference(node.moduleReference)
+        && ts.isStringLiteral(node.moduleReference.expression)
+      ) {
+        recordSpecifier(node, node.moduleReference.expression.text, false);
+      }
+      if (ts.isCallExpression(node)) {
+        const dynamicSpec = extractDynamicModuleSpecifier(node);
+        if (dynamicSpec !== undefined) {
+          recordSpecifier(node, dynamicSpec, false);
+        }
+      }
+      ts.forEachChild(node, visitNode);
+    };
+
+    visitNode(sourceFile);
   }
   return found;
 }

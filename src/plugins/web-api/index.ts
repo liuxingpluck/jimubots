@@ -78,7 +78,7 @@ export const contract = {
       'plugins[web-api].sseHeartbeatMs',
     ],
     envVars: [],
-    tables: ['reply_acks', 'reply_ack_settings', 'messages', 'sessions', 'relay_messages'],
+    tables: ['reply_acks', 'reply_ack_settings', 'messages', 'sessions', 'relay_messages', 'relay_workers'],
     events: [
       'http/register',
       'config/reloaded',
@@ -87,6 +87,7 @@ export const contract = {
       'trace/record',
       'session/change',
       'relay/message-replied',
+      'relay/message-closed',
     ],
   },
   writes: {
@@ -1377,6 +1378,7 @@ class SseSessionStream {
   private readonly req: FastifyRequest;                                  /** 原始请求对象（用于监听 close） */
   private readonly reply: FastifyReply;                                  /** Fastify 响应对象（hijack 后直写 raw） */
   private readonly getTraceService: () => TraceService | undefined;      /** 按需获取可选 trace 服务 */
+  private readonly allowTrace: boolean;                                  /** T0 安全开关：guest 账号严禁推送 event: trace */
   private readonly onClosed: (stream: SseSessionStream) => void;         /** 清理注销回调 */
   private readonly onFrameSent: (() => void) | undefined;                /** 实际发出 SSE 数据帧时的统计回调 */
   private lastSentSeq: number;                                           /** 当前流已发出的最大 trace seq 游标 */
@@ -1400,6 +1402,7 @@ class SseSessionStream {
     readonly reply: FastifyReply;                                    /** Fastify 响应对象 */
     readonly afterSeq: number;                                       /** 断线续传起始游标 */
     readonly getTraceService: () => TraceService | undefined;        /** 可选 trace 服务访问器 */
+    readonly allowTrace?: boolean;                                   /** 是否允许推送 event: trace（guest 必须为 false） */
     readonly onClosed: (stream: SseSessionStream) => void;           /** 流关闭注销回调 */
     readonly onFrameSent?: () => void;                               /** 可选真实发送 SSE 帧计数回调 */
   }) {
@@ -1408,6 +1411,7 @@ class SseSessionStream {
     this.reply = params.reply;
     this.lastSentSeq = params.afterSeq;
     this.getTraceService = params.getTraceService;
+    this.allowTrace = params.allowTrace !== false;
     this.onClosed = params.onClosed;
     this.onFrameSent = params.onFrameSent;
     this.handleRawClose = (): void => {
@@ -1440,7 +1444,7 @@ class SseSessionStream {
     }, heartbeatMs);
     this.heartbeatTimer.unref();
 
-    if (this.getTraceService() !== undefined) {
+    if (this.allowTrace && this.getTraceService() !== undefined) {
       this.pollTimer = setInterval(() => {
         this.schedulePump();
       }, TRACE_FALLBACK_POLL_MS);
@@ -1476,7 +1480,7 @@ class SseSessionStream {
    * 调度一次异步串行 trace 增量拉取并推送给客户端（同流合并抖动、绝不并发重发）。
    */
   schedulePump(): void {
-    if (this.closed || this.finalizing || this.pumpQueued) return;
+    if (!this.allowTrace || this.closed || this.finalizing || this.pumpQueued) return;
     if (this.getTraceService() === undefined) return;
 
     this.pumpQueued = true;
@@ -1520,6 +1524,8 @@ class SseSessionStream {
 
     this.pumpTail = this.pumpTail
       .then(async () => {
+        if (!this.allowTrace) return;
+
         const traceService = this.getTraceService();
         if (traceService !== undefined && !this.closed) {
           await traceService.flush();
@@ -1575,6 +1581,8 @@ class SseSessionStream {
    * 按 `lastSentSeq` 增量拉取并发送全部尚未推送的 `TraceEventItem`（严格单调去重）。
    */
   private async drainTraceEvents(): Promise<void> {
+    if (!this.allowTrace) return;
+
     const traceService = this.getTraceService();
     if (traceService === undefined || this.closed) return;
 
@@ -1643,6 +1651,7 @@ export class WebApiService extends cordis.Service {
   private readonly sseHeartbeatMs: number;                                            /** SSE 心跳周期毫秒数 */
   private readonly asyncRuns = new Map<string, AsyncRunState>();                      /** sessionId -> 异步状态 */
   private readonly pendingRelayRuns = new Map<number, AsyncRunState>();               /** relayId -> 挂起状态 */
+  private readonly settledRelayRunIds = new Set<number>();                            /** C3/C4 已结清去重集合，杜绝双重递减 */
   private readonly sseStreamsBySession = new Map<string, Set<SseSessionStream>>();    /** sessionId -> 活跃 SSE 流 */
   private totalSseConnections = 0;                                                    /** 累计 SSE 连接数 */
   private totalSseFramesSent = 0;                                                     /** 累计 SSE 推送帧数 */
@@ -1715,6 +1724,12 @@ export class WebApiService extends cordis.Service {
       this.handleRelayMessageReplied(repliedMessage);
     });
 
+    ctx.on('relay/message-closed', (closedMessage: RelayMessageRecord) => {
+      if (this.disposed) return;
+
+      this.handleRelayMessageClosed(closedMessage);
+    });
+
     ctx.effect(() => {
       return () => {
         this.dispose();
@@ -1775,6 +1790,7 @@ export class WebApiService extends cordis.Service {
     this.disposed = true;
     this.closeAllSseStreams();
     this.pendingRelayRuns.clear();
+    this.settledRelayRunIds.clear();
     this.asyncRuns.clear();
   }
 
@@ -1872,10 +1888,13 @@ export class WebApiService extends cordis.Service {
       }
     });
 
-    //M 2. POST /api/message：收消息并经 bots + sessions 四关口闭环持久化（受 SEC-01 保护，16MB 上限支持截图附件）。
+    //M 2. POST /api/message：收消息并经 bots + sessions 四关口闭环持久化（受 SEC-01 P0-1 归属与工作区白名单保护）。
     app.post('/api/message', { bodyLimit: MESSAGE_ROUTE_BODY_LIMIT }, async (req, reply) => {
       const requestAuth = server.getRequestAuth(req);
       security.requireVerified(requestAuth);
+      if (requestAuth.role === 'worker_relay') {
+        throw new security.SecurityError('SEC-01', 403, 'worker_relay 令牌无权调用对话接口');
+      }
 
       const parsedBody = parseMessageBody(req.body);
       if (!parsedBody.ok) {
@@ -1885,6 +1904,57 @@ export class WebApiService extends cordis.Service {
 
       const payload = parsedBody.value;
       const serverOwner = buildSessionOwnerFromAuth(requestAuth);
+
+      //G P0-1 入口预检：若指定续聊已有会话，先校验会话归属与工作区权限，阻断跨租户会话劫持。
+      const requestedSid = payload.sessionId?.trim() ?? '';
+      let existingStoredForSync: StoredSessionRecord | undefined;
+      let memSessionForSync: Session | undefined;
+      let existingAsyncForSync: AsyncRunState | undefined;
+      if (requestedSid.length > 0) {
+        existingStoredForSync = await this.ctx.bots.getSession(requestedSid);
+        memSessionForSync = this.ctx.sessions.get(requestedSid);
+        existingAsyncForSync = this.asyncRuns.get(requestedSid);
+        if (
+          existingStoredForSync !== undefined
+          || memSessionForSync !== undefined
+          || existingAsyncForSync !== undefined
+          || requestedSid.startsWith('peer_')
+        ) {
+          this.assertTenantSessionAccess({
+            auth: requestAuth,
+            sessionId: requestedSid,
+            storedSession: existingStoredForSync,
+            memSession: memSessionForSync,
+            asyncRun: existingAsyncForSync,
+          });
+        }
+      }
+
+      //G P0-1 入口工作区白名单预检：无论显式传 workspace 还是沿用机器人默认工作区均受 allowedWorkspaces 约束。
+      let syncBotLookup = payload.bot;
+      if (syncBotLookup === undefined && existingStoredForSync !== undefined) {
+        syncBotLookup = existingStoredForSync.botId;
+      }
+      if (syncBotLookup === undefined && existingAsyncForSync !== undefined) {
+        syncBotLookup = existingAsyncForSync.botId;
+      }
+      const previewBot = this.ctx.bots.getBot(syncBotLookup);
+      let previewWs = payload.workspace?.trim() ?? '';
+      if (previewWs.length === 0) {
+        previewWs = this.resolveSessionWorkspace(existingStoredForSync, memSessionForSync, existingAsyncForSync);
+      }
+      if (previewWs.length === 0 && previewBot !== undefined) {
+        previewWs = previewBot.workspace.trim();
+      }
+      const hasAllowedWorkspaceLimit =
+        requestAuth.allowedWorkspaces !== undefined && requestAuth.allowedWorkspaces.length > 0;
+      if (previewWs.length > 0 || hasAllowedWorkspaceLimit) {
+        sessionExportMod.assertWorkspaceAllowedForAuth({
+          auth: requestAuth,
+          workspace: previewWs,
+        });
+      }
+
       //M 调度机器人收消息并持久化全链路记录；SecurityError 交由统一错误处理器映射状态码。
       try {
         const result = await this.ctx.bots.receiveMessage({
@@ -1901,6 +1971,7 @@ export class WebApiService extends cordis.Service {
           debug: payload.debug,                      /** 可选单轮开启全链路事件轨迹调试录制 */
           traceEnabled: payload.traceEnabled,        /** 可选新建会话时直接持久化开启调试录制 */
           owner: serverOwner,                        /** 服务端依据 requestAuth 强制写入的只读会话归属信息 */
+          actor: requestAuth,                        /** 服务端鉴权上下文（服务层纵深校验归属与工作区边界） */
         });
         await reply.code(200).send(result);
       } catch (error: unknown) {
@@ -1915,6 +1986,9 @@ export class WebApiService extends cordis.Service {
     app.post('/api/message/async', { bodyLimit: MESSAGE_ROUTE_BODY_LIMIT }, async (req, reply) => {
       const requestAuth = server.getRequestAuth(req);
       security.requireVerified(requestAuth);
+      if (requestAuth.role === 'worker_relay') {
+        throw new security.SecurityError('SEC-01', 403, 'worker_relay 令牌无权调用异步对话接口');
+      }
       if (this.disposed) {
         await reply.code(503).send({ ok: false, error: 'service_disposed' });
         return;
@@ -1948,6 +2022,16 @@ export class WebApiService extends cordis.Service {
       }
       if (existingKind === 'guest' || targetSessionId.startsWith('peer_')) {
         throw new security.SecurityError('SEC-01', 403, 'PeerApi 访客隔离会话禁止经常规异步对话接口续聊');
+      }
+      //G P0-1：续聊已有会话前必须通过多租户归属与工作区校验，阻断跨租户会话劫持。
+      if (existingStored !== undefined || memSession !== undefined || existingAsync !== undefined) {
+        this.assertTenantSessionAccess({
+          auth: requestAuth,
+          sessionId: targetSessionId,
+          storedSession: existingStored,
+          memSession,
+          asyncRun: existingAsync,
+        });
       }
       if (payload.kind !== undefined && existingKind !== undefined && payload.kind !== existingKind) {
         await reply.code(400).send({
@@ -1987,6 +2071,11 @@ export class WebApiService extends cordis.Service {
       }
 
       const wsName = (payload.workspace ?? defaultWs).trim();
+      //G P0-1：先校验目标工作区是否在调用者 allowedWorkspaces 白名单内（403），再校验工作区登记存在性。
+      sessionExportMod.assertWorkspaceAllowedForAuth({
+        auth: requestAuth,
+        workspace: wsName,
+      });
       const wsInfo = this.ctx.workspaces.getWorkspace(wsName);
       if (wsInfo === undefined) {
         throw new security.SecurityError('SEC-03', 404, `未登记的工作区：${wsName}`);
@@ -2027,6 +2116,7 @@ export class WebApiService extends cordis.Service {
         debug: payload.debug,
         traceEnabled: payload.traceEnabled,
         owner: serverOwner,
+        actor: requestAuth,
       });
 
       await reply.code(202).send({
@@ -2039,7 +2129,7 @@ export class WebApiService extends cordis.Service {
       });
     });
 
-    //M 3. GET /api/messages/:id：按 ID 异步查询持久化消息、回复与工具执行记录（受 SEC-01 保护）。
+    //M 3. GET /api/messages/:id：按 ID 异步查询持久化消息、回复与工具执行记录（受 SEC-01 P0-1 租户隔离保护）。
     app.get<{ Params: { id: string } }>('/api/messages/:id', async (req, reply) => {
       const requestAuth = server.getRequestAuth(req);
       security.requireVerified(requestAuth);
@@ -2049,10 +2139,15 @@ export class WebApiService extends cordis.Service {
         return;
       }
       const parentSession = await this.ctx.bots.getSession(record.sessionId);
-      this.assertGuestSessionAccessAllowed({
+      const memSession = this.ctx.sessions.get(record.sessionId);
+      const asyncRun = this.asyncRuns.get(record.sessionId);
+      this.assertTenantSessionAccess({
         auth: requestAuth,
         sessionId: record.sessionId,
-        storedKind: parentSession?.kind,
+        storedSession: parentSession,
+        memSession,
+        asyncRun,
+        fallbackWorkspace: record.workspace,
       });
       await reply.code(200).send({
         ok: true,           /** 查询成功标志 */
@@ -2060,10 +2155,13 @@ export class WebApiService extends cordis.Service {
       });
     });
 
-    //M 3b. GET /api/sessions：跨端查询持久化与运行中会话列表（默认排除 guest 访客会话，仅 boss_admin 显式传 ?kind=guest 可查）。
+    //M 3b. GET /api/sessions：跨端查询持久化与运行中会话列表（P0-1：按鉴权身份严格过滤可见会话）。
     app.get('/api/sessions', async (req, reply) => {
       const requestAuth = server.getRequestAuth(req);
       security.requireVerified(requestAuth);
+      if (requestAuth.role === 'worker_relay') {
+        throw new security.SecurityError('SEC-01', 403, 'worker_relay 令牌无权查询会话列表');
+      }
       const parsedQuery = parseSessionsListQuery(req.query);
       if (!parsedQuery.ok) {
         await reply.code(400).send({ ok: false, error: parsedQuery.error });
@@ -2075,12 +2173,17 @@ export class WebApiService extends cordis.Service {
         security.requireBossAdmin(requestAuth);
       }
 
+      let dbQueryLimit = filter.limit;
+      if (requestAuth.role !== 'boss_admin') {
+        dbQueryLimit = MAX_SESSIONS_LIST_LIMIT;
+      }
+
       const storedSessions = await this.ctx.bots.listSessions({
         botId: filter.botId,
         workspace: filter.workspace,
         kind: filter.kind,
         excludeGuest: filter.kind !== 'guest',
-        limit: filter.limit,
+        limit: dbQueryLimit,
       });
 
       const summaryMap = new Map<string, SessionListSummaryItem>();
@@ -2090,6 +2193,17 @@ export class WebApiService extends cordis.Service {
         }
         const memSession = this.ctx.sessions.get(stored.id);
         const asyncRun = this.asyncRuns.get(stored.id);
+        if (
+          !this.isTenantSessionVisible({
+            auth: requestAuth,
+            sessionId: stored.id,
+            storedSession: stored,
+            memSession,
+            asyncRun,
+          })
+        ) {
+          continue;
+        }
         let liveState = stored.state;
         if (memSession?.row.state === 'running' || (asyncRun !== undefined && asyncRun.activeCount > 0)) {
           liveState = 'running';
@@ -2116,7 +2230,7 @@ export class WebApiService extends cordis.Service {
         });
       }
 
-      //M 补齐刚通过 /api/message/async 受理但尚未完成首次落库的活跃会话，确保跨端立刻可见。
+      //M 补齐刚通过 /api/message/async 受理但尚未完成首次落库的活跃会话，确保跨端立刻可见（同样受 P0-1 过滤）。
       for (const asyncRun of this.asyncRuns.values()) {
         if (summaryMap.has(asyncRun.sessionId)) {
           continue;
@@ -2134,6 +2248,16 @@ export class WebApiService extends cordis.Service {
           continue;
         }
         const memSession = this.ctx.sessions.get(asyncRun.sessionId);
+        if (
+          !this.isTenantSessionVisible({
+            auth: requestAuth,
+            sessionId: asyncRun.sessionId,
+            memSession,
+            asyncRun,
+          })
+        ) {
+          continue;
+        }
         const relayPending = readRelayPendingFromSessions(memSession, undefined);
         let asyncLiveState: SessionState = memSession?.row.state ?? asyncRun.status;
         if (asyncRun.activeCount > 0) {
@@ -2170,7 +2294,7 @@ export class WebApiService extends cordis.Service {
       });
     });
 
-    //M 4. GET /api/sessions/:id：按 ID 异步查询持久化会话轨迹与状态（guest 会话强制 boss_admin）。
+    //M 4. GET /api/sessions/:id：按 ID 异步查询持久化会话轨迹与状态（P0-1 Fail-Closed 多租户校验）。
     app.get<{ Params: { id: string } }>('/api/sessions/:id', async (req, reply) => {
       const requestAuth = server.getRequestAuth(req);
       security.requireVerified(requestAuth);
@@ -2178,12 +2302,19 @@ export class WebApiService extends cordis.Service {
       const record = await this.ctx.bots.getSession(sessionId);
       const memSession = this.ctx.sessions.get(sessionId);
       const asyncRun = this.asyncRuns.get(sessionId);
-      this.assertGuestSessionAccessAllowed({
+      if (record === undefined && memSession === undefined && asyncRun === undefined) {
+        if (sessionId.trim().startsWith('peer_') && requestAuth.role !== 'boss_admin') {
+          security.requireBossAdmin(requestAuth);
+        }
+        await reply.code(404).send({ ok: false, error: 'session_not_found' });
+        return;
+      }
+      this.assertTenantSessionAccess({
         auth: requestAuth,
         sessionId,
-        storedKind: record?.kind,
-        memKind: memSession?.row.kind,
-        asyncKind: asyncRun?.kind,
+        storedSession: record,
+        memSession,
+        asyncRun,
       });
 
       if (record !== undefined) {
@@ -2351,13 +2482,24 @@ export class WebApiService extends cordis.Service {
       const storedSession = await this.ctx.bots.getSession(sessionId);
       const memSession = this.ctx.sessions.get(sessionId);
       const asyncRun = this.asyncRuns.get(sessionId);
-      this.assertGuestSessionAccessAllowed({
-        auth: requestAuth,
-        sessionId,
-        storedKind: storedSession?.kind,
-        memKind: memSession?.row.kind,
-        asyncKind: asyncRun?.kind,
-      });
+      if (storedSession === undefined && memSession === undefined && asyncRun === undefined) {
+        if (sessionId.startsWith('peer_') && requestAuth.role !== 'boss_admin') {
+          security.requireBossAdmin(requestAuth);
+        }
+        if (requestAuth.role !== 'boss_admin') {
+          await reply.code(404).send({ ok: false, error: 'session_not_found' });
+          return;
+        }
+      }
+      if (storedSession !== undefined || memSession !== undefined || asyncRun !== undefined) {
+        this.assertTenantSessionAccess({
+          auth: requestAuth,
+          sessionId,
+          storedSession,
+          memSession,
+          asyncRun,
+        });
+      }
       const messages = await this.ctx.bots.listSessionMessages(sessionId);
       if (
         storedSession === undefined
@@ -2389,10 +2531,13 @@ export class WebApiService extends cordis.Service {
       });
     });
 
-    //M 4b. GET /api/sessions/:id/events：实时 SSE 事件流（受 SEC-01 保护，guest 会话强制 boss_admin）。
+    //M 4b. GET /api/sessions/:id/events：实时 SSE 事件流（受 SEC-01 P0-1 归属隔离与 T0 guest 禁推 trace 保护）。
     app.get<{ Params: { id: string } }>('/api/sessions/:id/events', async (req, reply) => {
       const requestAuth = server.getRequestAuth(req);
       security.requireVerified(requestAuth);
+      if (requestAuth.role === 'worker_relay') {
+        throw new security.SecurityError('SEC-01', 403, 'worker_relay 令牌无权订阅会话 SSE 流');
+      }
       if (this.disposed) {
         await reply.code(503).send({ ok: false, error: 'service_disposed' });
         return;
@@ -2413,17 +2558,25 @@ export class WebApiService extends cordis.Service {
       const storedSession = await this.ctx.bots.getSession(sessionId);
       const memSession = this.ctx.sessions.get(sessionId);
       const asyncRun = this.asyncRuns.get(sessionId);
-      this.assertGuestSessionAccessAllowed({
-        auth: requestAuth,
-        sessionId,
-        storedKind: storedSession?.kind,
-        memKind: memSession?.row.kind,
-        asyncKind: asyncRun?.kind,
-      });
+      if (storedSession === undefined && memSession === undefined && asyncRun === undefined) {
+        if (sessionId.startsWith('peer_') && requestAuth.role !== 'boss_admin') {
+          security.requireBossAdmin(requestAuth);
+        }
+      }
+      if (storedSession !== undefined || memSession !== undefined || asyncRun !== undefined) {
+        this.assertTenantSessionAccess({
+          auth: requestAuth,
+          sessionId,
+          storedSession,
+          memSession,
+          asyncRun,
+        });
+      }
       const traceService = this.getTraceService();
       let hasTraceHistory = false;
       if (
-        storedSession === undefined
+        requestAuth.role === 'boss_admin'
+        && storedSession === undefined
         && memSession === undefined
         && asyncRun === undefined
         && traceService !== undefined
@@ -2437,6 +2590,9 @@ export class WebApiService extends cordis.Service {
         return;
       }
 
+      //G T0 核心修复：严禁向 guest 角色推送 event: trace（含 blobHash 与内部执行轨迹）。
+      const allowTraceFrames = requestAuth.role !== 'guest';
+
       //M 建立并接管 SSE 长连接流：先排空历史增量 seq，再按实时状态推进或直接终结。
       const stream = new SseSessionStream({
         sessionId,
@@ -2444,6 +2600,7 @@ export class WebApiService extends cordis.Service {
         reply,
         afterSeq: parsedCursor.afterSeq,
         getTraceService: () => this.getTraceService(),
+        allowTrace: allowTraceFrames,
         onClosed: (closedStream) => {
           this.unregisterStream(closedStream);
         },
@@ -2462,13 +2619,18 @@ export class WebApiService extends cordis.Service {
       }
 
       stream.sendSessionEvent(snapshot.sessionPayload, false);
-      stream.schedulePump();
+      if (allowTraceFrames) {
+        stream.schedulePump();
+      }
     });
 
-    //M 4c. POST /api/sessions/:id/stop：停止运行中会话并安全级联中止其活跃蜂群批次（guest 会话强制 boss_admin）。
+    //M 4c. POST /api/sessions/:id/stop：停止运行中会话、级联中止活跃蜂群并清理卡死 Relay 挂单（P0-1 + C6）。
     app.post<{ Params: { id: string } }>('/api/sessions/:id/stop', async (req, reply) => {
       const requestAuth = server.getRequestAuth(req);
       security.requireVerified(requestAuth);
+      if (requestAuth.role === 'worker_relay') {
+        throw new security.SecurityError('SEC-01', 403, 'worker_relay 令牌无权中止会话');
+      }
       const sessionId = req.params.id.trim();
       if (sessionId.length === 0) {
         await reply.code(400).send({ ok: false, error: '会话 ID 不能为空' });
@@ -2483,33 +2645,95 @@ export class WebApiService extends cordis.Service {
       const memSession = this.ctx.sessions.get(sessionId);
       const storedSession = await this.ctx.bots.getSession(sessionId);
       const asyncRun = this.asyncRuns.get(sessionId);
-      this.assertGuestSessionAccessAllowed({
-        auth: requestAuth,
-        sessionId,
-        storedKind: storedSession?.kind,
-        memKind: memSession?.row.kind,
-        asyncKind: asyncRun?.kind,
-      });
       if (memSession === undefined && storedSession === undefined && asyncRun === undefined) {
+        if (sessionId.startsWith('peer_') && requestAuth.role !== 'boss_admin') {
+          security.requireBossAdmin(requestAuth);
+        }
         await reply.code(404).send({ ok: false, error: 'session_not_found' });
         return;
       }
+      this.assertTenantSessionAccess({
+        auth: requestAuth,
+        sessionId,
+        storedSession,
+        memSession,
+        asyncRun,
+      });
 
       let stopped = false;
-      const isMemRunning = memSession !== undefined && memSession.row.state === 'running';
-      const isAsyncRunning = asyncRun !== undefined && asyncRun.activeCount > 0;
+      const isMemRunningBefore = memSession !== undefined && memSession.row.state === 'running';
+      const isAsyncRunningBefore = asyncRun !== undefined && asyncRun.activeCount > 0;
 
-      if (isMemRunning) {
+      //G C6 修复：清理该会话名下全部挂起的 pendingRelayRuns 与数据库 pending 协同消息，避免会话永久卡死在 running。
+      const clearedPendingRelayIds: number[] = [];
+      for (const [relayMsgId, linkedRun] of [...this.pendingRelayRuns.entries()]) {
+        if (linkedRun.sessionId === sessionId) {
+          if (this.trySettlePendingRelayRun(relayMsgId) !== undefined) {
+            clearedPendingRelayIds.push(relayMsgId);
+          }
+        }
+      }
+      const relaySvc = this.ctx.get('relay');
+      let dbClosedRelayCount = 0;
+      if (relaySvc !== undefined) {
+        try {
+          const dbClosedIds = await relaySvc.closePendingMessagesForSession({
+            sessionId,
+            closeNote: stopReason,
+          });
+          dbClosedRelayCount = dbClosedIds.length;
+          for (const closedId of dbClosedIds) {
+            this.markRelayRunSettled(closedId);
+          }
+          if (dbClosedIds.length > 0) {
+            stopped = true;
+          }
+        } catch {
+          //G 忽略单个 relay 关单异常，继续完成本地会话停止与计数回收。
+        }
+      }
+      const hadRelayPending =
+        clearedPendingRelayIds.length > 0
+        || dbClosedRelayCount > 0
+        || memSession?.getMeta<unknown>('relayPending') !== undefined
+        || storedSession?.meta?.relayPending !== undefined;
+      if (memSession !== undefined && Object.hasOwn(memSession.row.meta, 'relayPending')) {
+        delete memSession.row.meta.relayPending;
+      }
+      if (hadRelayPending) {
+        try {
+          await this.ctx.bots.clearSessionRelayPending({
+            sessionId,
+            nextState: 'stopped',
+          });
+        } catch {
+          //G 忽略清理异常，继续完成停止响应。
+        }
+      }
+
+      if (asyncRun !== undefined && clearedPendingRelayIds.length > 0) {
+        asyncRun.activeCount = Math.max(0, asyncRun.activeCount - clearedPendingRelayIds.length);
+        asyncRun.updatedAt = Date.now();
+      }
+
+      const isMemStillRunning = memSession !== undefined && memSession.row.state === 'running';
+      if (isMemStillRunning) {
         memSession.stop(stopReason);
         stopped = true;
       }
-      if (!isMemRunning && isAsyncRunning) {
-        if (memSession !== undefined) {
+      if (!isMemStillRunning && (isMemRunningBefore || isAsyncRunningBefore || hadRelayPending)) {
+        if (memSession !== undefined && memSession.row.state !== 'stopped') {
           memSession.stop(stopReason);
         }
-        asyncRun.status = 'stopped';
-        asyncRun.updatedAt = Date.now();
+        if (asyncRun !== undefined) {
+          asyncRun.activeCount = 0;
+          asyncRun.status = 'stopped';
+          asyncRun.updatedAt = Date.now();
+        }
         stopped = true;
+        if (!this.disposed) {
+          await this.finalizeStreamsForSession(sessionId);
+        }
       }
 
       //M 若已挂载 swarm 插件且该会话名下存在运行中蜂群批次，安全触发级联中止并释放工作区锁。
@@ -2563,17 +2787,20 @@ export class WebApiService extends cordis.Service {
       const memSession = this.ctx.sessions.get(sessionId);
       const storedSession = await this.ctx.bots.getSession(sessionId);
       const asyncRun = this.asyncRuns.get(sessionId);
-      this.assertGuestSessionAccessAllowed({
-        auth: requestAuth,
-        sessionId,
-        storedKind: storedSession?.kind,
-        memKind: memSession?.row.kind,
-        asyncKind: asyncRun?.kind,
-      });
       if (memSession === undefined && storedSession === undefined && asyncRun === undefined) {
+        if (sessionId.startsWith('peer_') && requestAuth.role !== 'boss_admin') {
+          security.requireBossAdmin(requestAuth);
+        }
         await reply.code(404).send({ ok: false, error: 'session_not_found' });
         return;
       }
+      this.assertTenantSessionAccess({
+        auth: requestAuth,
+        sessionId,
+        storedSession,
+        memSession,
+        asyncRun,
+      });
 
       const traceService = this.getTraceService();
       let enabled = false;
@@ -2613,17 +2840,20 @@ export class WebApiService extends cordis.Service {
       const memSession = this.ctx.sessions.get(sessionId);
       const storedSession = await this.ctx.bots.getSession(sessionId);
       const asyncRun = this.asyncRuns.get(sessionId);
-      this.assertGuestSessionAccessAllowed({
-        auth: requestAuth,
-        sessionId,
-        storedKind: storedSession?.kind,
-        memKind: memSession?.row.kind,
-        asyncKind: asyncRun?.kind,
-      });
       if (memSession === undefined && storedSession === undefined && asyncRun === undefined) {
+        if (sessionId.startsWith('peer_') && requestAuth.role !== 'boss_admin') {
+          security.requireBossAdmin(requestAuth);
+        }
         await reply.code(404).send({ ok: false, error: 'session_not_found' });
         return;
       }
+      this.assertTenantSessionAccess({
+        auth: requestAuth,
+        sessionId,
+        storedSession,
+        memSession,
+        asyncRun,
+      });
 
       const enabled = req.body.enabled;
       const updateResult = await this.ctx.bots.setSessionTraceEnabled({ sessionId, enabled });
@@ -2896,24 +3126,151 @@ export class WebApiService extends cordis.Service {
   }
 
   /**
-   * 校验访客隔离会话访问权限：当目标会话为 `guest` 或 `peer_*` 时强制 `boss_admin`，禁止 `member` / `guest` 账号越权读取。
-   * @param input 鉴权上下文、会话 ID 与可选持久化/内存/异步记录会话类型。
+   * 合并持久化记录、内存会话与异步受理记录中的元数据字典（供多租户归属与工作区校验使用）。
+   * @param storedSession 可选数据库持久化会话记录。
+   * @param memSession 可选内存会话实例。
+   * @param asyncRun 可选异步受理记录。
+   * @returns 合并后的只读会话元数据对象。
    */
-  private assertGuestSessionAccessAllowed(input: {
-    readonly auth: security.AuthContext;     /** 当前请求的鉴权上下文 */
-    readonly sessionId: string;              /** 目标会话 ID */
-    readonly storedKind?: BotSessionKind;    /** 数据库记录会话类型 */
-    readonly memKind?: string;               /** 内存会话类型 */
-    readonly asyncKind?: BotSessionKind;     /** 异步受理记录会话类型 */
-  }): void {
-    const isGuestSession =
-      input.storedKind === 'guest'
-      || input.memKind === 'guest'
-      || input.asyncKind === 'guest'
-      || input.sessionId.trim().startsWith('peer_');
-    if (isGuestSession) {
-      security.requireBossAdmin(input.auth);
+  private mergeSessionMetaForAccess(
+    storedSession?: StoredSessionRecord,
+    memSession?: Session,
+    asyncRun?: AsyncRunState,
+  ): Record<string, unknown> {
+    const merged: Record<string, unknown> = {
+      ...(memSession?.row.meta ?? {}),
+      ...(storedSession?.meta ?? {}),
+    };
+    const asyncOwner = asyncRun?.owner;
+    if (asyncOwner !== undefined) {
+      const hasOwner =
+        Object.hasOwn(merged, 'ownerUserId')
+        || Object.hasOwn(merged, 'ownerUsername')
+        || Object.hasOwn(merged, 'ownerRole');
+      if (!hasOwner) {
+        if (asyncOwner.ownerUserId !== undefined) {
+          merged.ownerUserId = asyncOwner.ownerUserId;
+        }
+        if (asyncOwner.ownerUsername !== undefined) {
+          merged.ownerUsername = asyncOwner.ownerUsername;
+        }
+        if (asyncOwner.ownerRole !== undefined) {
+          merged.ownerRole = asyncOwner.ownerRole;
+        }
+      }
     }
+    return merged;
+  }
+
+  /**
+   * 从持久化记录、内存会话与异步受理记录推导目标会话所属工作区名。
+   * @param storedSession 可选数据库持久化会话记录。
+   * @param memSession 可选内存会话实例。
+   * @param asyncRun 可选异步受理记录。
+   * @param fallbackWorkspace 可选兜底工作区名。
+   * @returns 工作区名或空串。
+   */
+  private resolveSessionWorkspace(
+    storedSession?: StoredSessionRecord,
+    memSession?: Session,
+    asyncRun?: AsyncRunState,
+    fallbackWorkspace?: string,
+  ): string {
+    const memWs = memSession?.getMeta<unknown>('workspace');
+    if (typeof memWs === 'string' && memWs.trim().length > 0) return memWs.trim();
+
+    if (typeof storedSession?.meta?.workspace === 'string' && storedSession.meta.workspace.trim().length > 0) {
+      return storedSession.meta.workspace.trim();
+    }
+    if (storedSession !== undefined && storedSession.workspace.trim().length > 0) {
+      return storedSession.workspace.trim();
+    }
+    if (asyncRun !== undefined && asyncRun.workspace.trim().length > 0) {
+      return asyncRun.workspace.trim();
+    }
+    return (fallbackWorkspace ?? '').trim();
+  }
+
+  /**
+   * 执行统一 P0-1 Fail-Closed 多租户会话访问校验（复用 `SessionExport.assertSessionAccessAllowed`）。
+   * @param input 鉴权上下文、会话 ID 与可选持久化/内存/异步记录（`#783` 单对象入参）。
+   */
+  private assertTenantSessionAccess(input: {
+    readonly auth: security.AuthContext;             /** 当前请求的 SEC-01 鉴权上下文 */
+    readonly sessionId: string;                      /** 目标会话主键 ID */
+    readonly storedSession?: StoredSessionRecord;    /** 可选持久化会话记录 */
+    readonly memSession?: Session;                   /** 可选内存会话实例 */
+    readonly asyncRun?: AsyncRunState;               /** 可选异步受理追踪记录 */
+    readonly fallbackWorkspace?: string;             /** 可选兜底工作区名称 */
+  }): void {
+    const mergedMeta = this.mergeSessionMetaForAccess(input.storedSession, input.memSession, input.asyncRun);
+    const workspace = this.resolveSessionWorkspace(
+      input.storedSession,
+      input.memSession,
+      input.asyncRun,
+      input.fallbackWorkspace,
+    );
+    sessionExportMod.assertSessionAccessAllowed({
+      auth: input.auth,
+      sessionId: input.sessionId,
+      storedKind: input.storedSession?.kind,
+      memKind: input.memSession?.row.kind,
+      asyncKind: input.asyncRun?.kind,
+      workspace,
+      sessionMeta: mergedMeta,
+    });
+  }
+
+  /**
+   * 以布尔方式判定目标会话对当前鉴权上下文是否可见（供 `GET /api/sessions` 列表过滤使用）。
+   * @param input 鉴权上下文、会话 ID 与可选持久化/内存/异步记录。
+   * @returns 可见返回 true。
+   */
+  private isTenantSessionVisible(input: {
+    readonly auth: security.AuthContext;             /** 当前请求的 SEC-01 鉴权上下文 */
+    readonly sessionId: string;                      /** 目标会话主键 ID */
+    readonly storedSession?: StoredSessionRecord;    /** 可选持久化会话记录 */
+    readonly memSession?: Session;                   /** 可选内存会话实例 */
+    readonly asyncRun?: AsyncRunState;               /** 可选异步受理追踪记录 */
+  }): boolean {
+    try {
+      this.assertTenantSessionAccess(input);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 将指定 Relay 消息 ID 记入有界已结清集合（C3/C4 去重守卫，最多保留 5000 条防内存增长）。
+   * @param relayMessageId 协同消息整数 ID。
+   */
+  private markRelayRunSettled(relayMessageId: number): void {
+    this.settledRelayRunIds.add(relayMessageId);
+    if (this.settledRelayRunIds.size > 5000) {
+      const oldest = this.settledRelayRunIds.values().next().value;
+      if (oldest !== undefined) {
+        this.settledRelayRunIds.delete(oldest);
+      }
+    }
+  }
+
+  /**
+   * 原子认领并结清一条挂起中的 Relay 异步追踪（C3/C4 核心不变量：同一 relayMessageId 最多返回一次非空 runState）。
+   * @param relayMessageId 协同消息整数 ID。
+   * @returns 首次认领成功时返回对应的 AsyncRunState；已被其他路径结清或未登记返回 undefined。
+   */
+  private trySettlePendingRelayRun(relayMessageId: number): AsyncRunState | undefined {
+    if (this.settledRelayRunIds.has(relayMessageId)) {
+      this.pendingRelayRuns.delete(relayMessageId);
+      return undefined;
+    }
+    const runState = this.pendingRelayRuns.get(relayMessageId);
+    if (runState === undefined) return undefined;
+
+    this.pendingRelayRuns.delete(relayMessageId);
+    this.markRelayRunSettled(relayMessageId);
+    return runState;
   }
 
   /**
@@ -3002,7 +3359,10 @@ export class WebApiService extends cordis.Service {
    * @param runState 异步受理状态引用。
    * @param input 传给 bots.receiveMessage 的单对象参数。
    */
-  private async executeAsyncMessage(runState: AsyncRunState, input: ReceiveMessageInput): Promise<void> {
+  private async executeAsyncMessage(
+    runState: AsyncRunState,
+    input: ReceiveMessageInput & { readonly actor?: security.AuthContext },
+  ): Promise<void> {
     let handedOffToRelay = false;
     let turnTerminalState: SessionState = 'done';
     try {
@@ -3015,27 +3375,47 @@ export class WebApiService extends cordis.Service {
       runState.updatedAt = Date.now();
 
       if (result.status === 'running' && result.relayMessageId !== undefined) {
+        const relayMsgId = result.relayMessageId;
         //M 先同步登记 pendingRelayRuns 再核查状态，避免并发 replyMessage 错过通知。
-        this.pendingRelayRuns.set(result.relayMessageId, runState);
+        if (!this.settledRelayRunIds.has(relayMsgId)) {
+          this.pendingRelayRuns.set(relayMsgId, runState);
+        }
         const relaySvc = this.ctx.get('relay');
-        const currentRelay = await relaySvc?.getMessage({ id: result.relayMessageId });
+        const currentRelay = await relaySvc?.getMessage({ id: relayMsgId });
         if (this.disposed) return;
 
-        if (currentRelay !== undefined && currentRelay.state === 'replied') {
-          this.pendingRelayRuns.delete(result.relayMessageId);
-          turnTerminalState = 'done';
-          runState.lastResult = {
-            ...result,
-            ok: true,
-            status: 'done',
-            reply: currentRelay.replyText ?? '',
-            steps: Math.max(1, result.steps),
-          };
-          runState.updatedAt = Date.now();
-        }
         if (currentRelay === undefined || currentRelay.state === 'pending') {
-          handedOffToRelay = true;
-          runState.status = 'running';
+          if (this.pendingRelayRuns.has(relayMsgId) && !this.settledRelayRunIds.has(relayMsgId)) {
+            handedOffToRelay = true;
+            runState.status = 'running';
+          }
+          if (!this.pendingRelayRuns.has(relayMsgId) || this.settledRelayRunIds.has(relayMsgId)) {
+            //G C3 修复：await 期间已被事件处理器或 stop 认领并扣减 activeCount，跳过 finally 再次递减。
+            handedOffToRelay = true;
+          }
+        }
+        if (currentRelay !== undefined && currentRelay.state !== 'pending') {
+          //G C3 + C4 修复：只要 state !== 'pending'（replied 或 closed），均经 trySettlePendingRelayRun 原子认领；
+          //G 若返回 undefined 说明事件处理器已结清并递减，必须置 handedOffToRelay = true 绝不双重递减！
+          const claimed = this.trySettlePendingRelayRun(relayMsgId);
+          if (claimed === undefined) {
+            handedOffToRelay = true;
+          }
+          if (claimed !== undefined && currentRelay.state === 'replied') {
+            turnTerminalState = 'done';
+            runState.lastResult = {
+              ...result,
+              ok: true,
+              status: 'done',
+              reply: currentRelay.replyText ?? '',
+              steps: Math.max(1, result.steps),
+            };
+            runState.updatedAt = Date.now();
+          }
+          if (claimed !== undefined && currentRelay.state !== 'replied') {
+            turnTerminalState = 'done';
+            runState.updatedAt = Date.now();
+          }
         }
       }
     } catch (error: unknown) {
@@ -3067,10 +3447,9 @@ export class WebApiService extends cordis.Service {
    * @param repliedMessage 已回执的协同消息记录。
    */
   private handleRelayMessageReplied(repliedMessage: RelayMessageRecord): void {
-    const runState = this.pendingRelayRuns.get(repliedMessage.id);
+    const runState = this.trySettlePendingRelayRun(repliedMessage.id);
     if (runState === undefined) return;
 
-    this.pendingRelayRuns.delete(repliedMessage.id);
     const prevResult = runState.lastResult;
     const replyText = repliedMessage.replyText ?? '';
     runState.lastError = undefined;
@@ -3103,7 +3482,38 @@ export class WebApiService extends cordis.Service {
   }
 
   /**
-   * 核对同会话名下其余挂起的 Relay 协同消息：若已被 `alsoCloseIds` 批量关单，立即回收计数并在归零时收尾 SSE。
+   * 响应 `relay/message-closed` 事件（C5 修复：支持跨会话 `alsoCloseIds` 与 stop 关单）：
+   * 原子结清挂起计数、清理过期 `relayPending` 并在 `activeCount` 归零时收尾 SSE。
+   * @param closedMessage 被关闭的协同消息记录。
+   */
+  private handleRelayMessageClosed(closedMessage: RelayMessageRecord): void {
+    const runState = this.trySettlePendingRelayRun(closedMessage.id);
+    if (runState === undefined) return;
+
+    const memSession = this.ctx.sessions.get(runState.sessionId);
+    const pendingMeta = readRelayPendingFromSessions(memSession, undefined);
+    if (memSession !== undefined && pendingMeta?.relayMessageId === closedMessage.id) {
+      delete memSession.row.meta.relayPending;
+    }
+
+    runState.activeCount = Math.max(0, runState.activeCount - 1);
+    runState.updatedAt = Date.now();
+    if (runState.activeCount === 0) {
+      if (runState.status !== 'stopped') {
+        runState.status = 'done';
+      }
+      if (!this.disposed) {
+        void this.finalizeStreamsForSession(runState.sessionId);
+      }
+      return;
+    }
+
+    runState.status = 'running';
+    void this.reconcileClosedPendingRelayRuns(runState);
+  }
+
+  /**
+   * 核对同会话名下其余挂起的 Relay 协同消息：若已被 `alsoCloseIds` 批量关单，经原子去重结清并回收计数。
    * @param runState 所属会话的异步运行状态引用。
    */
   private async reconcileClosedPendingRelayRuns(runState: AsyncRunState): Promise<void> {
@@ -3126,7 +3536,7 @@ export class WebApiService extends cordis.Service {
       try {
         const msgRecord = await relaySvc.getMessage({ id: siblingId });
         if (msgRecord === undefined || msgRecord.state !== 'pending') {
-          if (this.pendingRelayRuns.delete(siblingId)) {
+          if (this.trySettlePendingRelayRun(siblingId) !== undefined) {
             settledCount += 1;
           }
         }
@@ -3140,7 +3550,9 @@ export class WebApiService extends cordis.Service {
     runState.activeCount = Math.max(0, runState.activeCount - settledCount);
     runState.updatedAt = Date.now();
     if (runState.activeCount === 0) {
-      runState.status = 'done';
+      if (runState.status !== 'stopped') {
+        runState.status = 'done';
+      }
       await this.finalizeStreamsForSession(runState.sessionId);
     }
   }

@@ -202,6 +202,12 @@ const BOTS_SQLITE_LATEST = [
   '  `created_at` integer NOT NULL,',                 /** 消息创建毫秒时间戳 */
   '  `updated_at` integer NOT NULL',                  /** 消息最近更新毫秒时间戳 */
   ');',
+  '--> statement-breakpoint',
+  'CREATE INDEX IF NOT EXISTS `idx_messages_session_id_updated_at` ON `messages` (`session_id`, `updated_at`);',
+  '--> statement-breakpoint',
+  'CREATE INDEX IF NOT EXISTS `idx_messages_updated_at` ON `messages` (`updated_at`);',
+  '--> statement-breakpoint',
+  'CREATE INDEX IF NOT EXISTS `idx_messages_turn_node_id` ON `messages` (`turn_node_id`);',
 ].join('\n');
 
 /** MySQL 方言最新版（v3）全量建表 DDL（含分叉溯源列与 turn_node_id 列，无 TEXT PK）。 */
@@ -226,21 +232,23 @@ const BOTS_MYSQL_LATEST = [
   ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;',
   '--> statement-breakpoint',
   'CREATE TABLE IF NOT EXISTS `messages` (',
-  '  `id` VARCHAR(191) NOT NULL PRIMARY KEY,',                /** 消息主键 ID（VARCHAR 191） */
-  '  `session_id` VARCHAR(191) NOT NULL,',                    /** 所属会话外键 ID */
-  '  `bot_id` VARCHAR(191) NOT NULL,',                        /** 处理消息机器人 ID */
-  '  `bot_name` VARCHAR(255) NOT NULL,',                      /** 处理消息机器人名称 */
-  '  `sender` VARCHAR(191) NOT NULL,',                        /** 入站消息发送方标识 */
-  '  `workspace` VARCHAR(191) NOT NULL,',                     /** 本轮消息生效工作区名 */
-  '  `text` MEDIUMTEXT NOT NULL,',                            /** 用户入站消息正文 */
-  '  `reply` MEDIUMTEXT NOT NULL,',                           /** 机器人本轮最终回复正文 */
-  '  `status` VARCHAR(64) NOT NULL,',                         /** 消息处理状态 */
-  '  `tool_records_json` LONGTEXT NOT NULL,',                 /** 工具调用明细 JSON */
-  "  `turn_node_id` VARCHAR(191) NOT NULL DEFAULT '',",       /** 本轮完结可寻址节点 ID */
-  '  `created_at` BIGINT NOT NULL,',                          /** 消息创建毫秒时间戳 */
-  '  `updated_at` BIGINT NOT NULL,',                          /** 消息最近更新毫秒时间戳 */
-  '  INDEX `idx_messages_session_id` (`session_id`),',        /** 按会话 ID 检索消息索引 */
-  '  INDEX `idx_messages_turn_node_id` (`turn_node_id`)',     /** 按可寻址分叉节点检索索引 */
+  '  `id` VARCHAR(191) NOT NULL PRIMARY KEY,',                                     /** 消息主键 ID（VARCHAR 191） */
+  '  `session_id` VARCHAR(191) NOT NULL,',                                         /** 所属会话外键 ID */
+  '  `bot_id` VARCHAR(191) NOT NULL,',                                             /** 处理消息机器人 ID */
+  '  `bot_name` VARCHAR(255) NOT NULL,',                                           /** 处理消息机器人名称 */
+  '  `sender` VARCHAR(191) NOT NULL,',                                             /** 入站消息发送方标识 */
+  '  `workspace` VARCHAR(191) NOT NULL,',                                          /** 本轮消息生效工作区名 */
+  '  `text` MEDIUMTEXT NOT NULL,',                                                 /** 用户入站消息正文 */
+  '  `reply` MEDIUMTEXT NOT NULL,',                                                /** 机器人本轮最终回复正文 */
+  '  `status` VARCHAR(64) NOT NULL,',                                              /** 消息处理状态 */
+  '  `tool_records_json` LONGTEXT NOT NULL,',                                      /** 工具调用明细 JSON */
+  "  `turn_node_id` VARCHAR(191) NOT NULL DEFAULT '',",                            /** 本轮完结可寻址节点 ID */
+  '  `created_at` BIGINT NOT NULL,',                                               /** 消息创建毫秒时间戳 */
+  '  `updated_at` BIGINT NOT NULL,',                                               /** 消息最近更新毫秒时间戳 */
+  '  INDEX `idx_messages_session_id` (`session_id`),',                             /** 按会话 ID 检索消息索引 */
+  '  INDEX `idx_messages_session_id_updated_at` (`session_id`, `updated_at`),',    /** 按会话 ID 与更新时间组合索引 */
+  '  INDEX `idx_messages_updated_at` (`updated_at`),',                             /** 按更新时间倒序查询索引 */
+  '  INDEX `idx_messages_turn_node_id` (`turn_node_id`)',                          /** 按可寻址分叉节点检索索引 */
   ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;',
 ].join('\n');
 

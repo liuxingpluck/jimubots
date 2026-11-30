@@ -16,7 +16,7 @@ import type { Tools } from '../../Tools.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
-import type { ChatAttachment, RelayPendingMeta } from '../agent-core/Bots.ts';
+import type { ChatAttachment, RelayPendingMeta, SessionOwnerMeta } from '../agent-core/Bots.ts';
 import type { RelayExclusiveHelperInfo } from '../../types/Collab.ts';
 import type {} from '../feishu/index.ts';
 import * as schema from './RelaySchema.ts';
@@ -120,6 +120,7 @@ declare module 'cordis' {
     'relay/worker-stale'(worker: RelayWorkerRecord): void;                     /** 远端节点租约超时转 stale 通知 */
     'relay/message-enqueued'(message: RelayMessageRecord): void;               /** 入站协同消息入队通知 */
     'relay/message-replied'(message: RelayMessageRecord): void;                /** 协同消息回执完成通知 */
+    'relay/message-closed'(message: RelayMessageRecord): void;                 /** 协同消息经 alsoCloseIds 或 stop 关单通知 */
     'relay/peer-sent'(message: RelayMessageRecord): void;                      /** 跨中控点对点直发通知 */
     'channel/send'(payload: RelayChannelSendPayload): void | Promise<void>;    /** 向右侧渠道回传消息事件 */
   }
@@ -229,6 +230,7 @@ export interface DispatchWebMentionInput {
   readonly workspace?: string;                         /** 当前会话绑定工作区名称 */
   readonly model?: string;                             /** 可选模型覆盖标识 */
   readonly attachments?: readonly ChatAttachment[];    /** 可选附件清单 */
+  readonly owner?: SessionOwnerMeta;                   /** 可选服务端注入的新建会话只读归属信息 */
 }
 
 /** Web / HTTP 聊天入口 `relay.exclusive_bots` 独占机器人免前缀直发单对象入参（`#783`）。 */
@@ -240,6 +242,7 @@ export interface DispatchExclusiveWebBotInput {
   readonly workspace?: string;                         /** 当前会话绑定工作区名称 */
   readonly model?: string;                             /** 可选模型覆盖标识 */
   readonly attachments?: readonly ChatAttachment[];    /** 可选附件清单 */
+  readonly owner?: SessionOwnerMeta;                   /** 可选服务端注入的新建会话只读归属信息 */
 }
 
 /** Web / HTTP 聊天入口 `@@` 外部 AI 直发回执摘要。 */
@@ -2238,6 +2241,7 @@ export class RelayService extends cordis.Service {
       };
 
       const closedIds: number[] = [];
+      const closedRows: RelayMessageRow[] = [];
       const skippedIds: number[] = [];
       for (const extraId of alsoCloseIds) {
         const extraRow = await tx.findOne(schema.relayMessagesTable, { id: extraId });
@@ -2267,11 +2271,18 @@ export class RelayService extends cordis.Service {
           { id: extraId },
         );
         closedIds.push(extraId);
+        closedRows.push({
+          ...extraRow,
+          state: 'closed',
+          replyText: closeNote,
+          repliedAt,
+        });
       }
 
       return {
         primaryRow: updatedPrimaryRow,
         closedIds,
+        closedRows,
         skippedIds,
       };
     });
@@ -2318,6 +2329,31 @@ export class RelayService extends cordis.Service {
       }
 
       this.ctx.emit('relay/message-replied', repliedMessage);
+
+      //M 3. C5 修复：逐条广播 alsoCloseIds 关闭的消息事件（含跨会话关单场景），并同步清理跨会话 DB/内存中的 running 与 relayPending。
+      const botsSvcForClose = this.ctx.get('bots');
+      for (const closedRow of txOutcome.closedRows) {
+        const closedRecord = toRelayMessageRecord(closedRow);
+        this.relayBotMessageMap.delete(closedRecord.id);
+        this.feishuReplyMap.delete(closedRecord.id);
+        if (
+          botsSvcForClose !== undefined
+          && typeof closedRecord.sessionId === 'string'
+          && closedRecord.sessionId.trim().length > 0
+          && closedRecord.sessionId.trim() !== (targetMirrorSessionId ?? '').trim()
+        ) {
+          try {
+            await botsSvcForClose.clearSessionRelayPending({
+              sessionId: closedRecord.sessionId.trim(),
+              nextState: 'done',
+              relayMessageId: closedRecord.id,
+            });
+          } catch (clearErr: unknown) {
+            console.warn(`[relay] 跨会话关单清理 relayPending 失败：${sessionHelpers.getErrorSummary(clearErr)}`);
+          }
+        }
+        this.ctx.emit('relay/message-closed', closedRecord);
+      }
       const sendPayload: RelayChannelSendPayload = {
         source: 'relay',
         messageId: repliedMessage.id,
@@ -2558,12 +2594,19 @@ export class RelayService extends cordis.Service {
 
     //M 5. POST /api/relay/enqueue：投递上层业务入站消息进远端收件箱（受 SEC-01 保护）。
     app.post('/api/relay/enqueue', async (req, reply) => {
-      this.requireHttpRelayAuth(server, req);
+      const authCtx = this.requireHttpRelayAuth(server, req);
       try {
         const body = this.requireJsonBody(req.body);
+        let fromWorker = body.fromWorker as string | undefined;
+        if (authCtx.boundWorkerId !== undefined) {
+          if (typeof fromWorker === 'string' && fromWorker.trim().length > 0) {
+            this.assertWorkerIdentityMatchesToken(authCtx, fromWorker.trim());
+          }
+          fromWorker = authCtx.boundWorkerId;
+        }
         const enqueued = await this.enqueueInbound({
           toWorker: body.toWorker as string,
-          fromWorker: body.fromWorker as string | undefined,
+          fromWorker,
           text: body.text as string,
           direction: body.direction as 'inbound' | 'outbound' | undefined,
           sessionId: body.sessionId as string | null | undefined,
@@ -2578,7 +2621,7 @@ export class RelayService extends cordis.Service {
       }
     });
 
-    //M 6. POST /api/relay/reply：回执消息并支持 alsoCloseIds 批量关单（受 SEC-01 保护）。
+    //M 6. POST /api/relay/reply：回执消息并支持 alsoCloseIds 批量关单（受 SEC-01 保护；worker_relay 必须绑定/声明匹配 workerId）。
     app.post('/api/relay/reply', async (req, reply) => {
       const authCtx = this.requireHttpRelayAuth(server, req);
       try {
@@ -2592,6 +2635,13 @@ export class RelayService extends cordis.Service {
             this.assertWorkerIdentityMatchesToken(authCtx, workerId);
           }
           workerId = authCtx.boundWorkerId;
+        }
+        if (authCtx.role === 'worker_relay' && workerId === undefined) {
+          throw new security.SecurityError(
+            'SEC-01',
+            403,
+            'worker_relay 回执必须显式提供与目标消息 toWorker 一致的 workerId',
+          );
         }
         const replyResult = await this.replyMessage({
           id: body.id as number,
@@ -2873,6 +2923,7 @@ export class RelayService extends cordis.Service {
       from: input.from,
       workspace: input.workspace,
       attachments: input.attachments,
+      owner: input.owner,
     });
   }
 
@@ -2914,7 +2965,72 @@ export class RelayService extends cordis.Service {
       from: input.from,
       workspace: input.workspace,
       attachments: input.attachments,
+      owner: input.owner,
     });
+  }
+
+  /**
+   * 关闭指定会话名下所有仍处于 `pending` 状态的协同消息（供 `POST /api/sessions/:id/stop` 清理卡死挂单，C6 修复）。
+   * @param input 目标会话 ID 与可选关单备注（`#783` 单对象入参）。
+   * @returns 本次实际关闭的协同消息 ID 列表。
+   */
+  async closePendingMessagesForSession(input: {
+    readonly sessionId: string;     /** 目标会话唯一 ID */
+    readonly closeNote?: string;    /** 可选关单备注文本 */
+  }): Promise<number[]> {
+    const cleanSessionId = input.sessionId.trim();
+    if (cleanSessionId.length === 0 || !this.initialized) return [];
+
+    const nowMs = Date.now();
+    let note = 'stopped_by_user';
+    if (input.closeNote !== undefined && input.closeNote.trim().length > 0) {
+      note = sanitizeRelayText(input.closeNote.trim());
+    }
+    const closedRows = await this.ctx.db.transaction(async (tx) => {
+      const pendingRows = await tx.findMany(schema.relayMessagesTable, {
+        where: { sessionId: cleanSessionId, state: 'pending' },
+      });
+      const updated: RelayMessageRow[] = [];
+      for (const row of pendingRows) {
+        await tx.updateWhere(
+          schema.relayMessagesTable,
+          { state: 'closed', replyText: note, repliedAt: nowMs },
+          { id: row.id },
+        );
+        updated.push({
+          ...row,
+          state: 'closed',
+          replyText: note,
+          repliedAt: nowMs,
+        });
+      }
+      return updated;
+    });
+
+    const closedIds: number[] = [];
+    for (const closedRow of closedRows) {
+      const record = toRelayMessageRecord(closedRow);
+      closedIds.push(record.id);
+      this.relayBotMessageMap.delete(record.id);
+      this.feishuReplyMap.delete(record.id);
+      if (!this.disposed) {
+        this.ctx.emit('relay/message-closed', record);
+      }
+    }
+    if (closedIds.length > 0) {
+      const botsSvc = this.ctx.get('bots');
+      if (botsSvc !== undefined) {
+        try {
+          await botsSvc.clearSessionRelayPending({
+            sessionId: cleanSessionId,
+            nextState: 'stopped',
+          });
+        } catch {
+          //G 忽略单个会话状态清理异常，调用方 stop 路由会继续兜底。
+        }
+      }
+    }
+    return closedIds;
   }
 
   /**
@@ -2934,6 +3050,7 @@ export class RelayService extends cordis.Service {
     readonly from?: string;                              /** 发送方标识 */
     readonly workspace?: string;                         /** 绑定工作区名 */
     readonly attachments?: readonly ChatAttachment[];    /** 可选聊天附件清单 */
+    readonly owner?: SessionOwnerMeta;                   /** 可选服务端注入的新建会话只读归属信息 */
   }): Promise<DispatchWebMentionResult> {
     const nowMs = Date.now();
     const senderTag = params.from?.trim() || `web:${params.sessionId}`;
@@ -2978,6 +3095,7 @@ export class RelayService extends cordis.Service {
         attachments: params.attachments,
         relayPending,
         createdAt: nowMs,
+        owner: params.owner,
       });
       botMessageId = mirrored.messageId;
     }
@@ -3856,14 +3974,21 @@ export class RelayService extends cordis.Service {
   }
 
   /**
-   * 执行 HTTP 入口统一 `SEC-01` `requireVerified` 核验并返回解析后的双令牌角色上下文。
+   * 执行 HTTP 入口统一 `SEC-01` 角色核验并返回解析后的双令牌角色上下文（P0-2：严禁 member / guest 访问 `/api/relay/*`）。
    * @param server JimuHttpServer 实例。
    * @param request Fastify 请求对象。
-   * @returns 已核验通过的 RelayAuthContext。
+   * @returns 已核验通过的 RelayAuthContext（仅限 `boss_admin` 或 `worker_relay`）。
    */
   private requireHttpRelayAuth(server: JimuHttpServer, request: FastifyRequest): RelayAuthContext {
     const authCtx = this.resolveHttpAuth({ server, request });
     security.requireVerified(authCtx);
+    if (authCtx.role !== 'boss_admin' && authCtx.role !== 'worker_relay') {
+      throw new security.SecurityError(
+        'SEC-01',
+        403,
+        `角色隔离拦截：${authCtx.role} 账号无权访问 /api/relay/* 协同接口（仅限 boss_admin 或 worker_relay）`,
+      );
+    }
     return authCtx;
   }
 

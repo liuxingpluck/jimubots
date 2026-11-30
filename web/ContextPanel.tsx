@@ -18,6 +18,9 @@ const CONTEXT_PANEL_OPEN_STORAGE_KEY = 'jimubots.web.contextPanelOpen.v1';
 /** 桌面右侧停靠最小视口宽度阈值（低于该宽度自动切为右侧 Drawer 防挤压聊天区）。 */
 const INLINE_DOCK_MIN_WIDTH_PX = 1080;
 
+/** 无显式本地偏好时，右侧工作台默认自动展开的宽屏最小视口宽度阈值（<=1439px 默认折叠以让出主聊天区宽度）。 */
+const DEFAULT_EXPANDED_MIN_WIDTH_PX = 1440;
+
 /** 存在 running 状态后台子会话时的静默刷新轮询周期（3 秒）。 */
 const SUBSESSION_POLL_INTERVAL_MS = 3_000;
 
@@ -187,7 +190,9 @@ export interface RankedLinkedCtlistResult {
 }
 
 /**
- * 读取右侧关联面板初始展开状态：桌面（>=1080px）默认展开，除非用户显式保存为折叠。
+ * 读取右侧关联面板初始展开状态：
+ * - 若用户未保存过显式偏好，仅在宽屏（>=1440px）默认展开，<=1439px 默认折叠以把宝贵宽度留给聊天正文；
+ * - 若用户曾手动展开，则在支持停靠的桌面宽度（>=1080px）恢复展开。
  * @returns 初始是否展开布尔值。
  */
 export function readInitialContextPanelOpen(): boolean {
@@ -197,9 +202,9 @@ export function readInitialContextPanelOpen(): boolean {
     if (savedRaw === 'false' || savedRaw === '0') return false;
     if (savedRaw === 'true' || savedRaw === '1') return viewportWidth >= INLINE_DOCK_MIN_WIDTH_PX;
   } catch {
-    return viewportWidth >= INLINE_DOCK_MIN_WIDTH_PX;
+    return viewportWidth >= DEFAULT_EXPANDED_MIN_WIDTH_PX;
   }
-  return viewportWidth >= INLINE_DOCK_MIN_WIDTH_PX;
+  return viewportWidth >= DEFAULT_EXPANDED_MIN_WIDTH_PX;
 }
 
 /**
@@ -1515,14 +1520,53 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
   const modelsHealthAvailable = modelsHealth?.available === true;
   const activeCooldownTotal = modelsHealth?.activeCooldownCount ?? 0;
 
+  const showInlineCloseBtn = isDrawerMode || props.rightOverlayMode === 'overlay';
+
   const panelInner = (
     <div className="jb-ctx-panel__inner">
-      <header className="jb-ctx-panel__head">
-        <span className="jb-ctx-panel__title">
-          <antdIcons.LayoutOutlined />
-          <span>右侧工作台</span>
-          {props.rightOverlayMode === 'overlay' && <span className="jb-ctx-mode-badge">浮层</span>}
-        </span>
+      <div className="jb-ctx-topbar">
+        <div className="jb-ctx-tabs" role="tablist" aria-label="右侧工作台视图切换">
+          {panelTabs.map((tabItem) => {
+            const isSelected = activeTab === tabItem.key;
+            const sharedTabProps = {
+              type: 'button' as const,
+              role: 'tab',
+              'aria-selected': isSelected,
+              className: 'jb-ctx-tab-btn',
+              'data-active': isSelected,
+              onClick: () => handleSelectTab(tabItem.key),
+            };
+            const tabInner = (
+              <>
+                {tabItem.activeDot === true && <span className="jb-ctx-pulse-dot" aria-hidden="true" />}
+                <span>{tabItem.label}</span>
+                {tabItem.countText !== undefined && (
+                  <span className="jb-ctx-tab-btn__count">{tabItem.countText}</span>
+                )}
+              </>
+            );
+            if (tabItem.key === 'trace') {
+              return (
+                <button key={tabItem.key} {...sharedTabProps} data-tour="bots-trace-drawer">
+                  {tabInner}
+                </button>
+              );
+            }
+            if (tabItem.key === 'approval') {
+              return (
+                <button key={tabItem.key} {...sharedTabProps} data-tour="bots-approval-drawer">
+                  {tabInner}
+                </button>
+              );
+            }
+            return (
+              <button key={tabItem.key} {...sharedTabProps}>
+                {tabInner}
+              </button>
+            );
+          })}
+        </div>
+
         <span className="jb-ctx-panel__head-actions">
           {!isDrawerMode && props.onToggleRightOverlayMode !== undefined && (
             <antd.Tooltip title={dockBtnTooltip}>
@@ -1545,58 +1589,18 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
               onClick={handleRefreshAll}
             />
           </antd.Tooltip>
-          <antd.Tooltip title="折叠收起右侧栏">
-            <antd.Button
-              size="small"
-              type="text"
-              icon={<antdIcons.MenuUnfoldOutlined />}
-              aria-label="收起右侧栏"
-              onClick={props.onClose}
-            />
-          </antd.Tooltip>
+          {showInlineCloseBtn && (
+            <antd.Tooltip title="收起右侧工作台">
+              <antd.Button
+                size="small"
+                type="text"
+                icon={<antdIcons.CloseOutlined />}
+                aria-label="收起右侧栏"
+                onClick={props.onClose}
+              />
+            </antd.Tooltip>
+          )}
         </span>
-      </header>
-
-      <div className="jb-ctx-tabs" role="tablist" aria-label="右侧工作台视图切换">
-        {panelTabs.map((tabItem) => {
-          const isSelected = activeTab === tabItem.key;
-          const sharedTabProps = {
-            type: 'button' as const,
-            role: 'tab',
-            'aria-selected': isSelected,
-            className: 'jb-ctx-tab-btn',
-            'data-active': isSelected,
-            onClick: () => handleSelectTab(tabItem.key),
-          };
-          const tabInner = (
-            <>
-              {tabItem.activeDot === true && <span className="jb-ctx-pulse-dot" aria-hidden="true" />}
-              <span>{tabItem.label}</span>
-              {tabItem.countText !== undefined && (
-                <span className="jb-ctx-tab-btn__count">{tabItem.countText}</span>
-              )}
-            </>
-          );
-          if (tabItem.key === 'trace') {
-            return (
-              <button key={tabItem.key} {...sharedTabProps} data-tour="bots-trace-drawer">
-                {tabInner}
-              </button>
-            );
-          }
-          if (tabItem.key === 'approval') {
-            return (
-              <button key={tabItem.key} {...sharedTabProps} data-tour="bots-approval-drawer">
-                {tabInner}
-              </button>
-            );
-          }
-          return (
-            <button key={tabItem.key} {...sharedTabProps}>
-              {tabInner}
-            </button>
-          );
-        })}
       </div>
 
       <div className="jb-ctx-panel__body">

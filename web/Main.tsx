@@ -775,6 +775,8 @@ function buildTurnDisplayItems(
       preambles,
       toolTraces,
       timestamp: displayTimestamp,
+      channel: lastAssistant?.channel,
+      from: lastAssistant?.from,
       errorNotice,
       statusBadge,
     });
@@ -800,6 +802,90 @@ function buildTurnDisplayItems(
   }
 
   return displayItems;
+}
+
+/** 统一应答方身份展示模型（区分内部 Bot 与外部 Relay 协同 AI）。 */
+interface ResponderIdentity {
+  readonly kind: 'internal' | 'relay';    /** 应答方类型 */
+  readonly label: string;                 /** 统一对外展示标签（外部 AI 统一为「外部 AI · X」） */
+  readonly workerName?: string;           /** 外部 AI 展示名 */
+}
+
+/**
+ * 解析当前头部或单条助手气泡的统一应答方身份，确保外部 Relay 回信与内部 Bot 回复视觉清晰可辨。
+ * @param input 应答方推断上下文（优先消费单条消息 from/channel 与待阅 ackRef，其次回落会话接管态）。
+ * @returns 归一化后的应答方身份对象。
+ */
+function resolveResponderIdentity(input: {
+  readonly botName: string;
+  readonly exclusiveHelper?: types.BotExclusiveHelperInfo;
+  readonly relayPending?: types.RelayPendingMeta;
+  readonly ackRef?: types.SessionReplyAckRef;
+  readonly turnFrom?: string;
+  readonly turnChannel?: string;
+}): ResponderIdentity {
+  const rawFrom = (input.turnFrom ?? '').trim();
+  if (rawFrom.toLowerCase().startsWith('relay:')) {
+    const workerTag =
+      rawFrom.slice('relay:'.length).trim()
+      || input.relayPending?.displayName
+      || input.exclusiveHelper?.displayName
+      || '协同节点';
+    return {
+      kind: 'relay',
+      label: `外部 AI · ${workerTag}`,
+      workerName: workerTag,
+    };
+  }
+  if ((input.turnChannel ?? '').trim().toLowerCase() === 'relay') {
+    const workerTag =
+      input.relayPending?.displayName
+      ?? input.exclusiveHelper?.displayName
+      ?? input.botName;
+    return {
+      kind: 'relay',
+      label: `外部 AI · ${workerTag}`,
+      workerName: workerTag,
+    };
+  }
+  if (input.ackRef !== undefined) {
+    if (input.ackRef.isExternalRelay) {
+      const cleanedSource = input.ackRef.sourceLabel
+        .replace(/\s*·\s*外部\s*AI\s*$/iu, '')
+        .replace(/^外部\s*AI\s*·\s*/iu, '')
+        .trim();
+      const workerTag = cleanedSource || input.exclusiveHelper?.displayName || '协同节点';
+      return {
+        kind: 'relay',
+        label: `外部 AI · ${workerTag}`,
+        workerName: workerTag,
+      };
+    }
+    return {
+      kind: 'internal',
+      label: input.botName,
+    };
+  }
+  if (input.relayPending !== undefined) {
+    const workerTag = input.relayPending.displayName.trim() || input.relayPending.workerId;
+    return {
+      kind: 'relay',
+      label: `外部 AI · ${workerTag}`,
+      workerName: workerTag,
+    };
+  }
+  if (input.exclusiveHelper !== undefined) {
+    const workerTag = input.exclusiveHelper.displayName.trim() || input.exclusiveHelper.workerId;
+    return {
+      kind: 'relay',
+      label: `外部 AI · ${workerTag}`,
+      workerName: workerTag,
+    };
+  }
+  return {
+    kind: 'internal',
+    label: input.botName,
+  };
 }
 
 /** 单张可折叠工具调用轨迹卡片属性。 */
@@ -3727,6 +3813,9 @@ function useIsCompactViewport(): boolean {
   return isCompact;
 }
 
+/** 连续发问乐观用户气泡状态枚举。 */
+type PendingUserMessageStatus = 'queued' | 'accepted' | 'failed';
+
 /** 连续发问模式下尚未落盘同步的乐观用户气泡条目。 */
 interface PendingUserMessageItem {
   readonly localId: string;                                  /** 本地唯一气泡 ID */
@@ -3735,6 +3824,16 @@ interface PendingUserMessageItem {
   readonly attachments?: readonly types.ChatAttachment[];    /** 可选用户附件清单 */
   readonly createdAt: number;                                /** 发送毫秒时间戳 */
   readonly accepted: boolean;                                /** 服务端是否已返回 202 Accepted */
+  readonly status: PendingUserMessageStatus;                 /** 当前乐观气泡投递状态 */
+  readonly errorMessage?: string;                            /** 发送失败时的可读错误摘要 */
+  readonly payload: types.SendMessagePayload;                /** 原始发送请求载荷（用于一键重试） */
+  readonly fallbackSessionTitle: string;                     /** 本地会话列表摘要标题 */
+  readonly isRelayBoundTurn: boolean;                        /** 本轮是否命中外部 AI 接管或 @@ 转发 */
+  readonly optimisticRelayPending: boolean;                  /** 本次发送是否写入了乐观 relayPending 占位 */
+  readonly initialAfterSeq: number;                          /** 启动 SSE 时的轨迹起点游标 */
+  readonly overrideModel?: string;                           /** 本轮覆盖模型标识 */
+  readonly targetWorkspace?: string;                         /** 本轮工作区标识 */
+  readonly botDefaultModel: string;                          /** 当前 Bot 默认模型（本地摘要兜底用） */
 }
 
 /**
@@ -3758,6 +3857,7 @@ function createClientSessionId(): string {
 
 /**
  * 将服务端持久化轨迹中新增的用户消息与本地乐观发送队列对账去重，消除连续发问时的重复或漏显气泡。
+ * 失败状态（`failed`）条目始终保留在剩余队列中供用户一键重试或移除，永不静默丢弃。
  * @param params 持久化轨迹、当前本地乐观队列与基线用户消息条数。
  * @returns 剩余未确认落盘的乐观队列与更新后的基线用户消息条数。
  */
@@ -3791,6 +3891,11 @@ function reconcilePendingUserMessages(params: {
   let highestMatchedIdx = -1;
 
   for (const pendingItem of params.pendingList) {
+    if (pendingItem.status === 'failed') {
+      remaining.push(pendingItem);
+      continue;
+    }
+
     const cleanPendingText = pendingItem.text.trim();
     const pendingAttCount = pendingItem.attachments?.length ?? 0;
     let matchedIdx = -1;
@@ -3829,7 +3934,8 @@ function reconcilePendingUserMessages(params: {
   if (highestMatchedIdx >= 0) {
     nextBaseline = safeBaseline + highestMatchedIdx + 1;
   }
-  if (remaining.length === 0) {
+  const hasRemainingActive = remaining.some((item) => item.status !== 'failed');
+  if (!hasRemainingActive) {
     nextBaseline = persistedUserMsgs.length;
   }
 
@@ -3851,7 +3957,10 @@ type ChatStreamItem =
       readonly id: string;                                       /** 稳定渲染主键 */
       readonly text: string;                                     /** 用户输入文本 */
       readonly attachments?: readonly types.ChatAttachment[];    /** 用户附件清单 */
+      readonly createdAt: number;                                /** 发送毫秒时间戳 */
       readonly accepted: boolean;                                /** 是否已收到后端 202 受理回执 */
+      readonly status: PendingUserMessageStatus;                 /** 当前乐观气泡状态 */
+      readonly errorMessage?: string;                            /** 发送失败可读摘要 */
     }
   | {
       readonly kind: 'pending-assistant';              /** 助手推理/后台运行/外部转发占位卡片 */
@@ -3893,6 +4002,7 @@ interface IconRailProps {
   readonly healthOnline: boolean;                   /** 后端服务是否在线 */
   readonly healthTooltip: string;                   /** 后端健康状态悬停详情 */
   readonly pendingApprovalCount: number;            /** 待人工审批计数 */
+  readonly unackedReplyCount?: number;              /** 当前待阅未读 AI 回复条数（全局徽标） */
   readonly onSelectMode: (nextMode: types.PrimaryConsoleMode) => void; /** 切换主模式回调 */
   readonly onSelectArchSubTab: (nextSubTab: 'causal' | 'tutorial') => void; /** 切换架构画布或原理回调 */
   readonly onReloadPage: () => void;                /** 整页真刷新回调 */
@@ -4058,8 +4168,16 @@ function IconRail(props: IconRailProps): react.JSX.Element {
                 </antd.Popover>
               );
             }
+            let botsUnreadCount = 0;
+            if (entry.mode === 'bots') {
+              botsUnreadCount = props.unackedReplyCount ?? 0;
+            }
+            let modeTooltip = entry.tooltip;
+            if (botsUnreadCount > 0) {
+              modeTooltip = `${entry.tooltip} · 待阅回复 ${String(botsUnreadCount)} 条`;
+            }
             return (
-              <antd.Tooltip key={entry.mode} title={entry.tooltip} placement="right">
+              <antd.Tooltip key={entry.mode} title={modeTooltip} placement="right">
                 <button
                   type="button"
                   role="tab"
@@ -4069,9 +4187,16 @@ function IconRail(props: IconRailProps): react.JSX.Element {
                   data-active={isActive}
                   onClick={() => props.onSelectMode(entry.mode)}
                 >
-                  <antd.Badge dot={showDot} color="#fbbf24" offset={[2, -2]}>
-                    <span className="jb-rail-mode-btn__icon">{entry.icon}</span>
-                  </antd.Badge>
+                  {botsUnreadCount > 0 && (
+                    <antd.Badge count={botsUnreadCount} overflowCount={99} size="small" offset={[4, -2]}>
+                      <span className="jb-rail-mode-btn__icon">{entry.icon}</span>
+                    </antd.Badge>
+                  )}
+                  {botsUnreadCount <= 0 && (
+                    <antd.Badge dot={showDot} color="#fbbf24" offset={[2, -2]}>
+                      <span className="jb-rail-mode-btn__icon">{entry.icon}</span>
+                    </antd.Badge>
+                  )}
                   <span className="jb-rail-mode-btn__mobile-label">{entry.shortLabel}</span>
                 </button>
               </antd.Tooltip>
@@ -4261,6 +4386,7 @@ interface MobileTabBarProps {
   readonly activeMode: types.PrimaryConsoleMode;                         /** 当前激活的主模式 */
   readonly mobileSettingsActive: boolean;                                /** 是否选中底部「设置」页签 */
   readonly pendingApprovalCount: number;                                 /** 待审批计数（展示小红点） */
+  readonly unackedReplyCount?: number;                                   /** 当前待阅未读 AI 回复条数 */
   readonly onSelectMode: (nextMode: types.PrimaryConsoleMode) => void;   /** 切换对话/任务/工作区回调 */
   readonly onSelectSettings: () => void;                                 /** 切换至设置页签回调 */
 }
@@ -4291,6 +4417,10 @@ function MobileTabBar(props: MobileTabBarProps): react.JSX.Element {
           isActive = props.mobileSettingsActive;
         }
         const showApprovalDot = tabEntry.key === 'bots' && props.pendingApprovalCount > 0;
+        let botsUnreadCount = 0;
+        if (tabEntry.key === 'bots') {
+          botsUnreadCount = props.unackedReplyCount ?? 0;
+        }
         return (
           <button
             key={tabEntry.key}
@@ -4308,9 +4438,16 @@ function MobileTabBar(props: MobileTabBarProps): react.JSX.Element {
               props.onSelectMode(tabEntry.key);
             }}
           >
-            <antd.Badge dot={showApprovalDot} color="#ff4d4f" offset={[2, -2]}>
-              <span className="jb-mobile-tabbar__icon">{tabEntry.icon}</span>
-            </antd.Badge>
+            {botsUnreadCount > 0 && (
+              <antd.Badge count={botsUnreadCount} overflowCount={99} size="small" offset={[4, -2]}>
+                <span className="jb-mobile-tabbar__icon">{tabEntry.icon}</span>
+              </antd.Badge>
+            )}
+            {botsUnreadCount <= 0 && (
+              <antd.Badge dot={showApprovalDot} color="#ff4d4f" offset={[2, -2]}>
+                <span className="jb-mobile-tabbar__icon">{tabEntry.icon}</span>
+              </antd.Badge>
+            )}
             <span className="jb-mobile-tabbar__label">{tabEntry.label}</span>
           </button>
         );
@@ -4491,6 +4628,11 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const [replyAckError, setReplyAckError] = react.useState<string | undefined>(undefined);
   const replyAckEnabledRef = react.useRef<boolean>(false);
   replyAckEnabledRef.current = replyAckEnabled;
+  const pendingJumpMessageIdRef = react.useRef<string | undefined>(undefined);
+  const [jumpTriggerSeq, setJumpTriggerSeq] = react.useState<number>(0);
+  const [flashingTurnId, setFlashingTurnId] = react.useState<string | undefined>(undefined);
+  const flashTimerRef = react.useRef<number | undefined>(undefined);
+  const [activeReplyAckMessageId, setActiveReplyAckMessageId] = react.useState<string | undefined>(undefined);
 
   //M 4. 右侧事件轨迹页签（trace）、向前翻页游标、管理员存储统计与 snapshots 内存缓存状态。
   const [traceOnlyKeyVars, setTraceOnlyKeyVars] = react.useState<boolean>(false);
@@ -5521,15 +5663,19 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       activeSessionIdRef.current = sessionRecord.id;
       activeTranscriptRef.current = sessionRecord.transcript;
       activeSessionSnapshotRef.current = buildSessionSyncSnapshot(sessionRecord);
+      const otherFailedPending = pendingUserMessagesRef.current.filter(
+        (item) => item.sessionId !== sessionRecord.id && item.status === 'failed',
+      );
       const pendingForSession = pendingUserMessagesRef.current.filter((item) => item.sessionId === sessionRecord.id);
       const reconciledPending = reconcilePendingUserMessages({
         transcript: sessionRecord.transcript,
         pendingList: pendingForSession,
         baselineUserCount: pendingBaselineUserCountRef.current,
       });
+      const mergedPending = [...otherFailedPending, ...reconciledPending.remaining];
       pendingBaselineUserCountRef.current = reconciledPending.nextBaselineUserCount;
-      pendingUserMessagesRef.current = reconciledPending.remaining;
-      setPendingUserMessages(reconciledPending.remaining);
+      pendingUserMessagesRef.current = mergedPending;
+      setPendingUserMessages(mergedPending);
       setActiveSessionId(sessionRecord.id);
       setActiveTranscript(sessionRecord.transcript);
       setActiveSessionState(sessionRecord.state);
@@ -5660,8 +5806,11 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       if (sessionPayload.steps > 0 && normalizedState === 'running') {
         setActiveLiveStep((prevStep) => prevStep ?? `推理中 · 已完成 ${String(sessionPayload.steps)} 步`);
       }
+      const hasActivePendingForTarget = pendingUserMessagesRef.current.some(
+        (item) => item.sessionId === targetSessionId && item.status !== 'failed',
+      );
       if (
-        pendingUserMessagesRef.current.length > 0
+        hasActivePendingForTarget
         || sessionPayload.steps > 0
         || sessionPayload.relayPending !== undefined
       ) {
@@ -5812,11 +5961,15 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     traceFetchSeqRef.current += 1;
     traceModeEpochRef.current += 1;
     abortActiveSse();
+    const previousSid = activeSessionIdRef.current;
+    const retainedOtherFailed = pendingUserMessagesRef.current.filter(
+      (item) => item.status === 'failed' && item.sessionId !== previousSid,
+    );
     activeSessionIdRef.current = undefined;
     activeTranscriptRef.current = [];
     activeSessionSnapshotRef.current = undefined;
     pendingBaselineUserCountRef.current = 0;
-    pendingUserMessagesRef.current = [];
+    pendingUserMessagesRef.current = retainedOtherFailed;
     highestTraceSeqRef.current = 0;
     atBottomRef.current = true;
     setShowScrollToBottom(false);
@@ -5836,7 +5989,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     setActiveForkFromNodeId('');
     setActiveTaskId('');
     setActiveLiveStep(undefined);
-    setPendingUserMessages([]);
+    setPendingUserMessages(retainedOtherFailed);
     setTraceDebugEnabled(false);
     setPendingNewSessionTraceEnabled(false);
     setTogglingTraceDebugMode(false);
@@ -5868,8 +6021,9 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       setExportingSessionMd(false);
       abortActiveSse();
       pendingBaselineUserCountRef.current = 0;
-      pendingUserMessagesRef.current = [];
-      setPendingUserMessages([]);
+      const retainedFailedOnLoad = pendingUserMessagesRef.current.filter((item) => item.status === 'failed');
+      pendingUserMessagesRef.current = retainedFailedOnLoad;
+      setPendingUserMessages(retainedFailedOnLoad);
       setActiveLiveStep(undefined);
 
       if (switchingSession) {
@@ -6060,8 +6214,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           }
         }
 
-        //M 当前已选中会话：若存在待确认乐观气泡或服务端摘要有变动/处于 running，静默拉取增量消息并滚到底部。
-        const hasPendingOptimistic = pendingUserMessagesRef.current.length > 0;
+        //M 当前已选中会话：若存在待确认乐观气泡（排除已失败气泡）或服务端摘要有变动/处于 running，静默拉取增量消息并滚到底部。
+        const hasPendingOptimistic = pendingUserMessagesRef.current.some(
+          (item) => item.sessionId === currentSid && item.status !== 'failed',
+        );
         if (currentSid === undefined) return;
         if (sseAbortRef.current !== null && !hasPendingOptimistic) return;
 
@@ -6207,6 +6363,239 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   };
 
   /**
+   * 当某条乐观消息投递失败时，标记该气泡为 `failed` 并按需回滚运行态与乐观 relayPending，
+   * 绝不静默删除用户文本，也不留下永不结束的转圈卡片或阻塞热更新。
+   */
+  const markPendingMessageFailed = (bubble: PendingUserMessageItem, sendError: unknown): void => {
+    const readableError = sharedUi.getReadableError(sendError);
+    const updatedList = pendingUserMessagesRef.current.map((item) => {
+      if (item.localId !== bubble.localId) return item;
+
+      return {
+        ...item,
+        accepted: false,
+        status: 'failed' as const,
+        errorMessage: readableError,
+      };
+    });
+    pendingUserMessagesRef.current = updatedList;
+    setPendingUserMessages(updatedList);
+
+    const hasRemainingActivePending = updatedList.some(
+      (item) => item.sessionId === bubble.sessionId && item.status !== 'failed',
+    );
+    if (!hasRemainingActivePending && activeSessionIdRef.current === bubble.sessionId) {
+      const snap = activeSessionSnapshotRef.current;
+      let restoredState: types.SessionState = 'idle';
+      if (snap !== undefined && snap.id === bubble.sessionId) {
+        restoredState = snap.state;
+      }
+      setActiveSessionState(restoredState);
+      if (restoredState !== 'running') {
+        setActiveLiveStep(undefined);
+      }
+      if (bubble.optimisticRelayPending) {
+        setActiveMeta((prevMeta) => {
+          const parsedPending = api.parseRelayPendingMeta(prevMeta.relayPending);
+          if (
+            parsedPending === undefined
+            || parsedPending.matchedPrefix !== 'exclusive_bots'
+            || parsedPending.relayMessageId !== undefined
+          ) {
+            return prevMeta;
+          }
+          const nextMeta = { ...prevMeta };
+          delete nextMeta.relayPending;
+          return nextMeta;
+        });
+      }
+    }
+    void message.error(`发送失败：${readableError}`);
+  };
+
+  /**
+   * 将单条乐观气泡的 HTTP POST 投递排入 FIFO 串行链（新建发送与点击「↻ 重试」共用同一链路）。
+   */
+  const enqueuePendingMessagePost = async (bubble: PendingUserMessageItem): Promise<boolean> => {
+    const targetSessionId = bubble.sessionId;
+    const messagePayload = bubble.payload;
+
+    const runHttpPost = async (): Promise<boolean> => {
+      setSubmittingPostCount((prevCount) => prevCount + 1);
+      try {
+        let asyncAccepted: types.SendMessageAsyncResponse | undefined;
+        try {
+          asyncAccepted = await api.sendMessageAsync(messagePayload);
+        } catch (asyncError: unknown) {
+          const isUnsupportedAsync =
+            asyncError instanceof api.JimuApiError
+            && asyncError.statusCode === 404
+            && (asyncError.code === 'HTTP_404' || asyncError.code === 'FST_ERR_NOT_FOUND');
+          if (!isUnsupportedAsync) {
+            throw asyncError;
+          }
+        }
+
+        if (asyncAccepted === undefined) {
+          //G 兼容不支持 /api/message/async 的极早期服务端，后台回退同步端点不阻塞后续输入。
+          const syncResult = await api.sendMessage(messagePayload);
+          if (activeSessionIdRef.current === targetSessionId) {
+            try {
+              const persistedSession = await api.fetchSession(syncResult.sessionId);
+              if (activeSessionIdRef.current === targetSessionId) {
+                applyStoredSessionRecord(persistedSession, bubble.fallbackSessionTitle, false);
+              }
+            } catch {
+              applyFallbackTurnResult({
+                sessionId: syncResult.sessionId,
+                userText: bubble.text,
+                attachments: bubble.attachments,
+                model: bubble.overrideModel,
+                replyText: syncResult.reply,
+                status: syncResult.status,
+                steps: syncResult.steps,
+                botName: syncResult.bot,
+                toolRecords: syncResult.toolRecords,
+              });
+            }
+          }
+          return true;
+        }
+
+        const acceptedSessionId = asyncAccepted.sessionId;
+        if (activeSessionIdRef.current === targetSessionId) {
+          activeSessionIdRef.current = acceptedSessionId;
+          setActiveSessionId(acceptedSessionId);
+          setActiveSessionBotLabel(asyncAccepted.botName);
+          setPendingUserMessages((prevItems) => {
+            const updated = prevItems.map((item) => {
+              if (item.localId !== bubble.localId) return item;
+
+              return {
+                ...item,
+                sessionId: acceptedSessionId,
+                accepted: true,
+                status: 'accepted' as const,
+                errorMessage: undefined,
+              };
+            });
+            pendingUserMessagesRef.current = updated;
+            return updated;
+          });
+        }
+
+        upsertLocalSession({
+          id: acceptedSessionId,
+          title: buildSessionTitle(bubble.fallbackSessionTitle),
+          botId: asyncAccepted.botId,
+          botName: asyncAccepted.botName,
+          model: bubble.overrideModel ?? bubble.botDefaultModel,
+          workspace: bubble.targetWorkspace ?? 'default',
+          state: 'running',
+          steps: activeSteps,
+          kind: activeSessionKind,
+          channel: activeSessionChannel,
+          originSessionId: activeOriginSessionId,
+          updatedAt: Date.now(),
+        });
+
+        if (activeSessionIdRef.current === acceptedSessionId) {
+          ensureSessionSseWatcher(acceptedSessionId, bubble.initialAfterSeq);
+          //M 外部独占 Relay 或 @@ 点名约 10ms 落盘：温和补拉一次会话快照以即时收敛乐观气泡与 relayMessageId。
+          if (bubble.isRelayBoundTurn) {
+            scheduleQuickSessionSync(acceptedSessionId, 100);
+          }
+        }
+        return true;
+      } catch (sendError: unknown) {
+        markPendingMessageFailed(bubble, sendError);
+        //G 失败气泡已原位保留在消息流中并附带「↻ 重试 / × 移除」，返回 true 避免编辑器重复回填造成双份文本。
+        return true;
+      } finally {
+        setSubmittingPostCount((prevCount) => Math.max(0, prevCount - 1));
+      }
+    };
+
+    //M 仅串行化极速 HTTP POST（~5ms），确保连发多条按按下回车顺序入队，绝不等待模型或外部 AI 回复。
+    let postResultPromise: Promise<boolean> = Promise.resolve(true);
+    const prevChain = sendPostChainRef.current;
+    sendPostChainRef.current = prevChain.then(async () => {
+      postResultPromise = runHttpPost();
+      await postResultPromise;
+    });
+    await sendPostChainRef.current;
+    return postResultPromise;
+  };
+
+  /** 点击失败气泡的「↻ 重试」按钮：原地复原排队态并复用原始载荷重新投递。 */
+  const handleRetryPendingMessage = (localId: string): void => {
+    const targetItem = pendingUserMessagesRef.current.find(
+      (item) => item.localId === localId && item.status === 'failed',
+    );
+    if (targetItem === undefined) return;
+
+    const retryNow = Date.now();
+    const retriedBubble: PendingUserMessageItem = {
+      ...targetItem,
+      createdAt: retryNow,
+      accepted: false,
+      status: 'queued',
+      errorMessage: undefined,
+    };
+    const nextList = pendingUserMessagesRef.current.map((item) => {
+      if (item.localId !== localId) return item;
+
+      return retriedBubble;
+    });
+    pendingUserMessagesRef.current = nextList;
+    setPendingUserMessages(nextList);
+
+    if (activeSessionIdRef.current === targetItem.sessionId) {
+      setActiveSessionState('running');
+      const activeBotSnap = selectedBotRef.current ?? selectedBot;
+      if (targetItem.optimisticRelayPending && activeBotSnap?.exclusiveHelper !== undefined) {
+        const helperInfo = activeBotSnap.exclusiveHelper;
+        setActiveMeta((prevMeta) => {
+          if (api.parseRelayPendingMeta(prevMeta.relayPending) !== undefined) return prevMeta;
+
+          return {
+            ...prevMeta,
+            relayPending: {
+              workerId: helperInfo.workerId,
+              displayName: helperInfo.displayName,
+              matchedPrefix: 'exclusive_bots',
+              forwardedAt: retryNow,
+            },
+          };
+        });
+      }
+      if (!targetItem.isRelayBoundTurn) {
+        setActiveLiveStep((prevStep) => prevStep ?? '正在重新发送…');
+      }
+    }
+
+    void enqueuePendingMessagePost(retriedBubble);
+  };
+
+  /** 点击失败气泡的「× 移除」按钮：从消息流移除该失败条目，并在空白失败会话下保持干净 idle 状态。 */
+  const handleDismissPendingMessage = (localId: string): void => {
+    const removedItem = pendingUserMessagesRef.current.find((item) => item.localId === localId);
+    const filtered = pendingUserMessagesRef.current.filter((item) => item.localId !== localId);
+    pendingUserMessagesRef.current = filtered;
+    setPendingUserMessages(filtered);
+
+    if (removedItem !== undefined && activeSessionIdRef.current === removedItem.sessionId) {
+      const hasAnyActiveForSession = filtered.some(
+        (item) => item.sessionId === removedItem.sessionId && item.status !== 'failed',
+      );
+      if (!hasAnyActiveForSession && activeSessionSnapshotRef.current === undefined) {
+        setActiveSessionState('idle');
+        setActiveLiveStep(undefined);
+      }
+    }
+  };
+
+  /**
    * 非阻塞发送用户消息（像飞书/微信一样支持无限连续发问，永不锁死输入框）：
    * 立即追加乐观用户气泡并按 FIFO 顺序投递 POST ./api/message/async (202 Accepted)，
    * 返回 202 后即刻返回 true 释放发送周期，后台共享单条 SSE 流持续同步状态与回信。
@@ -6260,12 +6649,41 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       fallbackSessionTitle = `[附件] ${normalizedAttachments[0]?.name ?? '文件'}`;
     }
 
+    let debugFlag: boolean | undefined;
+    if (sendOptions?.debug === true) {
+      debugFlag = true;
+    }
+    let initialTraceFlag: boolean | undefined;
+    if (isBrandNewSession && pendingNewSessionTraceEnabledRef.current) {
+      initialTraceFlag = true;
+      setPendingNewSessionTraceEnabled(false);
+    }
+
+    const messagePayload: types.SendMessagePayload = {
+      text: cleanedDraft,
+      bot: targetBotArg,
+      from: 'web-ui',
+      workspace: targetWorkspace,
+      sessionId: targetSessionId,
+      model: overrideModel,
+      attachments: attachmentsPayload,
+      debug: debugFlag,
+      traceEnabled: initialTraceFlag,
+    };
+
     pendingMsgSeqRef.current += 1;
     const localBubbleId = `opt_${String(Date.now())}_${String(pendingMsgSeqRef.current)}`;
     const nowTimestamp = Date.now();
-    if (pendingUserMessagesRef.current.length === 0) {
+    const hasCurrentActivePending = pendingUserMessagesRef.current.some(
+      (item) => item.sessionId === targetSessionId && item.status !== 'failed',
+    );
+    if (!hasCurrentActivePending) {
       pendingBaselineUserCountRef.current = activeTranscriptRef.current.filter((entry) => entry.role === 'user').length;
     }
+
+    const optimisticRelayPending =
+      exclusiveHelperInfo !== undefined && api.parseRelayPendingMeta(activeMeta.relayPending) === undefined;
+
     const optimisticBubble: PendingUserMessageItem = {
       localId: localBubbleId,
       sessionId: targetSessionId,
@@ -6273,6 +6691,15 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       attachments: attachmentsPayload,
       createdAt: nowTimestamp,
       accepted: false,
+      status: 'queued',
+      payload: messagePayload,
+      fallbackSessionTitle,
+      isRelayBoundTurn,
+      optimisticRelayPending,
+      initialAfterSeq,
+      overrideModel,
+      targetWorkspace,
+      botDefaultModel: activeBotSnapshot?.model ?? '',
     };
     const nextPendingList = [...pendingUserMessagesRef.current, optimisticBubble];
     pendingUserMessagesRef.current = nextPendingList;
@@ -6303,131 +6730,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       chatVirtuosoRef.current?.scrollToIndex({ index: 'LAST', align: 'end', behavior: 'smooth' });
     });
 
-    let debugFlag: boolean | undefined;
-    if (sendOptions?.debug === true) {
-      debugFlag = true;
-    }
-    let initialTraceFlag: boolean | undefined;
-    if (isBrandNewSession && pendingNewSessionTraceEnabledRef.current) {
-      initialTraceFlag = true;
-      setPendingNewSessionTraceEnabled(false);
-    }
-
-    const messagePayload: types.SendMessagePayload = {
-      text: cleanedDraft,
-      bot: targetBotArg,
-      from: 'web-ui',
-      workspace: targetWorkspace,
-      sessionId: targetSessionId,
-      model: overrideModel,
-      attachments: attachmentsPayload,
-      debug: debugFlag,
-      traceEnabled: initialTraceFlag,
-    };
-
-    const runHttpPost = async (): Promise<boolean> => {
-      setSubmittingPostCount((prevCount) => prevCount + 1);
-      try {
-        let asyncAccepted: types.SendMessageAsyncResponse | undefined;
-        try {
-          asyncAccepted = await api.sendMessageAsync(messagePayload);
-        } catch (asyncError: unknown) {
-          const isUnsupportedAsync =
-            asyncError instanceof api.JimuApiError
-            && asyncError.statusCode === 404
-            && (asyncError.code === 'HTTP_404' || asyncError.code === 'FST_ERR_NOT_FOUND');
-          if (!isUnsupportedAsync) {
-            throw asyncError;
-          }
-        }
-
-        if (asyncAccepted === undefined) {
-          //G 兼容不支持 /api/message/async 的极早期服务端，后台回退同步端点不阻塞后续输入。
-          const syncResult = await api.sendMessage(messagePayload);
-          if (activeSessionIdRef.current === targetSessionId) {
-            try {
-              const persistedSession = await api.fetchSession(syncResult.sessionId);
-              if (activeSessionIdRef.current === targetSessionId) {
-                applyStoredSessionRecord(persistedSession, fallbackSessionTitle, false);
-              }
-            } catch {
-              applyFallbackTurnResult({
-                sessionId: syncResult.sessionId,
-                userText: cleanedDraft,
-                attachments: attachmentsPayload,
-                model: overrideModel,
-                replyText: syncResult.reply,
-                status: syncResult.status,
-                steps: syncResult.steps,
-                botName: syncResult.bot,
-                toolRecords: syncResult.toolRecords,
-              });
-            }
-          }
-          return true;
-        }
-
-        const acceptedSessionId = asyncAccepted.sessionId;
-        if (activeSessionIdRef.current === targetSessionId) {
-          activeSessionIdRef.current = acceptedSessionId;
-          setActiveSessionId(acceptedSessionId);
-          setActiveSessionBotLabel(asyncAccepted.botName);
-          setPendingUserMessages((prevItems) => {
-            const updated = prevItems.map((item) => {
-              if (item.localId !== localBubbleId) return item;
-
-              return { ...item, sessionId: acceptedSessionId, accepted: true };
-            });
-            pendingUserMessagesRef.current = updated;
-            return updated;
-          });
-        }
-
-        upsertLocalSession({
-          id: acceptedSessionId,
-          title: buildSessionTitle(fallbackSessionTitle),
-          botId: asyncAccepted.botId,
-          botName: asyncAccepted.botName,
-          model: overrideModel ?? activeBotSnapshot?.model ?? '',
-          workspace: targetWorkspace ?? 'default',
-          state: 'running',
-          steps: activeSteps,
-          kind: activeSessionKind,
-          channel: activeSessionChannel,
-          originSessionId: activeOriginSessionId,
-          updatedAt: Date.now(),
-        });
-
-        if (activeSessionIdRef.current === acceptedSessionId) {
-          ensureSessionSseWatcher(acceptedSessionId, initialAfterSeq);
-          //M 外部独占 Relay 或 @@ 点名约 10ms 落盘：温和补拉一次会话快照以即时收敛乐观气泡与 relayMessageId。
-          if (isRelayBoundTurn) {
-            scheduleQuickSessionSync(acceptedSessionId, 100);
-          }
-        }
-        return true;
-      } catch (sendError: unknown) {
-        setPendingUserMessages((prevItems) => {
-          const filtered = prevItems.filter((item) => item.localId !== localBubbleId);
-          pendingUserMessagesRef.current = filtered;
-          return filtered;
-        });
-        void message.error(`发送失败：${sharedUi.getReadableError(sendError)}`);
-        return false;
-      } finally {
-        setSubmittingPostCount((prevCount) => Math.max(0, prevCount - 1));
-      }
-    };
-
-    //M 仅串行化极速 HTTP POST（~5ms），确保连发多条按按下回车顺序入队，绝不等待模型或外部 AI 回复。
-    let postResultPromise: Promise<boolean> = Promise.resolve(false);
-    const prevChain = sendPostChainRef.current;
-    sendPostChainRef.current = prevChain.then(async () => {
-      postResultPromise = runHttpPost();
-      await postResultPromise;
-    });
-    await sendPostChainRef.current;
-    return postResultPromise;
+    return enqueuePendingMessagePost(optimisticBubble);
   };
 
   /** 主动停止正在运行的内部模型会话：调用 POST ./api/sessions/:id/stop 并中止当前 SSE 订阅。 */
@@ -7071,18 +7374,29 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     void refreshUnackedReplies({ sessionId: activeSessionIdRef.current });
   }, [refreshUnackedReplies]);
 
-  /** 从「待阅回复」抽屉一键跳转定位到对应会话。 */
+  /** 从「待阅回复」抽屉一键跳转定位到对应会话与精准消息位置（桌面宽屏保持抽屉常驻，方便批量连续审阅）。 */
   const handleJumpToUnackedSession = react.useCallback(
-    (targetSessionId: string): void => {
-      setReplyAckDrawerOpen(false);
+    (target: replyAckDrawer.JumpToReplyTarget): void => {
+      const keepDrawerOpenDesktop =
+        typeof window !== 'undefined' && window.innerWidth >= 1024 && !isCompactViewport;
+      if (!keepDrawerOpenDesktop) {
+        setReplyAckDrawerOpen(false);
+      }
+      pendingJumpMessageIdRef.current = target.messageId;
+      setActiveReplyAckMessageId(target.messageId);
       setMobileSettingsActive(false);
       setActiveMode('bots');
       if (isCompactViewport) {
         setMobileChatOpen(true);
       }
-      void handleLoadSession(targetSessionId);
+      if (activeSessionIdRef.current === target.sessionId) {
+        setJumpTriggerSeq((prevSeq) => prevSeq + 1);
+        void refreshUnackedReplies({ silent: true, sessionId: target.sessionId });
+        return;
+      }
+      void handleLoadSession(target.sessionId);
     },
-    [handleLoadSession, isCompactViewport],
+    [handleLoadSession, isCompactViewport, refreshUnackedReplies],
   );
 
   //M 登录就绪后加载一次「待阅回复」配置开关状态（关闭态不做任何后台轮询）。
@@ -7159,18 +7473,29 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       turn: turnItem,
     }));
 
-    for (const pendingItem of pendingUserMessages) {
+    const visiblePendingMessages = pendingUserMessages.filter((pendingItem) => {
+      if (activeSessionId === undefined) return true;
+
+      return pendingItem.sessionId === activeSessionId;
+    });
+
+    for (const pendingItem of visiblePendingMessages) {
       streamItems.push({
         kind: 'pending-user',
         id: pendingItem.localId,
         text: pendingItem.text,
         attachments: pendingItem.attachments,
+        createdAt: pendingItem.createdAt,
         accepted: pendingItem.accepted,
+        status: pendingItem.status,
+        errorMessage: pendingItem.errorMessage,
       });
     }
 
+    const hasActivePending = visiblePendingMessages.some((item) => item.status !== 'failed');
+
     if (activeExclusiveHelper !== undefined) {
-      if ((pendingUserMessages.length > 0 || activeSessionState === 'running') && activeRelayPending === undefined) {
+      if ((hasActivePending || activeSessionState === 'running') && activeRelayPending === undefined) {
         streamItems.push({
           kind: 'pending-assistant',
           id: 'relay-pending-assistant-card',
@@ -7182,7 +7507,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
     if (activeRelayPending !== undefined) return streamItems;
 
-    if (pendingUserMessages.length > 0) {
+    if (hasActivePending) {
       streamItems.push({
         kind: 'pending-assistant',
         id: 'pending-assistant-card',
@@ -7210,6 +7535,61 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     activeSessionState,
     activeRelayPending,
   ]);
+
+  //M 「待阅回复」精准滚动定位：会话轨迹与已读映射就绪后平滑居中滚动至目标消息并触发短暂高亮环。
+  react.useEffect(() => {
+    const targetMsgId = pendingJumpMessageIdRef.current;
+    if (targetMsgId === undefined) return;
+    if (chatStreamItems.length === 0) return;
+
+    let matchedIndex = -1;
+    let matchedTurnId: string | undefined;
+    for (let idx = 0; idx < chatStreamItems.length; idx += 1) {
+      const entry = chatStreamItems[idx];
+      if (entry === undefined || entry.kind !== 'turn') {
+        continue;
+      }
+      const mappedAck = assistantReplyAckMap.get(entry.turn.id);
+      if (mappedAck?.messageId === targetMsgId) {
+        matchedIndex = idx;
+        matchedTurnId = entry.turn.id;
+        break;
+      }
+    }
+    if (matchedIndex < 0 || matchedTurnId === undefined) return;
+
+    pendingJumpMessageIdRef.current = undefined;
+    const targetIndexSnapshot = matchedIndex;
+    const targetTurnIdSnapshot = matchedTurnId;
+    window.requestAnimationFrame(() => {
+      chatVirtuosoRef.current?.scrollToIndex({
+        index: targetIndexSnapshot,
+        align: 'center',
+        behavior: 'smooth',
+      });
+    });
+    setFlashingTurnId(targetTurnIdSnapshot);
+    if (flashTimerRef.current !== undefined) {
+      window.clearTimeout(flashTimerRef.current);
+    }
+    flashTimerRef.current = window.setTimeout(() => {
+      setFlashingTurnId((prevId) => {
+        if (prevId === targetTurnIdSnapshot) return undefined;
+
+        return prevId;
+      });
+      flashTimerRef.current = undefined;
+    }, 1_800);
+  }, [chatStreamItems, assistantReplyAckMap, jumpTriggerSeq, activeSessionId]);
+
+  react.useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== undefined) {
+        window.clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = undefined;
+      }
+    };
+  }, []);
 
   /** 点击悬浮「回到底部」按钮后平滑滚动到对话流最后一条。 */
   const handleScrollToBottom = (): void => {
@@ -7255,6 +7635,15 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     return recentSessions.find((entry) => entry.id === activeSessionId);
   }, [activeSessionId, recentSessions]);
   const headerSessionTitle = activeSessionSummary?.title ?? '新对话';
+  const headerResponder = resolveResponderIdentity({
+    botName: displayBotName,
+    exclusiveHelper: activeExclusiveHelper,
+    relayPending: activeRelayPending,
+  });
+  let globalUnackedBadgeCount = 0;
+  if (replyAckEnabled && unackedTotalCount > 0) {
+    globalUnackedBadgeCount = unackedTotalCount;
+  }
 
   let togglePanelTooltip = '展开右侧工作台';
   let togglePanelIcon = <antdIcons.MenuFoldOutlined />;
@@ -7474,6 +7863,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           healthOnline={healthOnline}
           healthTooltip={healthTooltip}
           pendingApprovalCount={pendingApprovalCount}
+          unackedReplyCount={globalUnackedBadgeCount}
           onSelectMode={handleSelectPrimaryMode}
           onSelectArchSubTab={(nextSubTab) => {
             setArchSubTab(nextSubTab);
@@ -7590,7 +7980,15 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                       {activeBotAvatar}
                     </span>
                     <div className="jb-mobile-chat-identity">
-                      <span className="jb-mobile-chat-identity__name">{displayBotName}</span>
+                      <span className="jb-mobile-chat-identity__name">
+                        {displayBotName}
+                        {headerResponder.kind === 'relay' && (
+                          <span className="jb-who-chip jb-who-chip--relay jb-who-chip--compact">
+                            <antdIcons.ApiOutlined />
+                            <span>{headerResponder.label}</span>
+                          </span>
+                        )}
+                      </span>
                       <span className="jb-mobile-chat-identity__sub" title={headerSessionTitle}>
                         {headerSessionTitle}
                       </span>
@@ -7608,6 +8006,24 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                       aria-label="打开机器人与会话菜单"
                       onClick={() => setMobileNavOpen(true)}
                     />
+                    {headerResponder.kind === 'relay' && (
+                      <span
+                        className="jb-who-chip jb-who-chip--relay"
+                        title={`当前由${headerResponder.label}协同应答`}
+                      >
+                        <antdIcons.ApiOutlined />
+                        <span>{headerResponder.label}</span>
+                      </span>
+                    )}
+                    {headerResponder.kind === 'internal' && (
+                      <span
+                        className="jb-who-chip jb-who-chip--internal"
+                        title={`内部 Bot：${displayBotName}（${displayModel}）`}
+                      >
+                        <span aria-hidden="true">{activeBotAvatar}</span>
+                        <span>{displayBotName}</span>
+                      </span>
+                    )}
                     <span className="jb-chat-header__title" title={headerSessionTitle}>
                       {headerSessionTitle}
                     </span>
@@ -7761,10 +8177,11 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                         workspaces: workspaceList,
                         activeWorkspace: activeChatWorkspace,
                       });
+                      const isFailedPending = streamItem.status === 'failed';
                       return (
                         <div className="jb-turn-vrow">
                           <div className="jb-turn-vrow__inner">
-                            <div className="jb-turn jb-turn--user">
+                            <div className="jb-turn jb-turn--user" data-status={streamItem.status}>
                               <div className="jb-user-bubble">
                                 <TurnMessageMediaBlock
                                   mediaItems={parsedPending.mediaItems}
@@ -7777,8 +8194,29 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                               </div>
                               <div className="jb-turn__foot">
                                 <span>你</span>
-                                {streamItem.accepted && <span>已发送</span>}
-                                {!streamItem.accepted && <span>发送中…</span>}
+                                {!isFailedPending && streamItem.accepted && <span>已发送</span>}
+                                {!isFailedPending && !streamItem.accepted && <span>发送中…</span>}
+                                {isFailedPending && (
+                                  <span className="jb-turn__failed-bar">
+                                    <antd.Tooltip title={streamItem.errorMessage ?? '网络或服务端异常，请重试'}>
+                                      <span className="jb-failed-chip">发送失败</span>
+                                    </antd.Tooltip>
+                                    <button
+                                      type="button"
+                                      className="jb-failed-action-btn jb-failed-action-btn--retry"
+                                      onClick={() => handleRetryPendingMessage(streamItem.id)}
+                                    >
+                                      ↻ 重试
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="jb-failed-action-btn jb-failed-action-btn--remove"
+                                      onClick={() => handleDismissPendingMessage(streamItem.id)}
+                                    >
+                                      × 移除
+                                    </button>
+                                  </span>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -7867,6 +8305,15 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                     const hasTraces = turnItem.toolTraces.length > 0;
                     const splitReply = splitAssistantDebugAppendix(turnItem.text);
                     const matchedAckRef = assistantReplyAckMap.get(turnItem.id);
+                    const turnResponder = resolveResponderIdentity({
+                      botName: displayBotName,
+                      exclusiveHelper: activeExclusiveHelper,
+                      relayPending: activeRelayPending,
+                      ackRef: matchedAckRef,
+                      turnFrom: turnItem.from,
+                      turnChannel: turnItem.channel,
+                    });
+                    const isFlashingTurn = flashingTurnId === turnItem.id;
                     const parsedReplyMedia = api.parseMessageInlineMedia({
                       text: splitReply.mainMarkdown,
                       attachments: turnItem.attachments,
@@ -7874,16 +8321,26 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                       activeWorkspace: activeChatWorkspace,
                     });
                     return (
-                      <div className="jb-turn-vrow">
+                      <div className="jb-turn-vrow" data-flash={isFlashingTurn}>
                         <div className="jb-turn-vrow__inner">
                           <div className="jb-turn jb-turn--assistant">
                             <div className="jb-assistant-card">
                               <div className="jb-assistant-card__head">
                                 <span className="jb-assistant-card__who">
-                                  <span className="jb-bot-avatar jb-bot-avatar--xs" aria-hidden="true">
-                                    {activeBotAvatar}
-                                  </span>
-                                  <span>{displayBotName}</span>
+                                  {turnResponder.kind === 'relay' && (
+                                    <span className="jb-who-chip jb-who-chip--relay" title={turnResponder.label}>
+                                      <antdIcons.ApiOutlined />
+                                      <span>{turnResponder.label}</span>
+                                    </span>
+                                  )}
+                                  {turnResponder.kind === 'internal' && (
+                                    <>
+                                      <span className="jb-bot-avatar jb-bot-avatar--xs" aria-hidden="true">
+                                        {activeBotAvatar}
+                                      </span>
+                                      <span>{displayBotName}</span>
+                                    </>
+                                  )}
                                   {hasTraces && (
                                     <antd.Tag color="blue" style={{ marginInlineEnd: 0 }}>
                                       工具调用 ×{String(turnItem.toolTraces.length)}
@@ -8399,6 +8856,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           activeMode={activeMode}
           mobileSettingsActive={mobileSettingsActive}
           pendingApprovalCount={pendingApprovalCount}
+          unackedReplyCount={globalUnackedBadgeCount}
           onSelectMode={handleSelectPrimaryMode}
           onSelectSettings={handleOpenMobileSettingsTab}
         />
@@ -8464,6 +8922,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         loading={loadingUnackedReplies}
         ackingMessageId={ackingMessageId}
         ackingAll={ackingAllReplies}
+        activeMessageId={activeReplyAckMessageId}
         errorText={replyAckError}
         onClose={() => setReplyAckDrawerOpen(false)}
         onRefresh={() => refreshUnackedReplies({ sessionId: activeSessionIdRef.current })}

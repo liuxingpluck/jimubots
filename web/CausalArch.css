@@ -2904,6 +2904,41 @@
   font-style: italic;
 }
 
+.jb-causal-contract-empty-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px dashed var(--border-subtle);
+  background: var(--bg-elevated);
+  font-size: calc(var(--jb-arch-inspector-fs, 13px) - 1.5px);
+  color: var(--text-tertiary);
+}
+
+.jb-causal-contract-empty-summary__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jb-causal-contract-empty-toggle {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  color: var(--accent, #60a5fa);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.jb-causal-contract-empty-toggle:hover {
+  text-decoration: underline;
+}
+
 .jb-causal-contract-cleanup {
   padding: 6px 8px;
   border-radius: 7px;

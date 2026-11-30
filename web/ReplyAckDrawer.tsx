@@ -15,6 +15,15 @@ import type * as types from './Types.ts';
 const MAX_QUESTION_PREVIEW_CHARS = 90;
 const MAX_REPLY_PREVIEW_CHARS = 180;
 
+/** 兜底时间序配对最大允许时间差（120 秒，避免跨轮错绑已读芯片）。 */
+const FALLBACK_PAIR_MAX_DELTA_MS = 120_000;
+
+/** 「待阅回复」跳转目标定位参数（#783 单对象入参）。 */
+export interface JumpToReplyTarget {
+  readonly sessionId: string;    /** 目标会话 ID */
+  readonly messageId: string;    /** 目标 AI 回复消息 ID */
+}
+
 /** 「待阅回复」侧滑抽屉组件属性。 */
 export interface ReplyAckDrawerProps {
   readonly open: boolean;                                                            /** 抽屉是否打开 */
@@ -24,10 +33,11 @@ export interface ReplyAckDrawerProps {
   readonly loading: boolean;                                                         /** 是否正在拉取列表 */
   readonly ackingMessageId: string | undefined;                                      /** 正在单条确认的消息 ID */
   readonly ackingAll: boolean;                                                       /** 是否正在执行全部标为已读 */
+  readonly activeMessageId?: string;                                                 /** 当前在聊天区高亮定位的消息 ID */
   readonly errorText: string | undefined;                                            /** 可选拉取异常文案 */
   readonly onClose: () => void;                                                      /** 关闭抽屉回调 */
   readonly onRefresh: () => Promise<void>;                                           /** 刷新未读列表回调 */
-  readonly onJumpToSession: (sessionId: string) => void;                             /** 跳转到指定会话回调 */
+  readonly onJumpToSession: (target: JumpToReplyTarget) => void;                     /** 跳转到指定会话并定位消息回调 */
   readonly onAckReply: (messageId: string, acked: boolean, sessionId?: string) => Promise<void>; /** 确认单条已读回调 */
   readonly onAckAll: () => Promise<void>;                                            /** 全部标为已读回调 */
 }
@@ -94,16 +104,27 @@ export function matchAssistantTurnsToReplyAcks(
     unmatchedTurns.push(turn);
   }
 
-  //M 第二轮：对包含调试附录或格式微调的余下气泡，按剩余记录时间序逐一配对。
+  //M 第二轮：对包含调试附录或格式微调的余下气泡，按剩余记录在 120 秒时间窗内择近配对，防止跨轮错绑。
   const remainingRefs = sessionReplies.filter((ref) => !usedReplyIds.has(ref.messageId));
-  let refCursor = 0;
+  const usedFallbackIds = new Set<string>();
   for (const turn of unmatchedTurns) {
-    const nextRef = remainingRefs[refCursor];
-    if (nextRef === undefined) {
-      break;
+    let bestFallback: types.SessionReplyAckRef | undefined;
+    let bestDelta = FALLBACK_PAIR_MAX_DELTA_MS + 1;
+    for (const candidateRef of remainingRefs) {
+      if (usedFallbackIds.has(candidateRef.messageId)) {
+        continue;
+      }
+      const delta = Math.abs(candidateRef.createdAt - turn.timestamp);
+      if (delta <= FALLBACK_PAIR_MAX_DELTA_MS && delta < bestDelta) {
+        bestDelta = delta;
+        bestFallback = candidateRef;
+      }
     }
-    refCursor += 1;
-    result.set(turn.id, nextRef);
+    if (bestFallback === undefined) {
+      continue;
+    }
+    usedFallbackIds.add(bestFallback.messageId);
+    result.set(turn.id, bestFallback);
   }
 
   return result;
@@ -183,16 +204,40 @@ export function ReplyAckDrawer(props: ReplyAckDrawerProps): react.JSX.Element {
 
         {hasItems && (
           <div className="jb-reply-ack-list" role="list" aria-label="未读 AI 回复列表">
-            {props.items.map((item) => {
+            {props.items.map((item, itemIdx) => {
               const isBusy = props.ackingMessageId === item.messageId || props.ackingAll;
               const canJump = item.sessionId.trim().length > 0;
+              const isCurrent = props.activeMessageId === item.messageId;
+              const nextItem = props.items[itemIdx + 1] ?? props.items[itemIdx - 1];
+              const canAckAndNext = nextItem !== undefined && nextItem.sessionId.trim().length > 0;
+              let cardClass = 'jb-reply-ack-card';
+              let ariaCurrentAttr: 'true' | undefined;
+              if (isCurrent) {
+                cardClass = 'jb-reply-ack-card jb-reply-ack-card--current';
+                ariaCurrentAttr = 'true';
+              }
               let sourceChipClass = 'jb-reply-ack-source jb-reply-ack-source--bot';
               if (item.isExternalRelay) {
                 sourceChipClass = 'jb-reply-ack-source jb-reply-ack-source--relay';
               }
 
+              const handleAckAndJumpNext = async (): Promise<void> => {
+                await props.onAckReply(item.messageId, true, item.sessionId);
+                if (nextItem !== undefined && nextItem.sessionId.trim().length > 0) {
+                  props.onJumpToSession({
+                    sessionId: nextItem.sessionId,
+                    messageId: nextItem.messageId,
+                  });
+                }
+              };
+
               return (
-                <article key={item.messageId} className="jb-reply-ack-card" role="listitem">
+                <article
+                  key={item.messageId}
+                  className={cardClass}
+                  role="listitem"
+                  aria-current={ariaCurrentAttr}
+                >
                   <div className="jb-reply-ack-card__top">
                     <div className="jb-reply-ack-card__tags">
                       <span className={sourceChipClass} title={item.sourceLabel}>
@@ -233,7 +278,12 @@ export function ReplyAckDrawer(props: ReplyAckDrawerProps): react.JSX.Element {
                         size="small"
                         type="text"
                         icon={<antdIcons.EnterOutlined />}
-                        onClick={() => props.onJumpToSession(item.sessionId)}
+                        onClick={() =>
+                          props.onJumpToSession({
+                            sessionId: item.sessionId,
+                            messageId: item.messageId,
+                          })
+                        }
                       >
                         跳转到该会话
                       </antd.Button>
@@ -241,17 +291,30 @@ export function ReplyAckDrawer(props: ReplyAckDrawerProps): react.JSX.Element {
                     {!canJump && (
                       <span className="jb-reply-ack-card__no-session">独立协同回信</span>
                     )}
-                    <antd.Button
-                      size="small"
-                      type="primary"
-                      ghost
-                      icon={<antdIcons.CheckOutlined />}
-                      loading={isBusy}
-                      disabled={isBusy}
-                      onClick={() => void props.onAckReply(item.messageId, true, item.sessionId)}
-                    >
-                      ✓ 确认已读
-                    </antd.Button>
+                    <div className="jb-reply-ack-card__foot-actions">
+                      {canAckAndNext && (
+                        <antd.Button
+                          size="small"
+                          type="default"
+                          loading={isBusy}
+                          disabled={isBusy}
+                          onClick={() => void handleAckAndJumpNext()}
+                        >
+                          ✓ 确认并下一条
+                        </antd.Button>
+                      )}
+                      <antd.Button
+                        size="small"
+                        type="primary"
+                        ghost
+                        icon={<antdIcons.CheckOutlined />}
+                        loading={isBusy}
+                        disabled={isBusy}
+                        onClick={() => void props.onAckReply(item.messageId, true, item.sessionId)}
+                      >
+                        ✓ 确认已读
+                      </antd.Button>
+                    </div>
                   </div>
                 </article>
               );

@@ -514,7 +514,7 @@ function formatExternalSourceLabel(displayName: string, workerId: string): strin
 }
 
 /**
- * 校验当前账号是否有权查看指定工作区的会话回复（对 `member` 角色严格遵循工作区白名单）。
+ * 校验当前账号是否有权查看指定工作区的会话回复（P0-3 / R1：对 `member` 角色严格遵循 Fail-Closed 工作区白名单）。
  * @param auth SEC-01 鉴权上下文。
  * @param workspace 消息所属工作区名。
  * @returns 有权查看返回 true。
@@ -524,9 +524,58 @@ function isWorkspaceVisibleToAuth(auth: security.AuthContext, workspace: string)
   if (auth.allowedWorkspaces === undefined || auth.allowedWorkspaces.length === 0) return true;
 
   const cleanWs = workspace.trim();
-  if (cleanWs.length === 0) return true;
+  if (cleanWs.length === 0) return false;
 
   return auth.allowedWorkspaces.includes(cleanWs);
+}
+
+/**
+ * 校验当前账号是否有权查看指定会话元数据对应的回复（阻断普通成员读取管理员或他人归属会话）。
+ * @param auth SEC-01 鉴权上下文。
+ * @param metaJson 会话 `meta_json` 原始字符串。
+ * @returns 有权查看返回 true。
+ */
+function isSessionMetaVisibleToAuth(auth: security.AuthContext, metaJson: string): boolean {
+  if (auth.role === 'boss_admin') return true;
+  if (metaJson.trim().length === 0) return true;
+
+  try {
+    const parsed: unknown = JSON.parse(metaJson);
+    if (!checks.isRecord(parsed)) return true;
+
+    let ownerRole = '';
+    if (typeof parsed.ownerRole === 'string') {
+      ownerRole = parsed.ownerRole.trim();
+    }
+    if (ownerRole === 'boss_admin') return false;
+
+    let ownerUserId = '';
+    if (typeof parsed.ownerUserId === 'string') {
+      ownerUserId = parsed.ownerUserId.trim();
+    }
+    let authUserId = '';
+    if (typeof auth.userId === 'string') {
+      authUserId = auth.userId.trim();
+    }
+    if (ownerUserId.length > 0 && (authUserId.length === 0 || ownerUserId !== authUserId)) {
+      return false;
+    }
+
+    let ownerUsername = '';
+    if (typeof parsed.ownerUsername === 'string') {
+      ownerUsername = parsed.ownerUsername.trim();
+    }
+    let authUsername = '';
+    if (typeof auth.username === 'string') {
+      authUsername = auth.username.trim();
+    }
+    if (ownerUsername.length > 0 && authUsername.length > 0 && ownerUsername !== authUsername) {
+      return false;
+    }
+  } catch {
+    //M 元数据 JSON 解析异常时按无主会话继续交由工作区白名单守卫兜底。
+  }
+  return true;
 }
 
 /**
@@ -704,6 +753,18 @@ export async function queryUnackedReplies(input: {
         continue;
       }
 
+      //G P0-3 / R1 核心修复：先执行 matchMirroredRelayReply 并登记 consumedRelayIds，
+      //G 再做工作区/租户过滤，防止不可见工作区的镜像外部回复逃逸到下方独立 relayReplies 补齐循环造成跨租户泄露！
+      const matchedRelay = matchMirroredRelayReply({
+        sessionId,
+        replyText,
+        relayBySession,
+        consumedRelayIds,
+      });
+      if (matchedRelay !== undefined) {
+        consumedRelayIds.add(matchedRelay.id);
+      }
+
       const sessionKind = readStringCol(row.session_kind).trim();
       if (sessionKind === 'guest' || sessionId.startsWith('peer_')) {
         continue;
@@ -714,11 +775,15 @@ export async function queryUnackedReplies(input: {
         continue;
       }
 
+      const metaJson = readStringCol(row.session_meta_json);
+      if (!isSessionMetaVisibleToAuth(input.auth, metaJson)) {
+        continue;
+      }
+
       const questionText = readStringCol(row.text);
       const botId = readStringCol(row.bot_id).trim();
       const botName = readStringCol(row.bot_name).trim() || botId || '助手';
       const sender = readStringCol(row.sender).trim();
-      const metaJson = readStringCol(row.session_meta_json);
       const createdAt = readNumberCol(row.created_at, 0);
       const updatedAt = readNumberCol(row.updated_at, createdAt);
       let replyTimestamp = updatedAt;
@@ -726,12 +791,6 @@ export async function queryUnackedReplies(input: {
         replyTimestamp = createdAt;
       }
 
-      const matchedRelay = matchMirroredRelayReply({
-        sessionId,
-        replyText,
-        relayBySession,
-        consumedRelayIds,
-      });
       let isExternalRelay = false;
       let workerId: string | undefined;
       let resolvedBotId = botId;
@@ -740,7 +799,6 @@ export async function queryUnackedReplies(input: {
       let channel = resolveReplyChannel({ sessionId, metaJson, sender });
 
       if (matchedRelay !== undefined) {
-        consumedRelayIds.add(matchedRelay.id);
         isExternalRelay = true;
         workerId = matchedRelay.toWorker;
         resolvedBotId = matchedRelay.toWorker;
@@ -807,12 +865,55 @@ export async function queryUnackedReplies(input: {
   }
 
   //M 补齐未镜像进 messages 表的独立外部 Relay AI 回信（如直调 /api/relay/reply 产生的结果）。
+  //G P0-3 / R1 Fail-Closed：非 boss_admin 严禁看到无会话归属的独立 relay_<id>；
+  //G 带 session_id 的记录必须正向证实其关联会话存在、非 guest、命中工作区白名单且归属可见。
+  const linkedRelaySessions = new Map<
+    string,
+    { readonly kind: string; readonly workspace: string; readonly metaJson: string }
+  >();
+  if (input.auth.role !== 'boss_admin' && hasSessionsTable) {
+    const candidateSessionIds = new Set<string>();
+    for (const relayEntry of relayReplies) {
+      if (!consumedRelayIds.has(relayEntry.id) && relayEntry.sessionId.length > 0) {
+        candidateSessionIds.add(relayEntry.sessionId);
+      }
+    }
+    for (const candidateSid of candidateSessionIds) {
+      const sRows = await db.query<Record<string, unknown>>(
+        'SELECT kind, workspace, meta_json FROM sessions WHERE id = ? LIMIT 1',
+        [candidateSid],
+      );
+      if (sRows.length > 0) {
+        linkedRelaySessions.set(candidateSid, {
+          kind: readStringCol(sRows[0].kind).trim(),
+          workspace: readStringCol(sRows[0].workspace).trim(),
+          metaJson: readStringCol(sRows[0].meta_json),
+        });
+      }
+    }
+  }
+
   for (const relayEntry of relayReplies) {
     if (consumedRelayIds.has(relayEntry.id)) {
       continue;
     }
     if (relayEntry.sessionId.startsWith('peer_')) {
       continue;
+    }
+    if (input.auth.role !== 'boss_admin') {
+      if (relayEntry.sessionId.length === 0) {
+        continue;
+      }
+      const linkedSession = linkedRelaySessions.get(relayEntry.sessionId);
+      if (linkedSession === undefined || linkedSession.kind === 'guest') {
+        continue;
+      }
+      if (!isWorkspaceVisibleToAuth(input.auth, linkedSession.workspace)) {
+        continue;
+      }
+      if (!isSessionMetaVisibleToAuth(input.auth, linkedSession.metaJson)) {
+        continue;
+      }
     }
 
     const syntheticId = `relay_${String(relayEntry.id)}`;
@@ -1124,10 +1225,10 @@ export function registerReplyAckRoutes(input: RegisterReplyAckRoutesInput): void
     });
   });
 
-  //M 2. PUT /api/ui/reply-ack/settings：持久化更新「待阅回复」配置开关（不破坏 config.yaml）。
+  //M 2. PUT /api/ui/reply-ack/settings：持久化更新全局「待阅回复」配置开关（R2 修复：严限 boss_admin）。
   app.put('/api/ui/reply-ack/settings', async (req, reply) => {
     const auth = server.getRequestAuth(req);
-    assertReplyAckAuthAllowed(auth);
+    security.requireBossAdmin(auth);
 
     if (!checks.isRecord(req.body) || typeof req.body.enabled !== 'boolean') {
       await reply.code(400).send({ ok: false, error: '参数 enabled 必须为布尔值' });

@@ -256,6 +256,7 @@ export interface ReceiveMessageInput {
   readonly debug?: boolean;                            /** 可选显式单轮开启全链路事件轨迹录制与调试追踪 */
   readonly traceEnabled?: boolean;                     /** 可选新建会话时直接持久化开启本会话调试录制 */
   readonly owner?: SessionOwnerMeta;                   /** 仅由服务端依据 requestAuth 注入的只读新建会话归属信息 */
+  readonly actor?: security.AuthContext;               /** 可选服务端调用者鉴权上下文（P0-1 服务层归属与工作区白名单纵深防御） */
 }
 
 /** 更新单会话持久调试录制开关入参（单对象入参 `#783`）。 */
@@ -304,6 +305,7 @@ export interface MirrorInboundMessageInput {
   readonly attachments?: readonly ChatAttachment[];    /** 可选附件清单 */
   readonly createdAt?: number;                         /** 可选入站时间戳 */
   readonly relayPending?: RelayPendingMeta;            /** 可选写入 session.meta.relayPending 的转发状态信息 */
+  readonly owner?: SessionOwnerMeta;                   /** 可选新建会话时由服务端注入的只读归属元信息 */
 }
 
 /** 镜像写入外部协同入站消息的回执摘要。 */
@@ -1929,23 +1931,24 @@ export function sanitizeGuestPeerText(rawText: string, systemPromptToHide?: stri
  * 机器人编排与持久化服务：管理动态机器人名单、前/后台会话、节点分叉、异步方言无关持久化与串行续聊。
  */
 export class BotsService extends cordis.Service {
-  private readonly botList: BotConfig[] = [];                                   /** 当前生效的动态机器人配置清单 */
-  private readonly sessionPrompts = new Map<string, string>();                  /** sessionId → 机器人系统提示词 */
-  private readonly activeTurnBotIds = new Map<string, string>();                /** 本轮执行中的机器人 ID 映射 */
-  private readonly turnGeneBundles = new Map<string, BotGenePromptBundle>();    /** 本轮冻结的磁盘基因提示词包缓存 */
-  private readonly sessionQueue = new sessionHelpers.SerialKeyQueue();          /** 同 sessionId 串行化队列锁 */
-  private readonly clampedThinkingSessions = new Set<string>();                 /** 运行期间主动尝试越权高思考被钳制的会话 */
-  private readonly autoThinkingSessions = new Set<string>();                    /** 仅由系统默认注入前台思考标记的会话集合 */
-  private readonly forkedSessionIds = new Set<string>();                        /** 已知分叉或派生会话 ID 集合（控制工具可见性） */
-  private readonly activeDebugSessions = new Set<string>();                     /** 本轮开启行内全链路调试追踪的活跃会话集合 */
-  private readonly activeTurnChannels = new Map<string, MessageChannel>();      /** 本轮执行中的入站渠道标识映射 */
-  private readonly activeGuestPeerSessions = new Set<string>();                 /** 本轮处于 PeerApi 访客物理隔离沙箱的会话集合 */
-  private readonly activeGuestRawPrompts = new Map<string, string>();           /** 访客会话原始机器人系统词 */
-  private readonly botManagedFallbackSessions = new Set<string>();              /** 由 Bot 同步过 fallbackModels 的会话 */
-  private readonly pendingTraceEnabled = new Map<string, boolean>();            /** 异步首轮尚未建库前暂存的单会话录制开关 */
-  private readonly latestSessionTraceToggle = new Map<string, boolean>();       /** 最近持久化调试开关内存镜像 */
-  private readonly pluginRawConfig: unknown;                                    /** 可选 bots 插件级原始配置对象 */
-  private historyToolRegistered = false;                                        /** 是否已向 ctx.tools 注册只读历史翻查工具 */
+  private readonly botList: BotConfig[] = [];                                        /** 当前生效的动态机器人配置清单 */
+  private readonly sessionPrompts = new Map<string, string>();                       /** sessionId → 机器人系统提示词 */
+  private readonly activeTurnBotIds = new Map<string, string>();                     /** 本轮执行中的机器人 ID 映射 */
+  private readonly turnGeneBundles = new Map<string, BotGenePromptBundle>();         /** 本轮冻结的磁盘基因提示词包缓存 */
+  private readonly sessionQueue = new sessionHelpers.SerialKeyQueue();               /** 同 sessionId 串行化队列锁 */
+  private readonly clampedThinkingSessions = new Set<string>();                      /** 运行期间主动尝试越权高思考被钳制的会话 */
+  private readonly autoThinkingSessions = new Set<string>();                         /** 仅由系统默认注入前台思考标记的会话集合 */
+  private readonly forkedSessionIds = new Set<string>();                             /** 已知分叉或派生会话 ID 集合（控制工具可见性） */
+  private readonly activeDebugSessions = new Set<string>();                          /** 本轮开启行内全链路调试追踪的活跃会话集合 */
+  private readonly activeTurnChannels = new Map<string, MessageChannel>();           /** 本轮执行中的入站渠道标识映射 */
+  private readonly activeGuestPeerSessions = new Set<string>();                      /** 本轮处于 PeerApi 访客物理隔离沙箱的会话集合 */
+  private readonly activeGuestRawPrompts = new Map<string, string>();                /** 访客会话原始机器人系统词 */
+  private readonly botManagedFallbackSessions = new Set<string>();                   /** 由 Bot 同步过 fallbackModels 的会话 */
+  private readonly pendingTraceEnabled = new Map<string, boolean>();                 /** 异步首轮尚未建库前暂存的单会话录制开关 */
+  private readonly latestSessionTraceToggle = new Map<string, boolean>();            /** 最近持久化调试开关内存镜像 */
+  private readonly sessionAllowedWorkspaces = new Map<string, readonly string[]>();  /** 非管理员会话绑定的授权工作区白名单边界 */
+  private readonly pluginRawConfig: unknown;                                         /** 可选 bots 插件级原始配置对象 */
+  private historyToolRegistered = false;                                             /** 是否已向 ctx.tools 注册只读历史翻查工具 */
 
   private readonly turnDebugSnapshots = new Map<string, TurnDebugRuntimeSnapshot>();  /** 本轮关口一运行配置快照 */
 
@@ -1961,7 +1964,11 @@ export class BotsService extends cordis.Service {
     this.syncBotsFromConfig();
     this.registerHistoryTool();
     ctx.on('config/reloaded', () => {
-      this.syncBotsFromConfig();
+      try {
+        this.syncBotsFromConfig();
+      } catch (err: unknown) {
+        console.warn(`[bots] 配置热重载机器人校验失败，已保留原有效机器人列表：${sessionHelpers.getErrorSummary(err)}`);
+      }
     });
 
     //M 关口一（前置优先）：先于 model-pi/context-fit 注入磁盘基因与稳定前缀、执行默认 100 条活跃窗口与思考档封顶。
@@ -2344,17 +2351,18 @@ export class BotsService extends cordis.Service {
 
   /**
    * 从 Resources 配置动态刷新机器人名单，并提前校验所有显式 `system_prompt_file` / 文件路径型 `system_prompt` 防穿越；
-   * 配置为空时仅兜底通用默认名「助手」。
+   * 遵循 H1 原子替换原则：全部校验通过后再一次性替换 `botList`，避免中途抛错导致原有有效机器人列表被半截清空。
    */
   syncBotsFromConfig(): void {
-    this.botList.length = 0;
     const configured = this.ctx.resources.config.bots;
     if (configured.length === 0) {
+      this.botList.length = 0;
       this.botList.push(FALLBACK_BOT);
       return;
     }
 
     const rawBots = this.ctx.resources.config.raw.bots;
+    const nextBots: BotConfig[] = [];
     for (const bot of configured) {
       //G 启动及热重载期即校验磁盘提示词路径安全边界（SEC-03），拦截目录穿越与符号链接逃逸。
       harnessPromptMod.resolveBotConfiguredSystemPrompt({
@@ -2364,8 +2372,11 @@ export class BotsService extends cordis.Service {
         fallbackInlinePrompt: bot.systemPrompt,
         rawBots,
       });
-      this.botList.push(bot);
+      nextBots.push(bot);
     }
+
+    this.botList.length = 0;
+    this.botList.push(...nextBots);
   }
 
   /**
@@ -2472,6 +2483,16 @@ export class BotsService extends cordis.Service {
       throw new security.SecurityError('SEC-03', 404, `未登记的工作区：${wsName}`);
     }
 
+    if (input.actor !== undefined) {
+      this.assertActorReceiveMessageAllowed({
+        actor: input.actor,
+        sessionId: targetSessionId,
+        workspace: wsInfo.name,
+        existingSession,
+        memSession: memCached,
+      });
+    }
+
     const sender = (input.from ?? 'anonymous').trim();
     const messageChannel = resolveChannelFromSender(sender);
 
@@ -2490,6 +2511,7 @@ export class BotsService extends cordis.Service {
             workspace: wsInfo.name,
             model: overrideModel,
             attachments: normalizedAttachments,
+            owner: input.owner,
           });
         }
         if (dispatched === undefined) {
@@ -2501,6 +2523,7 @@ export class BotsService extends cordis.Service {
             workspace: wsInfo.name,
             model: overrideModel,
             attachments: normalizedAttachments,
+            owner: input.owner,
           });
         }
         if (dispatched !== undefined) {
@@ -3288,7 +3311,79 @@ export class BotsService extends cordis.Service {
   }
 
   /**
+   * 校验调用者（`actor`）在服务层发起或续聊时的会话归属与授权工作区白名单边界（P0-1 纵深防御）。
+   * @param params 包含调用者上下文、会话 ID、目标工作区及已存在会话快照的内部参数对象。
+   */
+  private assertActorReceiveMessageAllowed(params: {
+    readonly actor: security.AuthContext;              /** 服务端鉴权上下文 */
+    readonly sessionId: string;                        /** 目标会话唯一 ID */
+    readonly workspace: string;                        /** 目标工作区名称 */
+    readonly existingSession?: StoredSessionRecord;    /** 可选数据库持久化会话记录 */
+    readonly memSession?: Session;                     /** 可选内存会话实例 */
+  }): void {
+    security.requireVerified(params.actor);
+    if (params.actor.role === 'boss_admin') return;
+
+    if (params.actor.role !== 'member' && params.actor.role !== 'guest') {
+      throw new security.SecurityError('SEC-01', 403, '当前角色无权发起或续聊会话');
+    }
+
+    const allowedWs = params.actor.allowedWorkspaces;
+    if (allowedWs !== undefined && allowedWs.length > 0) {
+      if (!allowedWs.includes(params.workspace)) {
+        throw new security.SecurityError('SEC-01', 403, `当前账号无权在未授权工作区执行对话：${params.workspace}`);
+      }
+      this.sessionAllowedWorkspaces.set(params.sessionId, [...allowedWs]);
+    }
+
+    if (params.existingSession === undefined && params.memSession === undefined) return;
+
+    const mergedMeta: Record<string, unknown> = {
+      ...(params.memSession?.row.meta ?? {}),
+      ...(params.existingSession?.meta ?? {}),
+    };
+    let ownerRole = '';
+    if (typeof mergedMeta.ownerRole === 'string') {
+      ownerRole = mergedMeta.ownerRole.trim();
+    }
+    if (ownerRole === 'boss_admin') {
+      throw new security.SecurityError('SEC-01', 403, '当前账号无权续聊管理员会话');
+    }
+
+    let authUserId = '';
+    if (typeof params.actor.userId === 'string') {
+      authUserId = params.actor.userId.trim();
+    }
+    let ownerUserId = '';
+    if (typeof mergedMeta.ownerUserId === 'string') {
+      ownerUserId = mergedMeta.ownerUserId.trim();
+    }
+    if (params.actor.role === 'guest') {
+      if (authUserId.length === 0 || ownerUserId.length === 0 || ownerUserId !== authUserId) {
+        throw new security.SecurityError('SEC-01', 403, '访客账号仅可续聊本人归属的会话');
+      }
+    }
+    if (params.actor.role === 'member' && ownerUserId.length > 0) {
+      if (authUserId.length === 0 || ownerUserId !== authUserId) {
+        throw new security.SecurityError('SEC-01', 403, '当前成员无权续聊其他用户的会话');
+      }
+    }
+
+    let sessionWs = '';
+    if (typeof mergedMeta.workspace === 'string' && mergedMeta.workspace.trim().length > 0) {
+      sessionWs = mergedMeta.workspace.trim();
+    }
+    if (sessionWs.length === 0 && params.existingSession !== undefined) {
+      sessionWs = params.existingSession.workspace.trim();
+    }
+    if (allowedWs !== undefined && allowedWs.length > 0 && sessionWs.length > 0 && !allowedWs.includes(sessionWs)) {
+      throw new security.SecurityError('SEC-01', 403, `当前账号无权续聊未授权工作区下的会话：${sessionWs}`);
+    }
+  }
+
+  /**
    * 绑定并持久化会话的活跃工作区名称（供 `create_workspace` / `use_workspace` 在工具执行期直接调用，严禁再次竞争 `sessionQueue` 防死锁）。
+   * 若当前会话绑定了非管理员账号的 `allowedWorkspaces` 授权边界，严禁越界切换至未授权工作区（P0-1）。
    * @param input 会话 ID 与已登记工作区名称（单对象入参 `#783`）。
    */
   async bindSessionWorkspace(input: BindSessionWorkspaceInput): Promise<void> {
@@ -3302,11 +3397,34 @@ export class BotsService extends cordis.Service {
     }
 
     const cached = this.ctx.sessions.get(cleanSessionId);
+    const stored = await this.getSession(cleanSessionId);
+
+    //G P0-1 工作区边界守卫：非管理员受限会话不可通过 use_workspace / create_workspace 逃出 allowedWorkspaces。
+    let allowedBoundary = this.sessionAllowedWorkspaces.get(cleanSessionId);
+    if (allowedBoundary === undefined) {
+      const rawMetaAllowed: unknown =
+        cached?.getMeta<unknown>('ownerAllowedWorkspaces') ?? stored?.meta?.ownerAllowedWorkspaces;
+      if (Array.isArray(rawMetaAllowed)) {
+        const cleanedBoundary = rawMetaAllowed
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => item.trim());
+        if (cleanedBoundary.length > 0) {
+          allowedBoundary = cleanedBoundary;
+        }
+      }
+    }
+    if (allowedBoundary !== undefined && allowedBoundary.length > 0 && !allowedBoundary.includes(wsInfo.name)) {
+      throw new security.SecurityError(
+        'SEC-01',
+        403,
+        `当前会话归属账号无权切换至未授权工作区：${wsInfo.name}`,
+      );
+    }
+
     if (cached !== undefined) {
       cached.setMeta('workspace', wsInfo.name);
     }
 
-    const stored = await this.getSession(cleanSessionId);
     if (stored === undefined) return;
 
     const nextMeta = cloneSafeMeta(stored.meta);
@@ -3406,6 +3524,23 @@ export class BotsService extends cordis.Service {
       }
 
       const session = this.resolveOrRestoreSession(cleanSessionId, effectiveModel, effectiveKind, existingStored);
+      if (existingStored === undefined && input.owner !== undefined) {
+        const hasExistingOwner =
+          Object.hasOwn(session.row.meta, 'ownerUserId')
+          || Object.hasOwn(session.row.meta, 'ownerUsername')
+          || Object.hasOwn(session.row.meta, 'ownerRole');
+        if (!hasExistingOwner) {
+          if (typeof input.owner.ownerUserId === 'string' && input.owner.ownerUserId.trim().length > 0) {
+            session.setMeta('ownerUserId', input.owner.ownerUserId.trim());
+          }
+          if (typeof input.owner.ownerUsername === 'string' && input.owner.ownerUsername.trim().length > 0) {
+            session.setMeta('ownerUsername', input.owner.ownerUsername.trim());
+          }
+          if (typeof input.owner.ownerRole === 'string' && input.owner.ownerRole.trim().length > 0) {
+            session.setMeta('ownerRole', input.owner.ownerRole.trim());
+          }
+        }
+      }
       const prevState = session.row.state;
       const createdAt = input.createdAt ?? Date.now();
       const messageId = `msg_${crypto.randomBytes(6).toString('hex')}`;
@@ -3488,6 +3623,73 @@ export class BotsService extends cordis.Service {
         sessionId: session.row.id,
         messageId,
       };
+    });
+  }
+
+  /**
+   * 清理指定会话（内存与持久化 `sessions` 表）中的过期 `relayPending` 元数据，并将卡在 `running` 的状态安全收敛为终态（C5/C6 修复）。
+   * @param input 会话 ID、目标收敛状态及可选匹配的 relayMessageId（`#783` 单对象入参）。
+   */
+  async clearSessionRelayPending(input: {
+    readonly sessionId: string;           /** 目标会话唯一 ID */
+    readonly nextState?: SessionState;    /** 收敛后的目标会话状态（默认 done） */
+    readonly relayMessageId?: number;     /** 可选仅当 relayPending.relayMessageId 匹配时清理 */
+  }): Promise<void> {
+    const cleanSessionId = input.sessionId.trim();
+    if (cleanSessionId.length === 0) return;
+
+    const targetState: SessionState = input.nextState ?? 'done';
+    await this.sessionQueue.run(cleanSessionId, async () => {
+      const cachedMem = this.ctx.sessions.get(cleanSessionId);
+      if (cachedMem !== undefined) {
+        const memPending = cachedMem.getMeta<unknown>('relayPending');
+        let memRelayId: unknown;
+        if (checks.isRecord(memPending)) {
+          memRelayId = memPending.relayMessageId;
+        }
+        const shouldClearMem =
+          input.relayMessageId === undefined || memRelayId === undefined || memRelayId === input.relayMessageId;
+        if (shouldClearMem && Object.hasOwn(cachedMem.row.meta, 'relayPending')) {
+          delete cachedMem.row.meta.relayPending;
+        }
+        if (shouldClearMem && cachedMem.row.state === 'running') {
+          const prevState = cachedMem.row.state;
+          cachedMem.row.state = targetState;
+          this.ctx.emit('session/change', cachedMem, prevState);
+        }
+      }
+
+      const existingStored = await this.getSession(cleanSessionId);
+      if (existingStored === undefined) return;
+
+      const storedPending = existingStored.meta.relayPending;
+      const storedRelayId = storedPending?.relayMessageId;
+      const shouldClearDb =
+        input.relayMessageId === undefined || storedRelayId === undefined || storedRelayId === input.relayMessageId;
+      if (!shouldClearDb) return;
+
+      const nextMeta = cloneSafeMeta(existingStored.meta);
+      let changed = false;
+      if (Object.hasOwn(nextMeta, 'relayPending')) {
+        delete nextMeta.relayPending;
+        changed = true;
+      }
+      let nextDbState = existingStored.state;
+      if (existingStored.state === 'running') {
+        nextDbState = targetState;
+        changed = true;
+      }
+      if (!changed) return;
+
+      await this.ctx.db.updateWhere(
+        schema.botSessionsTable,
+        {
+          state: nextDbState,
+          metaJson: JSON.stringify(nextMeta),
+          updatedAt: Date.now(),
+        },
+        { id: cleanSessionId },
+      );
     });
   }
 
@@ -3914,6 +4116,14 @@ export class BotsService extends cordis.Service {
         if (typeof params.owner.ownerRole === 'string' && params.owner.ownerRole.trim().length > 0) {
           session.setMeta('ownerRole', params.owner.ownerRole.trim());
         }
+      }
+      const actorBoundary = this.sessionAllowedWorkspaces.get(params.sessionId);
+      if (
+        actorBoundary !== undefined
+        && actorBoundary.length > 0
+        && !Object.hasOwn(session.row.meta, 'ownerAllowedWorkspaces')
+      ) {
+        session.setMeta('ownerAllowedWorkspaces', [...actorBoundary]);
       }
     }
     if (

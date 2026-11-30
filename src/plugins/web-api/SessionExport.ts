@@ -742,15 +742,53 @@ function readMetaOwnerString(meta: SessionMeta | undefined, keys: readonly strin
   return undefined;
 }
 
+/** 校验会话通用访问权限的单对象入参（遵循 `#783` 规范，供全部会话族路由复用）。 */
+export interface AssertSessionAccessInput extends AssertSessionExportAccessInput {
+  readonly requireExplicitOwner?: boolean;    /** 为 true 时要求 member 必须具备显式匹配的 ownerUserId（如导出接口） */
+}
+
+/** 校验工作区白名单访问权限的单对象入参（遵循 `#783` 规范）。 */
+export interface AssertWorkspaceAccessInput {
+  readonly auth: security.AuthContext;    /** 当前请求的 SEC-01 鉴权上下文 */
+  readonly workspace: string;             /** 目标工作区名称 */
+}
+
 /**
- * 校验当前请求对目标会话的导出权限（严格复用 SEC-01 角色、guest/peer_* 及 member Fail-Closed 归属与工作区边界）。
- * @param input 鉴权上下文、会话 ID、会话类型、所属工作区与元数据（`#783` 单对象入参）。
+ * 校验当前鉴权上下文是否有权访问指定工作区（SEC-01 Fail-Closed）：
+ * - `boss_admin` 全权放行；`worker_relay` 一律拒绝（403）；
+ * - `member` / `guest` 若配置了非空 `allowedWorkspaces`，目标工作区必须非空且严格命中白名单。
+ * @param input 鉴权上下文与目标工作区名称（`#783` 单对象入参）。
  */
-export function assertSessionExportAllowed(input: AssertSessionExportAccessInput): void {
+export function assertWorkspaceAllowedForAuth(input: AssertWorkspaceAccessInput): void {
+  security.requireVerified(input.auth);
+  if (input.auth.role === 'boss_admin') return;
+
+  if (input.auth.role !== 'member' && input.auth.role !== 'guest') {
+    throw new security.SecurityError('SEC-01', 403, '当前角色无权访问工作区资源');
+  }
+
+  const allowedWs = input.auth.allowedWorkspaces;
+  if (allowedWs !== undefined && allowedWs.length > 0) {
+    const targetWs = input.workspace.trim();
+    if (targetWs.length === 0 || !allowedWs.includes(targetWs)) {
+      throw new security.SecurityError('SEC-01', 403, `当前账号无权访问未授权工作区：${targetWs || '(未指定)'}`);
+    }
+  }
+}
+
+/**
+ * 统一校验当前请求对目标会话的读写与操作权限（P0-1 Fail-Closed 多租户隔离）：
+ * - `boss_admin` 全权放行；`worker_relay` 一律拒绝（403）；
+ * - `guest` / `peer_*` 访客隔离会话仅允许 `boss_admin` 访问；
+ * - `guest` 登录角色仅允许访问 `ownerUserId === auth.userId` 且工作区受权之本人会话；
+ * - `member` 角色禁止访问 `ownerRole === 'boss_admin'`、他人归属会话及未授权工作区会话。
+ * @param input 鉴权上下文、会话 ID、会话类型、工作区与元数据（`#783` 单对象入参）。
+ */
+export function assertSessionAccessAllowed(input: AssertSessionAccessInput): void {
   security.requireVerified(input.auth);
 
-  if (input.auth.role === 'guest' || input.auth.role === 'worker_relay') {
-    throw new security.SecurityError('SEC-01', 403, '当前角色无权导出会话记录');
+  if (input.auth.role === 'worker_relay') {
+    throw new security.SecurityError('SEC-01', 403, '当前角色无权访问会话资源');
   }
 
   const trimmedId = input.sessionId.trim();
@@ -766,15 +804,13 @@ export function assertSessionExportAllowed(input: AssertSessionExportAccessInput
 
   if (input.auth.role === 'boss_admin') return;
 
-  //G 仅允许 boss_admin 与 member 通过导出权限检查（其余未知角色一律 Fail-Closed 拒绝）。
-  if (input.auth.role !== 'member') {
-    throw new security.SecurityError('SEC-01', 403, '当前角色无权导出会话记录');
+  if (input.auth.role !== 'member' && input.auth.role !== 'guest') {
+    throw new security.SecurityError('SEC-01', 403, '当前角色无权访问会话资源');
   }
 
-  //G SEC-01 member Fail-Closed 归属隔离：禁止导出管理员归属会话与缺失 ownerUserId 的无主/历史/飞书会话。
   const ownerRole = readMetaOwnerString(input.sessionMeta, ['ownerRole']);
   if (ownerRole === 'boss_admin') {
-    throw new security.SecurityError('SEC-01', 403, '当前成员无权导出管理员会话记录');
+    throw new security.SecurityError('SEC-01', 403, '当前账号无权访问管理员会话');
   }
 
   let authUserId = '';
@@ -782,8 +818,16 @@ export function assertSessionExportAllowed(input: AssertSessionExportAccessInput
     authUserId = input.auth.userId.trim();
   }
   const ownerUserId = readMetaOwnerString(input.sessionMeta, ['ownerUserId']);
-  if (authUserId.length === 0 || ownerUserId === undefined || ownerUserId !== authUserId) {
-    throw new security.SecurityError('SEC-01', 403, '当前成员仅可导出本人归属的会话记录');
+  const mustMatchExplicitOwner = input.auth.role === 'guest' || input.requireExplicitOwner === true;
+  if (mustMatchExplicitOwner) {
+    if (authUserId.length === 0 || ownerUserId === undefined || ownerUserId !== authUserId) {
+      throw new security.SecurityError('SEC-01', 403, '当前账号仅可访问本人归属的会话');
+    }
+  }
+  if (!mustMatchExplicitOwner && ownerUserId !== undefined) {
+    if (authUserId.length === 0 || ownerUserId !== authUserId) {
+      throw new security.SecurityError('SEC-01', 403, '当前成员无权访问其他用户的会话');
+    }
   }
 
   const ownerUsername = readMetaOwnerString(input.sessionMeta, ['ownerUsername']);
@@ -792,15 +836,42 @@ export function assertSessionExportAllowed(input: AssertSessionExportAccessInput
     authUsername = input.auth.username.trim();
   }
   if (ownerUsername !== undefined && authUsername.length > 0 && ownerUsername !== authUsername) {
-    throw new security.SecurityError('SEC-01', 403, '当前成员无权导出其他成员的会话记录');
+    throw new security.SecurityError('SEC-01', 403, '当前账号无权访问其他用户的会话');
   }
 
-  //G SEC-01 member Fail-Closed 工作区隔离：若账号配置了授权工作区白名单，目标会话工作区必须非空且在白名单内。
-  const allowedWs = input.auth.allowedWorkspaces;
-  const targetWs = (input.workspace ?? '').trim();
-  if (allowedWs !== undefined && allowedWs.length > 0) {
-    if (targetWs.length === 0 || !allowedWs.includes(targetWs)) {
-      throw new security.SecurityError('SEC-01', 403, '当前成员无权导出未授权工作区下的会话记录');
-    }
+  assertWorkspaceAllowedForAuth({
+    auth: input.auth,
+    workspace: input.workspace ?? '',
+  });
+}
+
+/**
+ * 以布尔形式判断当前请求是否有权查看目标会话（供 `GET /api/sessions` 列表过滤复用，严格 Fail-Closed）。
+ * @param input 鉴权上下文、会话 ID、会话类型、工作区与元数据（`#783` 单对象入参）。
+ * @returns 可见返回 true，不可见返回 false。
+ */
+export function isSessionVisibleToAuth(input: AssertSessionAccessInput): boolean {
+  try {
+    assertSessionAccessAllowed(input);
+    return true;
+  } catch {
+    return false;
   }
+}
+
+/**
+ * 校验当前请求对目标会话的导出权限（严格复用 SEC-01 角色、guest/peer_* 及 member Fail-Closed 归属与工作区边界）。
+ * @param input 鉴权上下文、会话 ID、会话类型、所属工作区与元数据（`#783` 单对象入参）。
+ */
+export function assertSessionExportAllowed(input: AssertSessionExportAccessInput): void {
+  security.requireVerified(input.auth);
+
+  if (input.auth.role === 'guest' || input.auth.role === 'worker_relay') {
+    throw new security.SecurityError('SEC-01', 403, '当前角色无权导出会话记录');
+  }
+
+  assertSessionAccessAllowed({
+    ...input,
+    requireExplicitOwner: true,
+  });
 }

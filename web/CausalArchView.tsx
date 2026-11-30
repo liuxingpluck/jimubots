@@ -1516,10 +1516,12 @@ function PluginContractCard(props: {
   readonly plugins: readonly types.ArchPluginSummary[];
 }): react.ReactElement | null {
   const [selectedPluginName, setSelectedPluginName] = react.useState<string>('');
+  const [showEmptyFields, setShowEmptyFields] = react.useState<boolean>(false);
   const namesKey = props.pluginNames.join(',');
 
   react.useEffect(() => {
     setSelectedPluginName(props.pluginNames[0] ?? '');
+    setShowEmptyFields(false);
   }, [namesKey]);
 
   if (props.pluginNames.length === 0) return null;
@@ -1561,6 +1563,78 @@ function PluginContractCard(props: {
   const totalTools = contract.exits.tools.length;
   const totalGates = contract.exits.gates.length;
 
+  interface ContractRowSpec {
+    readonly key: string;
+    readonly label: string;
+    readonly items: readonly string[];
+    readonly emptyText: string;
+    readonly accent?: 'default' | 'gate' | 'service' | 'route';
+    readonly alwaysShow?: boolean;
+  }
+
+  const entryRows: readonly ContractRowSpec[] = [
+    {
+      key: 'entryFunction',
+      label: '入口函数',
+      items: [`${contract.entryFunction}(ctx, config)`],
+      emptyText: '无入口函数',
+      accent: 'service',
+      alwaysShow: true,
+    },
+    { key: 'inject', label: '强依赖 inject', items: contract.inject, emptyText: '无前置强依赖' },
+    { key: 'optionalInject', label: '可选协同', items: contract.optionalInject, emptyText: '无可选协同' },
+    { key: 'coreServices', label: '核心骨架', items: contract.coreServices, emptyText: '不直接触达骨架' },
+  ];
+
+  const readRows: readonly ContractRowSpec[] = [
+    { key: 'configKeys', label: '配置键', items: contract.reads.configKeys, emptyText: '无配置键读取' },
+    { key: 'envVars', label: '环境变量', items: contract.reads.envVars, emptyText: '零环境变量依赖' },
+    { key: 'readTables', label: '读数据表', items: contract.reads.tables, emptyText: '无只读表' },
+    { key: 'readEvents', label: '监听事件', items: contract.reads.events, emptyText: '无事件监听' },
+  ];
+
+  const writeRows: readonly ContractRowSpec[] = [
+    { key: 'services', label: '暴露服务', items: contract.writes.services, emptyText: '无对外服务', accent: 'service' },
+    { key: 'writeTables', label: '写数据表', items: contract.writes.tables, emptyText: '无写表' },
+    { key: 'sessionMetaKeys', label: '会话元键', items: contract.writes.sessionMetaKeys, emptyText: '无会话元键' },
+    { key: 'spawnsSessions', label: '派生会话', items: contract.writes.spawnsSessions, emptyText: '无派生会话' },
+    { key: 'writeEvents', label: '发射事件', items: contract.writes.events, emptyText: '无主动发事件' },
+  ];
+
+  const exitRows: readonly ContractRowSpec[] = [
+    { key: 'routes', label: 'HTTP 路由', items: contract.exits.routes, emptyText: '无 HTTP 路由', accent: 'route' },
+    { key: 'tools', label: 'AI 工具', items: contract.exits.tools, emptyText: '无 AI 工具' },
+    {
+      key: 'gates',
+      label: '拦截关口',
+      items: contract.exits.gates,
+      emptyText: '无四关口拦截（拉式/纯服务）',
+      accent: 'gate',
+    },
+  ];
+
+  const allOptionalRows = [...entryRows, ...readRows, ...writeRows, ...exitRows];
+  const emptyRowLabels = allOptionalRows
+    .filter((row) => row.alwaysShow !== true && row.items.length === 0)
+    .map((row) => row.label);
+
+  const filterVisibleRows = (rows: readonly ContractRowSpec[]): readonly ContractRowSpec[] => {
+    if (showEmptyFields) return rows;
+
+    return rows.filter((row) => row.alwaysShow === true || row.items.length > 0);
+  };
+
+  const visibleEntryRows = filterVisibleRows(entryRows);
+  const visibleReadRows = filterVisibleRows(readRows);
+  const visibleWriteRows = filterVisibleRows(writeRows);
+  const visibleExitRows = filterVisibleRows(exitRows);
+
+  const collapsedSummaryPreview = emptyRowLabels.slice(0, 5).join('、');
+  let collapsedSummarySuffix = '';
+  if (emptyRowLabels.length > 5) {
+    collapsedSummarySuffix = ` 等 ${String(emptyRowLabels.length)} 项`;
+  }
+
   return (
     <div className="jb-causal-inspector-card jb-causal-contract-card" data-contract-plugin={contract.name}>
       <div className="jb-causal-panel-head">
@@ -1595,7 +1669,10 @@ function PluginContractCard(props: {
                 role="tab"
                 aria-selected={pName === activeName}
                 className={pillClass}
-                onClick={() => setSelectedPluginName(pName)}
+                onClick={() => {
+                  setSelectedPluginName(pName);
+                  setShowEmptyFields(false);
+                }}
               >
                 <span className="jb-causal-contract-pill__layer">{itemContract?.layer ?? ''}</span>
                 <span>{pName}</span>
@@ -1613,50 +1690,84 @@ function PluginContractCard(props: {
         <div className="jb-causal-contract-identity__summary">{contract.summary}</div>
       </div>
 
-      <div className="jb-causal-contract-block">
-        <span className="jb-causal-inspector-label">① 唯一入口（Entry & DI）</span>
-        <ContractChipGroup label="入口函数" items={[`${contract.entryFunction}(ctx, config)`]} accent="service" />
-        <ContractChipGroup label="强依赖 inject" items={contract.inject} emptyText="无前置强依赖" />
-        {contract.optionalInject.length > 0 && (
-          <ContractChipGroup label="可选协同" items={contract.optionalInject} />
-        )}
-        <ContractChipGroup label="核心骨架" items={contract.coreServices} emptyText="不直接触达骨架" />
-      </div>
+      {visibleEntryRows.length > 0 && (
+        <div className="jb-causal-contract-block">
+          <span className="jb-causal-inspector-label">① 唯一入口（Entry & DI）</span>
+          {visibleEntryRows.map((row) => (
+            <ContractChipGroup
+              key={row.key}
+              label={row.label}
+              items={row.items}
+              emptyText={row.emptyText}
+              accent={row.accent}
+            />
+          ))}
+        </div>
+      )}
 
-      <div className="jb-causal-contract-block">
-        <span className="jb-causal-inspector-label">② 读入触点（Reads）</span>
-        <ContractChipGroup label="配置键" items={contract.reads.configKeys} emptyText="无配置键读取" />
-        <ContractChipGroup label="环境变量" items={contract.reads.envVars} emptyText="零环境变量依赖" />
-        <ContractChipGroup label="读数据表" items={contract.reads.tables} emptyText="无只读表" />
-        <ContractChipGroup label="监听事件" items={contract.reads.events} emptyText="无事件监听" />
-      </div>
+      {visibleReadRows.length > 0 && (
+        <div className="jb-causal-contract-block">
+          <span className="jb-causal-inspector-label">② 读入触点（Reads）</span>
+          {visibleReadRows.map((row) => (
+            <ContractChipGroup
+              key={row.key}
+              label={row.label}
+              items={row.items}
+              emptyText={row.emptyText}
+              accent={row.accent}
+            />
+          ))}
+        </div>
+      )}
 
-      <div className="jb-causal-contract-block">
-        <span className="jb-causal-inspector-label">③ 写入与暴露（Writes）</span>
-        <ContractChipGroup label="暴露服务" items={contract.writes.services} emptyText="无对外服务" accent="service" />
-        <ContractChipGroup label="写数据表" items={contract.writes.tables} emptyText="无写表" />
-        {contract.writes.sessionMetaKeys.length > 0 && (
-          <ContractChipGroup label="会话元键" items={contract.writes.sessionMetaKeys} />
-        )}
-        {contract.writes.spawnsSessions.length > 0 && (
-          <ContractChipGroup label="派生会话" items={contract.writes.spawnsSessions} />
-        )}
-        <ContractChipGroup label="发射事件" items={contract.writes.events} emptyText="无主动发事件" />
-      </div>
+      {visibleWriteRows.length > 0 && (
+        <div className="jb-causal-contract-block">
+          <span className="jb-causal-inspector-label">③ 写入与暴露（Writes）</span>
+          {visibleWriteRows.map((row) => (
+            <ContractChipGroup
+              key={row.key}
+              label={row.label}
+              items={row.items}
+              emptyText={row.emptyText}
+              accent={row.accent}
+            />
+          ))}
+        </div>
+      )}
 
-      <div className="jb-causal-contract-block">
-        <span className="jb-causal-inspector-label">
-          ④ 出口清单（Exits · 路由 {String(totalRoutes)} / 工具 {String(totalTools)} / 关口 {String(totalGates)}）
-        </span>
-        <ContractChipGroup label="HTTP 路由" items={contract.exits.routes} emptyText="无 HTTP 路由" accent="route" />
-        <ContractChipGroup label="AI 工具" items={contract.exits.tools} emptyText="无 AI 工具" />
-        <ContractChipGroup
-          label="拦截关口"
-          items={contract.exits.gates}
-          emptyText="无四关口拦截（拉式/纯服务）"
-          accent="gate"
-        />
-      </div>
+      {visibleExitRows.length > 0 && (
+        <div className="jb-causal-contract-block">
+          <span className="jb-causal-inspector-label">
+            ④ 出口清单（Exits · 路由 {String(totalRoutes)} / 工具 {String(totalTools)} / 关口 {String(totalGates)}）
+          </span>
+          {visibleExitRows.map((row) => (
+            <ContractChipGroup
+              key={row.key}
+              label={row.label}
+              items={row.items}
+              emptyText={row.emptyText}
+              accent={row.accent}
+            />
+          ))}
+        </div>
+      )}
+
+      {emptyRowLabels.length > 0 && (
+        <div className="jb-causal-contract-empty-summary">
+          <span className="jb-causal-contract-empty-summary__text">
+            {showEmptyFields && `已展开全部 ${String(emptyRowLabels.length)} 项空声明`}
+            {!showEmptyFields && `无声明：${collapsedSummaryPreview}${collapsedSummarySuffix}`}
+          </span>
+          <button
+            type="button"
+            className="jb-causal-contract-empty-toggle"
+            onClick={() => setShowEmptyFields((prev) => !prev)}
+          >
+            {showEmptyFields && '折叠空项'}
+            {!showEmptyFields && `展开空项 (${String(emptyRowLabels.length)})`}
+          </button>
+        </div>
+      )}
 
       <div className="jb-causal-contract-block">
         <span className="jb-causal-inspector-label">⑤ 卸载清理说明（Cleanup）</span>

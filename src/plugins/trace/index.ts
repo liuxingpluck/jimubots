@@ -1050,24 +1050,79 @@ function parseTracePruneBody(rawBody: unknown):
   };
 }
 
+/** 轨迹路由校验所需的会话访问元数据快照（T1 多租户归属与工作区边界）。 */
+interface TraceSessionAccessInfo {
+  readonly kind?: string;                        /** 会话类型（front / background / guest） */
+  readonly workspace?: string;                   /** 所属工作区名称 */
+  readonly meta?: Record<string, unknown>;       /** 会话扩展元数据（含 ownerRole / ownerUserId / workspace） */
+}
+
 /**
- * 校验轨迹与快照 HTTP 路由的访问身份：要求已核验身份，且明确拒绝 `guest` 与 `worker_relay` 越权访问（403 SEC-01）。
+ * 校验轨迹与快照 HTTP 路由的访问身份：要求已核验身份，明确拒绝 `guest` 与 `worker_relay`（403 SEC-01），
+ * 并对非管理员 `member` 强制执行 guest/peer_ 隔离、归属隔离与工作区白名单边界（T1）。
  * @param rawAuth 请求鉴权上下文。
  * @param targetSessionId 可选目标会话 ID（guest 访客会话仅允许 boss_admin 访问）。
- * @param sessionKind 可选目标会话类型。
+ * @param sessionInfo 可选目标会话访问元数据快照。
  */
 function assertTraceRouteAllowed(
   rawAuth: security.AuthContext,
   targetSessionId?: string,
-  sessionKind?: string,
+  sessionInfo?: TraceSessionAccessInfo,
 ): void {
   security.requireVerified(rawAuth);
   if (rawAuth.role === 'guest' || rawAuth.role === 'worker_relay') {
     throw new security.SecurityError('SEC-01', 403, '当前角色无权访问事件轨迹接口');
   }
   const cleanSessionId = targetSessionId?.trim() ?? '';
-  if ((cleanSessionId.startsWith('peer_') || sessionKind === 'guest') && rawAuth.role !== 'boss_admin') {
+  if ((cleanSessionId.startsWith('peer_') || sessionInfo?.kind === 'guest') && rawAuth.role !== 'boss_admin') {
     throw new security.SecurityError('SEC-01', 403, '访客隔离会话轨迹仅允许管理员查看或清理');
+  }
+  if (rawAuth.role === 'boss_admin') return;
+
+  if (sessionInfo !== undefined) {
+    const meta = sessionInfo.meta;
+    if (meta !== undefined) {
+      let ownerRole = '';
+      if (typeof meta.ownerRole === 'string') {
+        ownerRole = meta.ownerRole.trim();
+      }
+      if (ownerRole === 'boss_admin') {
+        throw new security.SecurityError('SEC-01', 403, '当前成员无权查看管理员会话的事件轨迹');
+      }
+      let ownerUserId = '';
+      if (typeof meta.ownerUserId === 'string') {
+        ownerUserId = meta.ownerUserId.trim();
+      }
+      let authUserId = '';
+      if (typeof rawAuth.userId === 'string') {
+        authUserId = rawAuth.userId.trim();
+      }
+      if (ownerUserId.length > 0 && (authUserId.length === 0 || ownerUserId !== authUserId)) {
+        throw new security.SecurityError('SEC-01', 403, '当前成员无权查看其他用户的事件轨迹');
+      }
+      let ownerUsername = '';
+      if (typeof meta.ownerUsername === 'string') {
+        ownerUsername = meta.ownerUsername.trim();
+      }
+      let authUsername = '';
+      if (typeof rawAuth.username === 'string') {
+        authUsername = rawAuth.username.trim();
+      }
+      if (ownerUsername.length > 0 && authUsername.length > 0 && ownerUsername !== authUsername) {
+        throw new security.SecurityError('SEC-01', 403, '当前成员无权查看其他用户的事件轨迹');
+      }
+    }
+
+    const allowedWs = rawAuth.allowedWorkspaces;
+    if (allowedWs !== undefined && allowedWs.length > 0) {
+      let targetWs = (sessionInfo.workspace ?? '').trim();
+      if (targetWs.length === 0 && typeof meta?.workspace === 'string') {
+        targetWs = meta.workspace.trim();
+      }
+      if (targetWs.length === 0 || !allowedWs.includes(targetWs)) {
+        throw new security.SecurityError('SEC-01', 403, '当前成员无权查看未授权工作区下的事件轨迹');
+      }
+    }
   }
 }
 
@@ -1675,8 +1730,8 @@ export class TraceService extends cordis.Service {
         return;
       }
 
-      const sessionKind = await this.resolveSessionKindAsync(sessionId);
-      assertTraceRouteAllowed(requestAuth, sessionId, sessionKind);
+      const sessionInfo = await this.resolveSessionAccessInfoAsync(sessionId);
+      assertTraceRouteAllowed(requestAuth, sessionId, sessionInfo);
 
       const rawQuery = (req.query ?? {}) as Record<string, unknown>;
       const parsedQuery = parseTraceQueryParams(rawQuery);
@@ -1723,11 +1778,11 @@ export class TraceService extends cordis.Service {
         security.requireBossAdmin(requestAuth);
       }
 
-      let sessionKind: string | undefined;
+      let sessionInfo: TraceSessionAccessInfo | undefined;
       if (sessionId !== undefined) {
-        sessionKind = await this.resolveSessionKindAsync(sessionId);
+        sessionInfo = await this.resolveSessionAccessInfoAsync(sessionId);
       }
-      assertTraceRouteAllowed(requestAuth, sessionId, sessionKind);
+      assertTraceRouteAllowed(requestAuth, sessionId, sessionInfo);
 
       const parsedQuery = parseTraceQueryParams(rawQuery);
       if (!parsedQuery.ok) {
@@ -1756,18 +1811,16 @@ export class TraceService extends cordis.Service {
       });
     });
 
-    //M 1c. DELETE /api/sessions/:id/trace：仅清空指定 sessionId 的轨迹事件（受 SEC-01 保护）。
+    //M 1c. DELETE /api/sessions/:id/trace：清空指定 sessionId 的审计轨迹（T1 修复：严限 boss_admin，防低权删日志）。
     app.delete<{ Params: { id: string } }>('/api/sessions/:id/trace', async (req, reply) => {
       const requestAuth = server.getRequestAuth(req);
+      security.requireBossAdmin(requestAuth);
+
       const sessionId = req.params.id.trim();
       if (sessionId.length === 0) {
-        assertTraceRouteAllowed(requestAuth);
         await reply.code(400).send({ ok: false, error: '会话 ID 不能为空' });
         return;
       }
-
-      const sessionKind = await this.resolveSessionKindAsync(sessionId);
-      assertTraceRouteAllowed(requestAuth, sessionId, sessionKind);
 
       const cleared = await this.clearSessionTrace({ sessionId });
       await reply.code(200).send({
@@ -1837,11 +1890,11 @@ export class TraceService extends cordis.Service {
             return;
           }
           explicitSessionId = rawQuery.sessionId.trim();
-          const explicitKind = await this.resolveSessionKindAsync(explicitSessionId);
-          assertTraceRouteAllowed(requestAuth, explicitSessionId, explicitKind);
+          const explicitInfo = await this.resolveSessionAccessInfoAsync(explicitSessionId);
+          assertTraceRouteAllowed(requestAuth, explicitSessionId, explicitInfo);
         }
 
-        const accessible = await this.isBlobAccessibleToMember(cleanHash, explicitSessionId);
+        const accessible = await this.isBlobAccessibleToMember(cleanHash, requestAuth, explicitSessionId);
         if (!accessible) {
           const existingBlob = await this.getSnapshotBlob({ hash: cleanHash });
           if (existingBlob === undefined) {
@@ -1920,38 +1973,105 @@ export class TraceService extends cordis.Service {
   }
 
   /**
-   * 核查目标会话真实类型（先查内存 `ctx.sessions`，未命中则核查持久 `bots` 服务与 `sessions` 表），
-   * 防止已被淘汰出内存 LRU 缓存的 `guest` / `peer_` 访客隔离会话绕过非管理员校验。
+   * 核查目标会话的访问元数据（`kind` / `workspace` / `meta`，先查内存 `ctx.sessions`，未命中则核查 `bots` 与 `sessions` 表），
+   * 供 T1 归属/工作区白名单及 P0-3 Fail-Closed 校验使用。
    * @param sessionId 可选目标会话 ID。
-   * @returns 会话类型字符串或 undefined。
+   * @returns 会话访问元数据快照。
    */
-  private async resolveSessionKindAsync(sessionId: string | undefined): Promise<string | undefined> {
+  private async resolveSessionAccessInfoAsync(sessionId: string | undefined): Promise<TraceSessionAccessInfo> {
     const cleanId = sessionId?.trim() ?? '';
-    if (cleanId.length === 0) return undefined;
+    if (cleanId.length === 0) return {};
 
     const sessionsSvc = this.ctx.get('sessions') as { get?(id: string): Session | undefined } | undefined;
-    const memKind = sessionsSvc?.get?.(cleanId)?.row.kind;
-    if (memKind !== undefined) return memKind;
+    const memSession = sessionsSvc?.get?.(cleanId);
+    if (memSession !== undefined) {
+      let memMeta: Record<string, unknown> | undefined;
+      if (checks.isRecord(memSession.row.meta)) {
+        memMeta = memSession.row.meta;
+      }
+      let memWs: string | undefined;
+      if (typeof memMeta?.workspace === 'string' && memMeta.workspace.trim().length > 0) {
+        memWs = memMeta.workspace.trim();
+      }
+      return {
+        kind: memSession.row.kind,
+        workspace: memWs,
+        meta: memMeta,
+      };
+    }
 
     const botsSvc = this.ctx.get('bots') as
-      | { getSession?(id: string): Promise<{ readonly kind?: string } | undefined> }
+      | {
+          getSession?(id: string): Promise<TraceSessionAccessInfo | undefined>;    /** 读取持久化会话访问元数据 */
+        }
       | undefined;
     if (typeof botsSvc?.getSession === 'function') {
       const stored = await botsSvc.getSession(cleanId);
-      if (stored?.kind !== undefined) return stored.kind;
+      if (stored !== undefined) {
+        return {
+          kind: stored.kind,
+          workspace: stored.workspace,
+          meta: stored.meta,
+        };
+      }
     }
 
     const hasSessionsTable = await this.ctx.db.tableExists('sessions');
-    if (!hasSessionsTable) return undefined;
+    if (!hasSessionsTable) return {};
 
-    const rows = await this.ctx.db.query<{ kind?: unknown }>(
-      'SELECT `kind` FROM `sessions` WHERE `id` = ? LIMIT 1',
+    const rows = await this.ctx.db.query<{ kind?: unknown; workspace?: unknown; meta_json?: unknown }>(
+      'SELECT `kind`, `workspace`, `meta_json` FROM `sessions` WHERE `id` = ? LIMIT 1',
       [cleanId],
     );
-    const dbKind = rows[0]?.kind;
-    if (typeof dbKind === 'string' && dbKind.length > 0) return dbKind;
+    const firstRow = rows[0];
+    if (firstRow === undefined) return {};
 
-    return undefined;
+    let dbKind: string | undefined;
+    if (typeof firstRow.kind === 'string' && firstRow.kind.length > 0) {
+      dbKind = firstRow.kind;
+    }
+    let dbWorkspace: string | undefined;
+    if (typeof firstRow.workspace === 'string' && firstRow.workspace.trim().length > 0) {
+      dbWorkspace = firstRow.workspace.trim();
+    }
+    let dbMeta: Record<string, unknown> | undefined;
+    if (typeof firstRow.meta_json === 'string' && firstRow.meta_json.trim().length > 0) {
+      try {
+        const parsed: unknown = JSON.parse(firstRow.meta_json);
+        if (checks.isRecord(parsed)) {
+          dbMeta = parsed;
+        }
+      } catch {
+        //M 忽略异常 JSON。
+      }
+    }
+    return {
+      kind: dbKind,
+      workspace: dbWorkspace,
+      meta: dbMeta,
+    };
+  }
+
+  /**
+   * 判定指定会话的访问元数据对普通 `member` 是否可见（复用 T1 归属与工作区白名单规则）。
+   * @param auth 当前请求鉴权上下文。
+   * @param sessionId 目标会话 ID。
+   * @param info 会话访问元数据快照。
+   * @returns 可见返回 true。
+   */
+  private isSessionInfoAllowedForMember(
+    auth: security.AuthContext,
+    sessionId: string,
+    info: TraceSessionAccessInfo,
+  ): boolean {
+    if (info.kind === undefined || info.kind === 'guest') return false;
+
+    try {
+      assertTraceRouteAllowed(auth, sessionId, info);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -2000,21 +2120,26 @@ export class TraceService extends cordis.Service {
   }
 
   /**
-   * 校验指定去重快照哈希是否归属至少一条可被普通成员访问的非访客会话轨迹，
-   * 防止 `member` 越权拉取仅属于 `guest` / `peer_` 或无主状态的底层快照。
+   * 校验指定去重快照哈希是否归属至少一条可被普通成员访问的非访客且授权工作区可见的会话轨迹，
+   * 防止 `member` 越权拉取仅属于 `guest` / `peer_`、管理员、未授权工作区或无主状态的底层快照。
    * @param hash 快照内容 SHA-256 哈希。
+   * @param auth 当前请求鉴权上下文。
    * @param explicitSessionId 可选查询参数传入的所属会话 ID。
    * @returns 对非管理员成员允许访问返回 true。
    */
-  private async isBlobAccessibleToMember(hash: string, explicitSessionId?: string): Promise<boolean> {
+  private async isBlobAccessibleToMember(
+    hash: string,
+    auth: security.AuthContext,
+    explicitSessionId?: string,
+  ): Promise<boolean> {
     await this.flush();
     if (explicitSessionId !== undefined) {
       const cleanExplicitId = explicitSessionId.trim();
       if (cleanExplicitId.length === 0 || cleanExplicitId.startsWith('peer_')) return false;
 
-      const explicitKind = await this.resolveSessionKindAsync(cleanExplicitId);
-      //G P0-3 fail-closed：无法正向核验非访客会话类型时一律拒绝，严禁未知或被淘汰会话越权读取快照。
-      if (explicitKind === undefined || explicitKind === 'guest') return false;
+      const explicitInfo = await this.resolveSessionAccessInfoAsync(cleanExplicitId);
+      //G P0-3 + T1 fail-closed：无法正向核验非访客会话及工作区/归属可见性时一律拒绝。
+      if (!this.isSessionInfoAllowedForMember(auth, cleanExplicitId, explicitInfo)) return false;
 
       const matchedRows = await this.ctx.db.query<{ session_id?: unknown }>(
         'SELECT `session_id` AS session_id FROM `trace_events`'
@@ -2037,9 +2162,9 @@ export class TraceService extends cordis.Service {
         continue;
       }
 
-      const sessionKind = await this.resolveSessionKindAsync(cleanSid);
-      //G P0-3 fail-closed：仅当会话类型被正向证实为非访客时放行，sessionKind 缺失一律拒绝。
-      if (sessionKind !== undefined && sessionKind !== 'guest') return true;
+      const sessionInfo = await this.resolveSessionAccessInfoAsync(cleanSid);
+      //G P0-3 + T1 fail-closed：仅当会话正向证实为非访客且命中工作区与归属边界时放行。
+      if (this.isSessionInfoAllowedForMember(auth, cleanSid, sessionInfo)) return true;
     }
     return false;
   }
