@@ -7,6 +7,7 @@ import * as antdIcons from '@ant-design/icons';
 import * as antd from 'antd';
 import * as react from 'react';
 import * as virtuoso from 'react-virtuoso';
+import * as botSessionsTab from '@web/BotSessionsTab';
 import * as sharedUi from '@web/SharedUi';
 import * as api from './Api.ts';
 import * as nativeLinks from './NativeLinks.ts';
@@ -29,15 +30,6 @@ const MAX_DISPLAYED_CTLIST_ITEMS = 12;
 
 /** 单条任务最多内联展示的标签数量（超出显示 +N）。 */
 const MAX_INLINE_TASK_TAGS = 3;
-
-/** 后台子会话状态展示元信息查表（遵循 JM003 禁 switch）。 */
-const SUBSESSION_STATUS_META: Readonly<
-  Record<types.SubSessionStatus, { readonly label: string; readonly badgeClass: string }>
-> = {
-  running: { label: '运行中', badgeClass: 'jb-ctx-badge--running' },
-  done: { label: '已完成', badgeClass: 'jb-ctx-badge--done' },
-  error: { label: '失败', badgeClass: 'jb-ctx-badge--error' },
-};
 
 /** 审批工单状态展示元信息查表（遵循 JM003 禁 switch）。 */
 const PANEL_APPROVAL_STATUS_META: Readonly<
@@ -79,11 +71,11 @@ const MODEL_USAGE_SOURCE_LABEL: Readonly<Record<types.ModelUsageSource, string>>
   mixed: '混合',
 };
 
-/** 右侧面板统一页签枚举（关联任务 / 事件轨迹 / 审批 / 状态与设置）。 */
-export type ContextPanelTab = 'ctlist' | 'trace' | 'approval' | 'context' | 'subsessions';
+/** 右侧面板统一页签枚举（会话 / 关联任务 / 事件轨迹 / 审批 / 状态与设置）。 */
+export type ContextPanelTab = 'sessions' | 'ctlist' | 'trace' | 'approval' | 'context' | 'subsessions';
 
-/** 统一渲染的 4 个 Bot 专属清晰页签类型。 */
-type VisibleContextTab = 'ctlist' | 'trace' | 'approval' | 'context';
+/** 统一渲染的 5 个 Bot 专属清晰页签类型。 */
+export type VisibleContextTab = 'sessions' | 'ctlist' | 'trace' | 'approval' | 'context';
 
 /** 关联面板向主控制台透传的紧凑计数摘要。 */
 export interface ContextPanelSummaryCounts {
@@ -138,6 +130,7 @@ export interface ContextPanelProps {
   readonly open: boolean;                                                /** 面板当前是否展开 */
   readonly active: boolean;                                              /** Bots 聊天页与认证是否处于激活态 */
   readonly activeSessionId: string | undefined;                          /** 当前激活会话 ID */
+  readonly activeSessionBotId?: string;                                  /** 当前激活会话实际归属的 Bot ID（防 L6 错派） */
   readonly activeWorkspace: string;                                      /** 当前会话绑定的工作区名称（未绑定为空串） */
   readonly activeBotId: string;                                          /** 当前机器人 ID */
   readonly activeBotName: string;                                        /** 当前机器人显示名称 */
@@ -152,6 +145,10 @@ export interface ContextPanelProps {
   readonly activeTaskId?: string;                                        /** 关联任务 ID */
   readonly activeSessionMeta?: Record<string, unknown>;                  /** 当前会话扩展元数据 */
   readonly workspaces: readonly types.WorkspaceProfile[];                /** 可选授权工作区列表 */
+  readonly sessions?: Omit<
+    botSessionsTab.BotSessionsTabProps,
+    'childSubSessions' | 'subSessionControls'
+  >;                                                                     /** 本 Bot 会话页签上下文 */
   readonly trace?: ContextPanelTraceProps;                               /** 事件轨迹页签上下文 */
   readonly approval?: ContextPanelApprovalProps;                         /** 人工审批页签上下文 */
   readonly rightOverlayMode?: types.ShellColumnMode;                     /** 当前右栏模式（dock / overlay） */
@@ -262,7 +259,7 @@ function useIsNarrowContextViewport(): boolean {
 
 /** 将外部请求的页签 key 归一化为 5 个可见页签之一。 */
 function normalizeVisibleTab(tab: ContextPanelTab): VisibleContextTab {
-  if (tab === 'subsessions') return 'context';
+  if (tab === 'subsessions') return 'sessions';
 
   return tab;
 }
@@ -1119,14 +1116,11 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
   const [ctlistItems, setCtlistItems] = react.useState<types.LinkedCtlistItem[]>([]);
   const [loadingCtlist, setLoadingCtlist] = react.useState<boolean>(false);
 
-  const [spawnFormOpen, setSpawnFormOpen] = react.useState<boolean>(false);
-  const [spawnTaskDraft, setSpawnTaskDraft] = react.useState<string>('');
-  const [spawnWorkspaceDraft, setSpawnWorkspaceDraft] = react.useState<string>('');
   const [spawningSubSession, setSpawningSubSession] = react.useState<boolean>(false);
 
   const [quickTaskDraft, setQuickTaskDraft] = react.useState<string>('');
   const [creatingQuickTask, setCreatingQuickTask] = react.useState<boolean>(false);
-  const [activeTab, setActiveTab] = react.useState<VisibleContextTab>('ctlist');
+  const [activeTab, setActiveTab] = react.useState<VisibleContextTab>('sessions');
   const [metaExpanded, setMetaExpanded] = react.useState<boolean>(false);
   const [modelsHealth, setModelsHealth] = react.useState<types.ModelsHealthSnapshot | undefined>(undefined);
   const [loadingModelsHealth, setLoadingModelsHealth] = react.useState<boolean>(false);
@@ -1265,7 +1259,6 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
   }, [modelsHealth]);
 
   react.useEffect(() => {
-    setSpawnWorkspaceDraft(props.activeWorkspace.trim());
     if (!props.active) return;
 
     const controller = new AbortController();
@@ -1313,6 +1306,9 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
   const handleRefreshAll = (): void => {
     void refreshSubSessions({ silent: false });
     void refreshCtlistItems({ silent: false });
+    if (activeTab === 'sessions' && props.sessions !== undefined) {
+      void props.sessions.onRefresh();
+    }
     if (activeTab === 'context') {
       void refreshModelsHealth({ silent: false });
     }
@@ -1324,23 +1320,36 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
     }
   };
 
-  const handleSubmitSpawn = async (): Promise<void> => {
-    if (spawningSubSession) return;
+  const canSpawnSubSessionForActiveBot =
+    props.activeSessionId !== undefined
+    && (props.activeSessionBotId === undefined
+      || props.activeSessionBotId.trim().length === 0
+      || props.activeSessionBotId === props.activeBotId);
+
+  const handleSpawnSubSessionFromTab = async (input: {
+    readonly task: string;
+    readonly workspace: string;
+  }): Promise<boolean> => {
+    if (spawningSubSession) return false;
 
     const targetSessionId = props.activeSessionId;
     if (targetSessionId === undefined || targetSessionId.trim().length === 0) {
       void message.warning('请先发送消息建立会话后再派发后台子会话');
-      return;
+      return false;
     }
-    const cleanTask = spawnTaskDraft.trim();
+    if (!canSpawnSubSessionForActiveBot) {
+      void message.warning('当前会话与选中机器人归属不一致，已阻止派发后台子会话');
+      return false;
+    }
+    const cleanTask = input.task.trim();
     if (cleanTask.length === 0) {
       void message.warning('请输入要派发的后台任务指令');
-      return;
+      return false;
     }
 
     setSpawningSubSession(true);
     try {
-      let chosenWorkspace = spawnWorkspaceDraft.trim();
+      let chosenWorkspace = input.workspace.trim();
       if (chosenWorkspace.length === 0) {
         chosenWorkspace = props.activeWorkspace.trim();
       }
@@ -1350,12 +1359,12 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
         bot: props.activeBotId || undefined,
         workspace: chosenWorkspace || undefined,
       });
-      setSpawnTaskDraft('');
-      setSpawnFormOpen(false);
       void message.success(spawnRes.message || '后台子会话已派发');
       await refreshSubSessions({ silent: true });
+      return true;
     } catch (spawnError: unknown) {
       void message.error(`派发后台子会话失败：${sharedUi.getReadableError(spawnError)}`);
+      return false;
     } finally {
       setSpawningSubSession(false);
     }
@@ -1409,6 +1418,7 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
     loadingSubSessions
     || loadingCtlist
     || loadingModelsHealth
+    || props.sessions?.loading === true
     || props.trace?.loading === true
     || props.approval?.loading === true;
   const ctlistIndexHref = api.resolveAppRelativeHref('./ctlist/');
@@ -1441,11 +1451,6 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
     workspaceNameClass = 'jb-ctx-ws-name';
   }
 
-  let spawnBtnTooltip = '派发新的后台子会话';
-  if (props.activeSessionId === undefined) {
-    spawnBtnTooltip = '请先发送消息建立会话';
-  }
-
   let sourceLabel = '网页';
   let sourceBadgeClass = 'jb-ctx-source-pill jb-ctx-source-pill--web';
   if (sourceKind === 'feishu') {
@@ -1457,6 +1462,20 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
   if (props.activeSessionKind === 'background') {
     sessionKindLabel = '后台异步';
   }
+
+  let sessionCountText: string | undefined;
+  const frontSessionTotal = props.sessions?.frontSessions.length ?? 0;
+  if (frontSessionTotal > 0) {
+    sessionCountText = String(frontSessionTotal);
+  }
+  const hasRunningAnySession =
+    hasRunningSubSessions
+    || (props.sessions?.frontSessions.some(
+      (entry) => entry.state === 'running' && entry.relayPending === undefined,
+    ) ?? false)
+    || (props.sessions?.backgroundSessions.some(
+      (entry) => entry.state === 'running' && entry.relayPending === undefined,
+    ) ?? false);
 
   let ctlistCountText: string | undefined;
   if (shownTaskTotal > 0) {
@@ -1474,6 +1493,12 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
     readonly activeDot?: boolean;
     readonly tourId?: string;
   }> = [
+    {
+      key: 'sessions',
+      label: '会话',
+      countText: sessionCountText,
+      activeDot: hasRunningAnySession,
+    },
     {
       key: 'ctlist',
       label: '关联任务',
@@ -1494,7 +1519,6 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
     {
       key: 'context',
       label: '状态与设置',
-      activeDot: hasRunningSubSessions,
     },
   ];
 
@@ -1604,7 +1628,30 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
       </div>
 
       <div className="jb-ctx-panel__body">
-        {/* 页签 1：关联任务 */}
+        {/* 页签 1：本 Bot 专属会话管理与后台子会话 */}
+        {activeTab === 'sessions' && props.sessions !== undefined && (
+          <botSessionsTab.BotSessionsTab
+            {...props.sessions}
+            childSubSessions={subSessions}
+            subSessionControls={{
+              available: subSessionsAvailable,
+              loading: loadingSubSessions,
+              spawning: spawningSubSession,
+              canSpawnForCurrentSession: canSpawnSubSessionForActiveBot,
+              selectableWorkspaces,
+              defaultWorkspace: props.activeWorkspace.trim(),
+              onSpawn: handleSpawnSubSessionFromTab,
+            }}
+            onOpenSession={(openInput) => {
+              props.sessions?.onOpenSession(openInput);
+              if (isDrawerMode || props.rightOverlayMode === 'overlay') {
+                props.onClose();
+              }
+            }}
+          />
+        )}
+
+        {/* 页签 2：关联任务 */}
         {activeTab === 'ctlist' && (
           <section className="jb-ctx-card jb-ctx-card--tasks" aria-label="关联任务清单">
             <div className="jb-ctx-card__head">
@@ -1868,8 +1915,8 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
               </div>
             </section>
 
-            {/* 后台子会话派发与追踪 */}
-            <section className="jb-ctx-card" aria-label="后台子会话">
+            {/* 后台子会话已统一迁入「会话」页签，此处保留轻量快捷跳转 */}
+            <section className="jb-ctx-card" aria-label="后台子会话入口">
               <div className="jb-ctx-card__head">
                 <span className="jb-ctx-card__title">
                   <antdIcons.BranchesOutlined />
@@ -1879,130 +1926,18 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
                     <span className="jb-ctx-pulse-dot" title="存在运行中子会话，每 3 秒自动刷新" />
                   )}
                 </span>
-                <antd.Tooltip title={spawnBtnTooltip}>
-                  <button
-                    type="button"
-                    className="jb-ctx-mini-action"
-                    disabled={props.activeSessionId === undefined || !subSessionsAvailable}
-                    onClick={() => setSpawnFormOpen((prevOpen) => !prevOpen)}
-                  >
-                    <antdIcons.PlusOutlined />
-                    <span>派发</span>
-                  </button>
-                </antd.Tooltip>
+                <button
+                  type="button"
+                  className="jb-ctx-link-btn"
+                  onClick={() => handleSelectTab('sessions')}
+                >
+                  <span>在「会话」页签管理</span>
+                  <antdIcons.RightOutlined />
+                </button>
               </div>
-
-              {spawnFormOpen && props.activeSessionId !== undefined && (
-                <div className="jb-ctx-spawn-form">
-                  <textarea
-                    className="jb-ctx-spawn-form__textarea"
-                    rows={2}
-                    value={spawnTaskDraft}
-                    placeholder="输入后台子会话任务指令（Ctrl+Enter 派发）…"
-                    disabled={spawningSubSession}
-                    onChange={(ev) => setSpawnTaskDraft(ev.target.value)}
-                    onKeyDown={(ev) => {
-                      if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
-                        ev.preventDefault();
-                        void handleSubmitSpawn();
-                      }
-                    }}
-                  />
-                  <div className="jb-ctx-spawn-form__row">
-                    <select
-                      className="jb-ctx-spawn-form__select"
-                      aria-label="选择目标工作区"
-                      value={spawnWorkspaceDraft}
-                      disabled={spawningSubSession}
-                      onChange={(ev) => setSpawnWorkspaceDraft(ev.target.value)}
-                    >
-                      {selectableWorkspaces.length === 0 && <option value="">默认工作区</option>}
-                      {selectableWorkspaces.map((wsName) => (
-                        <option key={wsName} value={wsName}>
-                          {wsName}
-                        </option>
-                      ))}
-                    </select>
-                    <div className="jb-ctx-spawn-form__btns">
-                      <button
-                        type="button"
-                        className="jb-ctx-ghost-btn"
-                        disabled={spawningSubSession}
-                        onClick={() => setSpawnFormOpen(false)}
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="button"
-                        className="jb-ctx-primary-btn"
-                        disabled={spawningSubSession || spawnTaskDraft.trim().length === 0}
-                        onClick={() => void handleSubmitSpawn()}
-                      >
-                        {spawningSubSession && '派发中…'}
-                        {!spawningSubSession && '派发'}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {props.activeSessionId === undefined && (
-                <div className="jb-ctx-empty">发送首条消息建立会话后，可在此派发后台子会话</div>
-              )}
-
-              {props.activeSessionId !== undefined && !subSessionsAvailable && (
-                <div className="jb-ctx-empty">当前后端未挂载后台子会话接口</div>
-              )}
-
-              {props.activeSessionId !== undefined && subSessionsAvailable && subSessions.length === 0 && (
-                <div className="jb-ctx-empty">
-                  {loadingSubSessions && '正在加载后台子会话…'}
-                  {!loadingSubSessions && '暂无后台子会话，点击右上角「派发」启动异步任务'}
-                </div>
-              )}
-
-              {subSessions.length > 0 && (
-                <div className="jb-ctx-sub-list">
-                  {subSessions.map((subEntry) => {
-                    const statusMeta = SUBSESSION_STATUS_META[subEntry.status] ?? SUBSESSION_STATUS_META.running;
-                    const displayTimeMs = subEntry.finishedAt ?? subEntry.createdAt;
-                    const previewText = subEntry.error ?? subEntry.replyPreview;
-                    let previewClass = 'jb-ctx-sub-item__preview';
-                    if (subEntry.status === 'error') {
-                      previewClass = 'jb-ctx-sub-item__preview jb-ctx-sub-item__preview--err';
-                    }
-                    return (
-                      <button
-                        key={subEntry.subSessionId}
-                        type="button"
-                        className="jb-ctx-sub-item"
-                        title={`点击切换至子会话 ${subEntry.subSessionId}`}
-                        onClick={() => void props.onOpenSubSession(subEntry.subSessionId)}
-                      >
-                        <div className="jb-ctx-sub-item__top">
-                          <span className="jb-ctx-sub-item__title">{subEntry.title}</span>
-                          <span className={`jb-ctx-badge ${statusMeta.badgeClass}`}>
-                            {subEntry.status === 'running' && <span className="jb-ctx-badge__dot" aria-hidden="true" />}
-                            <span>{statusMeta.label}</span>
-                          </span>
-                        </div>
-
-                        <div className="jb-ctx-sub-item__meta">
-                          <span>{subEntry.bot}</span>
-                          <span>·</span>
-                          <span className="jb-ctx-sub-item__ws">{subEntry.workspace}</span>
-                          <span>·</span>
-                          <span>{sharedUi.formatCompactTime(displayTimeMs)}</span>
-                        </div>
-
-                        {previewText !== undefined && previewText.length > 0 && (
-                          <div className={previewClass}>{previewText}</div>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              <div className="jb-ctx-empty">
+                当前会话的后台子任务与派发入口已汇总至右侧第 1 个「会话」页签，统一按当前机器人隔离展示。
+              </div>
             </section>
 
             {/* 模型健康与冷却（可折叠，接口不可用时优雅静默不报错） */}

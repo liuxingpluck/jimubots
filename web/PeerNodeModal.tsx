@@ -10,13 +10,31 @@ import * as antd from 'antd';
 import * as react from 'react';
 import * as sharedUi from '@web/SharedUi';
 import * as api from './Api.ts';
+import * as spokeInvite from './SpokeInvite.ts';
 import type * as types from './Types.ts';
+
+/** Spoke 导入成功事件载荷（供主控制台刷新 Bot 列表并尝试自动选中新接入渠道）。 */
+export interface SpokeImportedEvent {
+  readonly result: types.ImportSpokeConfigResponse;               /** 后端导入结果 */
+  readonly previousStatus: types.SpokeStatusSnapshot | undefined; /** 导入前的本机连接快照 */
+}
 
 /** PeerNodeModal 组件属性。 */
 export interface PeerNodeModalProps {
-  readonly open: boolean;          /** 弹窗开关状态 */
-  readonly isBossAdmin: boolean;   /** 当前用户是否为管理员（决定是否开放 Hub 中控标签） */
-  readonly onClose: () => void;    /** 关闭弹窗回调 */
+  readonly open: boolean;                                          /** 弹窗开关状态 */
+  readonly isBossAdmin: boolean;                                   /** 当前用户是否为管理员（决定是否开放 Hub 中控标签） */
+  readonly initialTab?: 'spoke' | 'hub';                           /** 打开时强制定位的初始页签（默认 spoke） */
+  readonly onImported?: (input: SpokeImportedEvent) => void;       /** 导入成功回调 */
+  readonly onClose: () => void;                                    /** 关闭弹窗回调 */
+}
+
+/** 轻量级 Spoke 快速导入弹窗属性（Bot 侧栏「导入」按钮 1 步直达）。 */
+export interface SpokeQuickImportModalProps {
+  readonly open: boolean;                                          /** 是否打开 */
+  readonly isCompactViewport: boolean;                             /** 是否手机窄屏（宽度 100%） */
+  readonly onClose: () => void;                                    /** 关闭回调（关闭时清空敏感输入） */
+  readonly onImported: (input: SpokeImportedEvent) => Promise<boolean> | boolean; /** 返回 true 表示主界面已自动选中并接管关闭 */
+  readonly onOpenAdvanced: () => void;                             /** 跳转完整 PeerNodeModal（直连消息窗 / YAML / Hub 管理） */
 }
 
 /** 全量 8 项安全友机工具选项配置。 */
@@ -43,24 +61,10 @@ const DEFAULT_READONLY_PEER_TOOLS: readonly types.PeerToolName[] = [
 const HIGH_RISK_PEER_TOOLS = new Set<types.PeerToolName>(['write_file', 'edit_file', 'run_command']);
 
 /** 导入 YAML 文件最大允许体积（256 KiB）。 */
-const MAX_YAML_UPLOAD_BYTES = 256 * 1024;
+const MAX_YAML_UPLOAD_BYTES = spokeInvite.MAX_SPOKE_YAML_BYTES;
 
-/**
- * 将完整邀请 URL 中的一次性邀请码脱敏为前 6 位加 `***`，避免长期暴露在界面或截图中。
- * @param rawUrl 原始邀请 URL。
- * @returns 脱敏后的展示 URL。
- */
-function maskInviteUrlCode(rawUrl: string): string {
-  const marker = '/jb-cfg/';
-  const idx = rawUrl.indexOf(marker);
-  if (idx < 0) return rawUrl;
-
-  const prefix = rawUrl.slice(0, idx + marker.length);
-  const code = rawUrl.slice(idx + marker.length);
-  if (code.length <= 6) return `${prefix}***`;
-
-  return `${prefix}${code.slice(0, 6)}***`;
-}
+/** Spoke 导入请求超时阈值（20 秒）。 */
+const SPOKE_IMPORT_TIMEOUT_MS = 20_000;
 
 /**
  * 复制指定文本到浏览器剪贴板并提供友好提示。
@@ -191,8 +195,16 @@ export function PeerNodeModal(props: PeerNodeModalProps): react.JSX.Element {
   react.useEffect(() => {
     if (!props.open) {
       clearInviteDisplayState();
+      setInviteUrlInput('');
+      setYamlInput('');
       return;
     }
+
+    let nextTab: 'spoke' | 'hub' = props.initialTab ?? 'spoke';
+    if (nextTab === 'hub' && !props.isBossAdmin) {
+      nextTab = 'spoke';
+    }
+    setActiveTab(nextTab);
 
     if (!initializedBaseUrlRef.current) {
       initializedBaseUrlRef.current = true;
@@ -201,7 +213,7 @@ export function PeerNodeModal(props: PeerNodeModalProps): react.JSX.Element {
       }
     }
     void refreshAll();
-  }, [props.open, refreshAll, clearInviteDisplayState]);
+  }, [props.open, props.initialTab, props.isBossAdmin, refreshAll, clearInviteDisplayState]);
 
   /** 读取本地选择的 `.yaml` 配置文件并填入文本区（限制 ≤ 256 KiB）。 */
   const handleYamlFilePicked = (ev: react.ChangeEvent<HTMLInputElement>): void => {
@@ -236,6 +248,9 @@ export function PeerNodeModal(props: PeerNodeModalProps): react.JSX.Element {
     }
 
     setImporting(true);
+    const prevStatusSnapshot = spokeStatus;
+    const controller = new AbortController();
+    const timeoutTimer = window.setTimeout(() => controller.abort(), SPOKE_IMPORT_TIMEOUT_MS);
     try {
       let inviteUrlArg: string | undefined;
       if (cleanUrl.length > 0) {
@@ -248,6 +263,7 @@ export function PeerNodeModal(props: PeerNodeModalProps): react.JSX.Element {
       const res = await api.importPeerSpokeConfig({
         inviteUrl: inviteUrlArg,
         yamlText: yamlTextArg,
+        signal: controller.signal,
       });
       if (res.status !== undefined) {
         setSpokeStatus(res.status);
@@ -255,10 +271,13 @@ export function PeerNodeModal(props: PeerNodeModalProps): react.JSX.Element {
       setInviteUrlInput('');
       setYamlInput('');
       void antd.message.success(`已添加外部渠道节点 ${res.nodeId}，原配置已备份且未改动供应商`);
+      props.onImported?.({ result: res, previousStatus: prevStatusSnapshot });
       await refreshAll();
     } catch (err: unknown) {
-      void antd.message.error(`导入失败：${sharedUi.getReadableError(err)}`);
+      const classified = spokeInvite.classifySpokeImportError({ error: err });
+      void antd.message.error(`导入失败：${classified.userText}`);
     } finally {
+      window.clearTimeout(timeoutTimer);
       setImporting(false);
     }
   };
@@ -367,7 +386,7 @@ export function PeerNodeModal(props: PeerNodeModalProps): react.JSX.Element {
       setInviteMasked(false);
       maskTimerRef.current = setTimeout(() => {
         if (latestInviteRawRef.current.length > 0) {
-          setLatestInviteDisplay(maskInviteUrlCode(latestInviteRawRef.current));
+          setLatestInviteDisplay(spokeInvite.maskInviteUrlCode(latestInviteRawRef.current));
           setInviteMasked(true);
         }
       }, 15_000);
@@ -390,7 +409,7 @@ export function PeerNodeModal(props: PeerNodeModalProps): react.JSX.Element {
       clearTimeout(maskTimerRef.current);
       maskTimerRef.current = undefined;
     }
-    setLatestInviteDisplay(maskInviteUrlCode(rawUrl));
+    setLatestInviteDisplay(spokeInvite.maskInviteUrlCode(rawUrl));
     setInviteMasked(true);
   };
 
@@ -817,6 +836,399 @@ export function PeerNodeModal(props: PeerNodeModalProps): react.JSX.Element {
           )}
         </div>
       )}
+    </antd.Modal>
+  );
+}
+
+/** 解析无效原因对应的用户提示查表（遵循 JM003 禁 switch）。 */
+const INVALID_INPUT_HINT_MAP: Readonly<
+  Record<'empty' | 'no_link' | 'bad_protocol' | 'has_credentials' | 'has_fragment' | 'too_large', string>
+> = {
+  empty: '请粘贴好友发来的限时邀请链接、聊天转发消息或 peer_node YAML 文本',
+  no_link: '未识别到有效的 `/jb-cfg/` 邀请链接或 `peer_node:` YAML 配置',
+  bad_protocol: '邀请链接仅支持 HTTPS（本机回环地址除外），请核对链接协议',
+  has_credentials: '安全拦截：邀请链接不允许携带用户名或密码凭证',
+  has_fragment: '邀请链接不应包含 `#` 锚点片段，请去除后重试',
+  too_large: '粘贴内容超出 256 KiB 安全上限，请检查后重试',
+};
+
+/**
+ * Bot 侧栏 1 步直达的轻量级 Spoke 快速导入弹窗：
+ * 支持整段聊天转发自动清洗、多链接候选点选、20 秒超时取消、同 Hub 防重导提示与导入后直连结果卡。
+ * @param props 快速导入弹窗属性。
+ * @returns AntD Modal 元素。
+ */
+export function SpokeQuickImportModal(props: SpokeQuickImportModalProps): react.JSX.Element {
+  const [rawInput, setRawInput] = react.useState<string>('');
+  const [checkingStatus, setCheckingStatus] = react.useState<boolean>(false);
+  const [pluginAvailable, setPluginAvailable] = react.useState<boolean>(true);
+  const [existingStatus, setExistingStatus] = react.useState<types.SpokeStatusSnapshot | undefined>(undefined);
+  const [importing, setImporting] = react.useState<boolean>(false);
+  const [errorText, setErrorText] = react.useState<string | undefined>(undefined);
+  const [importedResult, setImportedResult] = react.useState<types.ImportSpokeConfigResponse | undefined>(undefined);
+  const activeAbortRef = react.useRef<AbortController | null>(null);
+
+  react.useEffect(() => {
+    if (!props.open) {
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
+      setRawInput('');
+      setErrorText(undefined);
+      setImportedResult(undefined);
+      setImporting(false);
+      return;
+    }
+
+    let cancelled = false;
+    setCheckingStatus(true);
+    setErrorText(undefined);
+    setImportedResult(undefined);
+    void api
+      .fetchPeerSpokeStatus()
+      .then((res) => {
+        if (cancelled) return;
+
+        setPluginAvailable(res.available);
+        setExistingStatus(res.status);
+      })
+      .catch(() => {
+        if (cancelled) return;
+
+        setPluginAvailable(true);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setCheckingStatus(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [props.open]);
+
+  const parsedInput = react.useMemo(() => spokeInvite.parseSpokeInviteInput(rawInput), [rawInput]);
+
+  let targetRelation: 'none' | 'same_hub' | 'other_hub' = 'none';
+  if (parsedInput.kind === 'invite') {
+    targetRelation = spokeInvite.compareSpokeTarget({
+      status: existingStatus,
+      hubHost: parsedInput.hubHost,
+    });
+  }
+  const alreadyConnectedSameHub =
+    targetRelation === 'same_hub'
+    && existingStatus?.connected === true
+    && existingStatus.authenticated === true;
+
+  /** 执行真正的导入请求（带 20 秒 AbortController 超时控制与错误结构化提示）。 */
+  const executeImportRequest = async (payload: {
+    readonly inviteUrl?: string;
+    readonly yamlText?: string;
+    readonly targetHost?: string;
+  }): Promise<void> => {
+    if (importing) return;
+
+    activeAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+    const timeoutTimer = window.setTimeout(() => controller.abort(), SPOKE_IMPORT_TIMEOUT_MS);
+
+    setImporting(true);
+    setErrorText(undefined);
+    const prevStatusSnapshot = existingStatus;
+    try {
+      const res = await api.importPeerSpokeConfig({
+        inviteUrl: payload.inviteUrl,
+        yamlText: payload.yamlText,
+        signal: controller.signal,
+      });
+      if (res.status !== undefined) {
+        setExistingStatus(res.status);
+      }
+      const autoClosed = await props.onImported({
+        result: res,
+        previousStatus: prevStatusSnapshot,
+      });
+      if (!autoClosed) {
+        setImportedResult(res);
+      }
+    } catch (err: unknown) {
+      const classified = spokeInvite.classifySpokeImportError({ error: err });
+      let nextErrText = classified.userText;
+      if (
+        (classified.category === 'hub_unreachable' || classified.category === 'timeout')
+        && payload.targetHost !== undefined
+        && payload.targetHost.length > 0
+      ) {
+        nextErrText = `${classified.userText}（目标 Hub：${payload.targetHost}）`;
+      }
+      setErrorText(nextErrText);
+    } finally {
+      window.clearTimeout(timeoutTimer);
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+      }
+      setImporting(false);
+    }
+  };
+
+  /** 点击主确认按钮时按解析结果与现有 Hub 连接关系执行校验或确认。 */
+  const handleConfirmImport = (): void => {
+    if (!pluginAvailable) return;
+
+    if (parsedInput.kind === 'invalid') {
+      setErrorText(INVALID_INPUT_HINT_MAP[parsedInput.reason]);
+      return;
+    }
+    if (parsedInput.kind === 'ambiguous') {
+      setErrorText('检测到多条候选邀请链接，请先在下方点击选择其中一条');
+      return;
+    }
+    if (parsedInput.kind === 'yaml') {
+      void executeImportRequest({ yamlText: parsedInput.yamlText });
+      return;
+    }
+
+    if (targetRelation === 'other_hub') {
+      const prevHubText = existingStatus?.hubUrl ?? '当前 Hub';
+      antd.Modal.confirm({
+        title: '确认替换当前外部 Hub 连接？',
+        content: `本机已连接到 ${prevHubText}，导入新链接将替换为 ${parsedInput.hubHost}（原配置会自动备份，本地供应商不受影响）。`,
+        okText: '确认替换并导入',
+        cancelText: '取消',
+        onOk: () =>
+          executeImportRequest({
+            inviteUrl: parsedInput.inviteUrl,
+            targetHost: parsedInput.hubHost,
+          }),
+      });
+      return;
+    }
+
+    void executeImportRequest({
+      inviteUrl: parsedInput.inviteUrl,
+      targetHost: parsedInput.hubHost,
+    });
+  };
+
+  let modalWidth: number | string = 520;
+  if (props.isCompactViewport) {
+    modalWidth = '100%';
+  }
+
+  let primaryBtnLabel = '导入并连接';
+  if (targetRelation === 'same_hub' && !alreadyConnectedSameHub) {
+    primaryBtnLabel = '重新导入以修复连接';
+  }
+
+  const canSubmitPrimary =
+    pluginAvailable
+    && !checkingStatus
+    && !importing
+    && (parsedInput.kind === 'invite' || parsedInput.kind === 'yaml')
+    && !alreadyConnectedSameHub;
+
+  return (
+    <antd.Modal
+      open={props.open}
+      title="导入外部渠道 Bot"
+      width={modalWidth}
+      onCancel={props.onClose}
+      footer={null}
+      destroyOnHidden={true}
+    >
+      <div className="jb-peer-panel">
+        {!pluginAvailable && (
+          <antd.Alert
+            type="warning"
+            showIcon
+            message="当前实例未启用 peer-node 扩展插件"
+            description="请在 config.yaml 的 plugins 列表中加入 - name: peer-node，然后点击设置中的「重读或重启服务」后即可启用节点互联功能。"
+          />
+        )}
+
+        {pluginAvailable && importedResult !== undefined && (
+          <div className="jb-settings-card">
+            <antd.Alert
+              type="success"
+              showIcon
+              message={`已接入外部渠道节点 ${importedResult.nodeId}`}
+              description={`目标 Hub：${importedResult.hubUrl}（原配置已自动备份，本机供应商未改动）`}
+            />
+            {importedResult.allowedTools.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {importedResult.allowedTools.map((toolName) => (
+                  <antd.Tag key={toolName} color="blue" style={{ marginInlineEnd: 0 }}>
+                    {toolName}
+                  </antd.Tag>
+                ))}
+              </div>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <antd.Button onClick={props.onClose}>关闭</antd.Button>
+              <antd.Button
+                type="primary"
+                icon={<antdIcons.MessageOutlined />}
+                onClick={() => {
+                  props.onClose();
+                  props.onOpenAdvanced();
+                }}
+              >
+                打开好友直连消息窗
+              </antd.Button>
+            </div>
+          </div>
+        )}
+
+        {pluginAvailable && importedResult === undefined && (
+          <>
+            <div style={{ fontSize: 12.5, color: 'var(--jb-text-secondary)' }}>
+              直接粘贴好友发来的限时邀请链接、整段聊天转发文本，或 `peer_node:` YAML 配置；系统会自动清洗并仅追加外部渠道节点。
+            </div>
+
+            <antd.Input.TextArea
+              rows={4}
+              autoFocus={true}
+              disabled={importing}
+              value={rawInput}
+              placeholder="例如：https://hub.example.com/jb-cfg/xxxxxx（支持直接粘贴整段聊天转发消息）"
+              aria-label="粘贴邀请链接或 YAML 配置"
+              onChange={(ev) => {
+                setRawInput(ev.target.value);
+                setErrorText(undefined);
+              }}
+            />
+
+            {parsedInput.kind === 'invite' && (
+              <div className="jb-settings-card">
+                <span className="jb-settings-kv">
+                  已识别邀请链接 · 目标 Hub：{parsedInput.hubHost}
+                </span>
+                <span className="jb-settings-kv" style={{ fontFamily: 'monospace' }}>
+                  {parsedInput.maskedUrl}
+                </span>
+              </div>
+            )}
+
+            {parsedInput.kind === 'yaml' && (
+              <div className="jb-settings-card">
+                <span className="jb-settings-kv">已识别 peer_node YAML 配置文本，将按安全合并模式导入。</span>
+              </div>
+            )}
+
+            {parsedInput.kind === 'ambiguous' && (
+              <div className="jb-settings-card">
+                <span className="jb-settings-section__title">检测到多条候选邀请链接，请选择要导入的一条：</span>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {parsedInput.maskedCandidates.map((maskedUrl, idx) => {
+                    const rawCandidate = parsedInput.rawCandidates[idx] ?? '';
+                    return (
+                      <antd.Button
+                        key={maskedUrl}
+                        size="small"
+                        style={{ textAlign: 'left', justifyContent: 'flex-start' }}
+                        onClick={() => {
+                          setRawInput(rawCandidate);
+                          setErrorText(undefined);
+                        }}
+                      >
+                        {maskedUrl}
+                      </antd.Button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {parsedInput.kind === 'invalid' && rawInput.trim().length > 0 && (
+              <antd.Alert
+                type="warning"
+                showIcon
+                message={INVALID_INPUT_HINT_MAP[parsedInput.reason]}
+              />
+            )}
+
+            {alreadyConnectedSameHub && existingStatus !== undefined && parsedInput.kind === 'invite' && (
+              <antd.Alert
+                type="info"
+                showIcon
+                message={`本机已连接该 Hub（节点 ${existingStatus.nodeId}）`}
+                description="无需重复导入，可直接打开直连消息窗；若好友重新签发了新凭证，可确认覆盖导入。"
+                action={
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <antd.Button
+                      size="small"
+                      type="primary"
+                      onClick={() => {
+                        props.onClose();
+                        props.onOpenAdvanced();
+                      }}
+                    >
+                      打开直连消息窗
+                    </antd.Button>
+                    <antd.Popconfirm
+                      title="覆盖现有连接凭证？"
+                      description="原配置将自动备份，本地供应商与已有 Bot 保持不变。"
+                      okText="仍然重新导入"
+                      cancelText="取消"
+                      onConfirm={() =>
+                        void executeImportRequest({
+                          inviteUrl: parsedInput.inviteUrl,
+                          targetHost: parsedInput.hubHost,
+                        })
+                      }
+                    >
+                      <antd.Button size="small" loading={importing}>
+                        仍然重新导入
+                      </antd.Button>
+                    </antd.Popconfirm>
+                  </div>
+                }
+              />
+            )}
+
+            {errorText !== undefined && (
+              <antd.Alert type="error" showIcon message={errorText} />
+            )}
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                marginTop: 4,
+              }}
+            >
+              <antd.Button
+                type="link"
+                size="small"
+                style={{ paddingInline: 0 }}
+                onClick={() => {
+                  props.onClose();
+                  props.onOpenAdvanced();
+                }}
+              >
+                高级配置 / YAML / Hub 管理
+              </antd.Button>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <antd.Button onClick={props.onClose}>取消</antd.Button>
+                {!alreadyConnectedSameHub && (
+                  <antd.Button
+                    type="primary"
+                    icon={<antdIcons.LinkOutlined />}
+                    loading={importing}
+                    disabled={!canSubmitPrimary}
+                    onClick={handleConfirmImport}
+                  >
+                    {primaryBtnLabel}
+                  </antd.Button>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+      </div>
     </antd.Modal>
   );
 }

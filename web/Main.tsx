@@ -9,6 +9,8 @@ import * as antd from 'antd';
 import * as react from 'react';
 import * as reactDomClient from 'react-dom/client';
 import * as virtuoso from 'react-virtuoso';
+import * as botSessionsTab from '@web/BotSessionsTab';
+import * as botsSidebar from '@web/BotsSidebar';
 import * as causalArchView from '@web/CausalArchView';
 import * as contextPanel from '@web/ContextPanel';
 import * as interactiveGuide from '@web/InteractiveGuide';
@@ -26,21 +28,11 @@ import * as api from './Api.ts';
 import * as guideData from './GuideData.ts';
 import * as nativeLinks from './NativeLinks.ts';
 import * as nativeShell from './NativeShell.ts';
+import * as sessionModel from './SessionModel.ts';
 import type * as types from './Types.ts';
 
 /** 浏览器 localStorage 保存最近激活主模式的键名。 */
 const ACTIVE_MODE_STORAGE_KEY = 'jimubots.web.activeMode';
-
-/** 会话状态展示标签与色标查表（遵循 JM003 禁 switch）。 */
-const SESSION_STATE_META: Readonly<
-  Record<types.SessionState, { readonly label: string; readonly tagColor: string; readonly dotClass: string }>
-> = {
-  idle: { label: '空闲', tagColor: 'default', dotClass: 'jb-status-dot--muted' },          /** 初始空白或待命态 */
-  running: { label: '运行中', tagColor: 'processing', dotClass: 'jb-status-dot--warn' },    /** 正在推理或执行工具 */
-  done: { label: '已完成', tagColor: 'success', dotClass: 'jb-status-dot--ok' },            /** 本轮对话正常完成 */
-  stopped: { label: '已停止', tagColor: 'warning', dotClass: 'jb-status-dot--warn' },       /** 被人工或风控中止 */
-  failed: { label: '失败', tagColor: 'error', dotClass: 'jb-status-dot--err' },            /** 发生异常错误结束 */
-};
 
 /** SSE 断线重连最大尝试次数与退避等待毫秒数。 */
 const MAX_SSE_RECONNECT_ATTEMPTS = 5;
@@ -174,230 +166,8 @@ export function resolveCtlistEmbedHref(
   return api.resolveAppRelativeHref(baseRel);
 }
 
-/**
- * 智能合并本地 localStorage 会话摘要与服务端 GET ./api/sessions 返回列表（按 ID 去重、按 updatedAt 降序）。
- * @param localList 当前本地会话列表。
- * @param serverList 服务端拉取的会话摘要列表。
- * @returns 合并排序后的最多 50 条会话摘要。
- */
-function mergeLocalAndServerSessions(
-  localList: readonly types.LocalSessionSummary[],
-  serverList: readonly types.ServerSessionSummary[],
-): types.LocalSessionSummary[] {
-  const byId = new Map<string, types.LocalSessionSummary>();
-  for (const localEntry of localList) {
-    const cleanLocalId = localEntry.id.trim().toLowerCase();
-    if (localEntry.kind === 'guest' || cleanLocalId.startsWith('peer_')) {
-      continue;
-    }
-    byId.set(localEntry.id, localEntry);
-  }
-
-  for (const srvEntry of serverList) {
-    const cleanServerId = srvEntry.id.trim().toLowerCase();
-    if (srvEntry.kind === 'guest' || cleanServerId.startsWith('peer_')) {
-      continue;
-    }
-
-    const existing = byId.get(srvEntry.id);
-    let resolvedTitle = buildSessionTitle(srvEntry.reply || srvEntry.id);
-    if (existing !== undefined && existing.title.length > 0 && existing.title !== existing.id) {
-      resolvedTitle = existing.title;
-    }
-    let resolvedModel = existing?.model ?? '';
-    if (srvEntry.model !== undefined && srvEntry.model.length > 0) {
-      resolvedModel = srvEntry.model;
-    }
-    let resolvedOrigin = existing?.originSessionId;
-    if (srvEntry.originSessionId !== undefined && srvEntry.originSessionId.length > 0) {
-      resolvedOrigin = srvEntry.originSessionId;
-    }
-    let resolvedKind = existing?.kind;
-    if (srvEntry.kind === 'front' || srvEntry.kind === 'background' || srvEntry.kind === 'guest') {
-      resolvedKind = srvEntry.kind;
-    }
-    let resolvedChannel = existing?.channel;
-    if (srvEntry.channel !== undefined && srvEntry.channel.trim().length > 0) {
-      resolvedChannel = srvEntry.channel.trim();
-    }
-
-    byId.set(srvEntry.id, {
-      id: srvEntry.id,
-      title: resolvedTitle,
-      botId: srvEntry.botId || existing?.botId || '',
-      botName: srvEntry.botName || existing?.botName || '助手',
-      model: resolvedModel,
-      workspace: srvEntry.workspace || existing?.workspace || 'default',
-      state: srvEntry.state,
-      steps: Math.max(srvEntry.steps, 0),
-      kind: resolvedKind,
-      channel: resolvedChannel,
-      originSessionId: resolvedOrigin,
-      taskId: srvEntry.taskId ?? existing?.taskId,
-      relayPending: srvEntry.relayPending,
-      updatedAt: Math.max(srvEntry.updatedAt, existing?.updatedAt ?? 0),
-    });
-  }
-
-  const mergedList = [...byId.values()];
-  mergedList.sort((leftItem, rightItem) => rightItem.updatedAt - leftItem.updatedAt);
-  return mergedList.slice(0, 50);
-}
-
 /** 助手回复末尾全链路调试追踪附录起始标记匹配正则。 */
 const DEBUG_TRACE_APPENDIX_RE = /(?:^|\n)(?:(?:---|\*\*\*|━━━+)\s*\n+)?(?:#{1,4}\s*)?\[本轮全链路调试追踪\][^\n]*/u;
-
-/** 判断渠道字段是否标识为飞书渠道。 */
-function isFeishuChannelValue(rawChannel: string | undefined): boolean {
-  if (rawChannel === undefined) return false;
-
-  return rawChannel.trim().toLowerCase() === 'feishu';
-}
-
-/** 判断消息发送方标识是否来源于飞书渠道。 */
-function isFeishuFromValue(rawFrom: string | undefined): boolean {
-  if (rawFrom === undefined) return false;
-
-  return rawFrom.trim().toLowerCase().startsWith('feishu');
-}
-
-/**
- * 判断会话是否属于飞书渠道（优先读取 session.channel 与 session.meta.channel，并兼容 ses_feishu_ 前缀兜底）。
- * @param sessionId 会话主键 ID。
- * @param sessionChannel 会话渠道字段。
- * @param sessionMeta 会话扩展元数据。
- * @returns 属于飞书渠道返回 true。
- */
-function isFeishuSessionMeta(
-  sessionId: string | undefined,
-  sessionChannel?: string,
-  sessionMeta?: Record<string, unknown>,
-): boolean {
-  if (isFeishuChannelValue(sessionChannel)) return true;
-
-  if (sessionMeta !== undefined && typeof sessionMeta.channel === 'string') {
-    if (isFeishuChannelValue(sessionMeta.channel)) return true;
-  }
-  if (sessionId !== undefined) {
-    const trimmedId = sessionId.trim();
-    if (trimmedId.startsWith('ses_feishu_') || trimmedId.startsWith('feishu_')) return true;
-  }
-  return false;
-}
-
-/**
- * 判断单条用户消息气泡是否来源于飞书渠道：
- * 若消息携带显式 channel 或 from 字段则严格按消息本身判定（确保统一会话内 HTTP/桌面端消息零多余标签），
- * 若历史消息未携带单条渠道字段则按所属会话渠道做兼容兜底。
- * @param turnItem 展示层用户回合数据。
- * @param sessionId 所属会话 ID。
- * @param sessionChannel 所属会话渠道标识。
- * @param sessionMeta 所属会话扩展元数据。
- * @returns 属于飞书来源用户消息返回 true。
- */
-function isFeishuUserTurn(
-  turnItem: types.ChatTurnDisplayItem,
-  sessionId: string | undefined,
-  sessionChannel?: string,
-  sessionMeta?: Record<string, unknown>,
-): boolean {
-  if (isFeishuChannelValue(turnItem.channel) || isFeishuFromValue(turnItem.from)) return true;
-
-  const hasExplicitChannel = turnItem.channel !== undefined && turnItem.channel.trim().length > 0;
-  const hasExplicitFrom = turnItem.from !== undefined && turnItem.from.trim().length > 0;
-  if (hasExplicitChannel || hasExplicitFrom) return false;
-
-  return isFeishuSessionMeta(sessionId, sessionChannel, sessionMeta);
-}
-
-/**
- * 判断会话摘要是否归属于指定机器人（按 botId 主匹配，缺省时按 botName 兼容匹配）。
- * @param sessionSummary 会话摘要条目。
- * @param targetBot 目标机器人配置。
- * @returns 属于目标机器人返回 true。
- */
-function matchesBotSession(
-  sessionSummary: types.LocalSessionSummary,
-  targetBot: types.BotProfile,
-): boolean {
-  if (sessionSummary.botId.length > 0 && sessionSummary.botId === targetBot.id) return true;
-  if (sessionSummary.botName.length > 0 && sessionSummary.botName === targetBot.name) return true;
-
-  return false;
-}
-
-/**
- * 从会话列表中挑选归属于指定机器人的最新常规前台活跃会话（排除 guest / background / peer_，按 updatedAt 降序第一条）。
- * @param sessionList 最近会话摘要列表。
- * @param targetBot 目标机器人配置。
- * @returns 最新活跃前台会话摘要（无历史会话返回 undefined）。
- */
-function findLatestSessionForBot(
-  sessionList: readonly types.LocalSessionSummary[],
-  targetBot: types.BotProfile | undefined,
-): types.LocalSessionSummary | undefined {
-  if (targetBot === undefined) return undefined;
-
-  let latestMatch: types.LocalSessionSummary | undefined;
-  for (const entry of sessionList) {
-    if (!api.isPrimarySelectableSession(entry)) {
-      continue;
-    }
-    if (!matchesBotSession(entry, targetBot)) {
-      continue;
-    }
-    if (latestMatch === undefined || entry.updatedAt > latestMatch.updatedAt) {
-      latestMatch = entry;
-    }
-  }
-  return latestMatch;
-}
-
-/**
- * 构造会话外部 AI 挂起态的稳定比对键（用于会话摘要与详情增量变更检测）。
- * @param rawPending 可选 RelayPendingMeta。
- * @returns 可稳定比较的字符串键。
- */
-function buildRelayPendingCompareKey(rawPending: types.RelayPendingMeta | undefined): string {
-  if (rawPending === undefined) return '';
-
-  return `${rawPending.workerId}:${rawPending.displayName}:${String(rawPending.relayMessageId ?? '')}`;
-}
-
-/**
- * 浅比对两份最近会话摘要列表是否核心展示字段完全一致（避免 2.5 秒静默同步引发无效重渲染）。
- * @param leftList 旧会话列表。
- * @param rightList 新会话列表。
- * @returns 完全一致返回 true。
- */
-function areSessionSummaryListsEqual(
-  leftList: readonly types.LocalSessionSummary[],
-  rightList: readonly types.LocalSessionSummary[],
-): boolean {
-  if (leftList.length !== rightList.length) return false;
-
-  for (let idx = 0; idx < leftList.length; idx += 1) {
-    const leftItem = leftList[idx];
-    const rightItem = rightList[idx];
-    if (leftItem === undefined || rightItem === undefined) return false;
-
-    if (
-      leftItem.id !== rightItem.id
-      || leftItem.title !== rightItem.title
-      || leftItem.botId !== rightItem.botId
-      || leftItem.botName !== rightItem.botName
-      || leftItem.state !== rightItem.state
-      || leftItem.steps !== rightItem.steps
-      || leftItem.kind !== rightItem.kind
-      || leftItem.channel !== rightItem.channel
-      || leftItem.updatedAt !== rightItem.updatedAt
-      || buildRelayPendingCompareKey(leftItem.relayPending) !== buildRelayPendingCompareKey(rightItem.relayPending)
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
 
 /** 当前激活会话的轻量化同步指纹快照（用于无感增量合并去重）。 */
 interface ActiveSessionSyncSnapshot {
@@ -435,7 +205,7 @@ function buildSessionSyncSnapshot(record: types.StoredSessionRecord): ActiveSess
     reply: record.reply,
     transcriptLen: record.transcript.length,
     lastMsgKey,
-    relayPendingKey: buildRelayPendingCompareKey(parsedRelay),
+    relayPendingKey: sessionModel.buildRelayPendingCompareKey(parsedRelay),
   };
 }
 
@@ -646,19 +416,6 @@ function sleepWithAbort(delayMs: number, abortSignal?: AbortSignal): Promise<voi
       abortSignal.addEventListener('abort', onAbort, { once: true });
     }
   });
-}
-
-/**
- * 截取单行摘要标题用于左侧会话列表展示。
- * @param rawText 原始首句或文本。
- * @returns 截断后的摘要标题。
- */
-function buildSessionTitle(rawText: string): string {
-  const normalized = rawText.replace(/\s+/gu, ' ').trim();
-  if (normalized.length === 0) return '新对话';
-  if (normalized.length <= 32) return normalized;
-
-  return `${normalized.slice(0, 32)}…`;
 }
 
 /**
@@ -975,356 +732,6 @@ function ToolTraceCard(props: ToolTraceCardProps): react.JSX.Element {
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-/** Bots 模式二级侧边栏内容组件属性（复用在桌面左栏与移动端 Drawer）。 */
-interface SidebarContentProps {
-  readonly botList: readonly types.BotProfile[];                    /** 动态机器人列表 */
-  readonly botAvatarMap: Readonly<Record<string, string>>;          /** 机器人自定义图标映射 */
-  readonly loadingBots: boolean;                                    /** 是否正在拉取机器人列表 */
-  readonly selectedBotId: string;                                   /** 当前选中的机器人 ID */
-  readonly recentSessions: readonly types.LocalSessionSummary[];    /** 本地与服务端合并的最近会话列表 */
-  readonly loadingSessions: boolean;                                /** 是否正在同步服务端会话列表 */
-  readonly activeSessionId: string | undefined;                     /** 当前激活会话 ID */
-  readonly loadingSession: boolean;                                 /** 是否正在加载会话轨迹 */
-  readonly onSelectBot: (botProfile: types.BotProfile) => void;     /** 切换对话机器人回调 */
-  readonly onChangeBotAvatar: (botId: string, emoji: string) => void; /** 更改机器人自定义图标回调 */
-  readonly onRefreshBots: () => Promise<void>;                      /** 刷新机器人清单回调 */
-  readonly onRefreshSessions: () => Promise<void>;                  /** 从服务端同步最近会话回调 */
-  readonly onNewSession: () => void;                                /** 新建空白会话回调 */
-  readonly onLoadSession: (sessionId: string) => Promise<void>;     /** 按 ID 拉取持久化会话回调 */
-  readonly onDeleteLocalSession: (sessionId: string) => void;       /** 从本地历史移除会话条目 */
-}
-
-/**
- * Bots 二级侧边栏：顶部为动态机器人选择器（支持自定义图标），下部为新建会话与最近会话列表。
- * @param props 组件属性。
- * @returns 侧边栏 DOM 结构。
- */
-function SidebarPanel(props: SidebarContentProps): react.JSX.Element {
-  const [lookupVisible, setLookupVisible] = react.useState(false);
-  const [lookupSessionId, setLookupSessionId] = react.useState('');
-  const [sessionFilterText, setSessionFilterText] = react.useState('');
-  const [avatarEditorBotId, setAvatarEditorBotId] = react.useState<string | undefined>(undefined);
-
-  const normalizedSessionFilter = sessionFilterText.trim().toLowerCase();
-  const filteredRecentSessions = react.useMemo(() => {
-    if (normalizedSessionFilter.length === 0) return props.recentSessions;
-
-    return props.recentSessions.filter((sess) => {
-      if (sess.id === props.activeSessionId) return true;
-
-      return (
-        sess.title.toLowerCase().includes(normalizedSessionFilter)
-        || sess.id.toLowerCase().includes(normalizedSessionFilter)
-        || sess.botName.toLowerCase().includes(normalizedSessionFilter)
-        || sess.workspace.toLowerCase().includes(normalizedSessionFilter)
-      );
-    });
-  }, [props.recentSessions, props.activeSessionId, normalizedSessionFilter]);
-
-  /** 提交 sessionId 按 ID 加载服务端持久化会话。 */
-  const handleLookupSubmit = async (): Promise<void> => {
-    const cleanedSessionId = lookupSessionId.trim();
-    if (cleanedSessionId.length === 0) return;
-
-    await props.onLoadSession(cleanedSessionId);
-    setLookupSessionId('');
-    setLookupVisible(false);
-  };
-
-  return (
-    <div className="jb-sidebar-panel">
-      {/* 1. 动态机器人选择器 */}
-      <section className="jb-sidebar-section jb-sidebar-section--bots" aria-label="机器人选择器">
-        <div className="jb-section-head">
-          <span className="jb-section-head__title">
-            <antdIcons.RobotOutlined /> 机器人 ({String(props.botList.length)})
-          </span>
-          <span className="jb-section-head__actions">
-            <antd.Tooltip title="刷新机器人列表">
-              <antd.Button
-                type="text"
-                size="small"
-                loading={props.loadingBots}
-                icon={<antdIcons.ReloadOutlined />}
-                aria-label="刷新机器人列表"
-                onClick={() => void props.onRefreshBots()}
-              />
-            </antd.Tooltip>
-          </span>
-        </div>
-
-        <div className="jb-scroll-list">
-          {props.botList.length === 0 && (
-            <div style={{ padding: '10px 8px', fontSize: 12, color: 'var(--jb-text-muted)' }}>
-              {props.loadingBots && '正在加载机器人名单…'}
-              {!props.loadingBots && '暂无可用机器人，请检查配置或令牌'}
-            </div>
-          )}
-
-          {props.botList.map((botProfile) => {
-            const isActiveBot = botProfile.id === props.selectedBotId;
-            const botAvatar = api.resolveBotAvatarEmoji({
-              botId: botProfile.id,
-              botName: botProfile.name,
-              customMap: props.botAvatarMap,
-            });
-            const pickerOpen = avatarEditorBotId === botProfile.id;
-            const avatarPickerContent = (
-              <div
-                className="jb-bot-avatar-popover"
-                onClick={(ev) => ev.stopPropagation()}
-              >
-                <div className="jb-bot-avatar-popover__title">选择机器人图标</div>
-                <div className="jb-ctx-avatar-grid">
-                  {api.BOT_AVATAR_PRESETS.map((preset) => (
-                    <button
-                      key={preset.key}
-                      type="button"
-                      className="jb-ctx-avatar-btn"
-                      data-active={preset.emoji === botAvatar}
-                      title={preset.label}
-                      aria-label={`设为 ${preset.label}`}
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        props.onChangeBotAvatar(botProfile.id, preset.emoji);
-                        setAvatarEditorBotId(undefined);
-                      }}
-                    >
-                      {preset.emoji}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            );
-
-            return (
-              <div
-                key={botProfile.id}
-                role="button"
-                tabIndex={0}
-                className="jb-bot-item"
-                data-active={isActiveBot}
-                onClick={() => props.onSelectBot(botProfile)}
-                onKeyDown={(ev) => {
-                  if (ev.key === 'Enter' || ev.key === ' ') {
-                    ev.preventDefault();
-                    props.onSelectBot(botProfile);
-                  }
-                }}
-              >
-                <span className="jb-bot-item__top">
-                  <span className="jb-bot-item__name">
-                    <antd.Popover
-                      open={pickerOpen}
-                      trigger="click"
-                      placement="rightTop"
-                      arrow={false}
-                      styles={{ container: { padding: 8 } }}
-                      onOpenChange={(nextOpen) => {
-                        if (nextOpen) {
-                          setAvatarEditorBotId(botProfile.id);
-                          return;
-                        }
-                        setAvatarEditorBotId(undefined);
-                      }}
-                      content={avatarPickerContent}
-                    >
-                      <button
-                        type="button"
-                        className="jb-bot-avatar"
-                        title="点击自定义机器人图标"
-                        aria-label={`自定义 ${botProfile.name} 图标`}
-                        onClick={(ev) => {
-                          ev.stopPropagation();
-                        }}
-                      >
-                        {botAvatar}
-                      </button>
-                    </antd.Popover>
-                    <span className="jb-bot-item__label">{botProfile.name}</span>
-                  </span>
-                  <span className="jb-bot-item__ws">{botProfile.workspace}</span>
-                </span>
-                {botProfile.exclusiveHelper !== undefined && (
-                  <span
-                    className="jb-bot-item__takeover"
-                    title={
-                      `由外部 AI「${botProfile.exclusiveHelper.displayName}」`
-                      + `（${botProfile.exclusiveHelper.workerId}）独占接管直通`
-                    }
-                  >
-                    <span className="jb-bot-item__takeover-dot" aria-hidden="true" />
-                    <span>被 {botProfile.exclusiveHelper.displayName} 接管</span>
-                  </span>
-                )}
-                {botProfile.exclusiveHelper === undefined && (
-                  <span className="jb-bot-item__model" title={botProfile.model}>
-                    {botProfile.model}
-                  </span>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* 2. 新建会话 + 最近会话列表 */}
-      <section className="jb-sidebar-section jb-sidebar-section--sessions" aria-label="最近会话">
-        <div className="jb-section-head">
-          <span className="jb-section-head__title">
-            <antdIcons.HistoryOutlined /> 最近会话
-          </span>
-          <span className="jb-section-head__actions">
-            <antd.Tooltip title="从服务端同步全部终端/飞书/蜂群最近会话">
-              <antd.Button
-                type="text"
-                size="small"
-                loading={props.loadingSessions}
-                icon={<antdIcons.ReloadOutlined />}
-                aria-label="刷新服务端会话列表"
-                onClick={() => void props.onRefreshSessions()}
-              />
-            </antd.Tooltip>
-            <antd.Tooltip title="按 sessionId 拉取服务端持久化会话">
-              <antd.Button
-                type="text"
-                size="small"
-                icon={<antdIcons.SearchOutlined />}
-                aria-label="按会话ID载入"
-                onClick={() => setLookupVisible((prevVisible) => !prevVisible)}
-              />
-            </antd.Tooltip>
-            <antd.Button
-              type="primary"
-              size="small"
-              icon={<antdIcons.PlusOutlined />}
-              onClick={props.onNewSession}
-            >
-              新会话
-            </antd.Button>
-          </span>
-        </div>
-
-        {lookupVisible && (
-          <div className="jb-session-lookup">
-            <antd.Input
-              size="small"
-              value={lookupSessionId}
-              placeholder="输入 ses_xxxx 回车加载…"
-              onChange={(ev) => setLookupSessionId(ev.target.value)}
-              onPressEnter={() => void handleLookupSubmit()}
-            />
-            <antd.Button
-              size="small"
-              type="primary"
-              loading={props.loadingSession}
-              onClick={() => void handleLookupSubmit()}
-            >
-              载入
-            </antd.Button>
-          </div>
-        )}
-
-        {props.recentSessions.length > 0 && (
-          <div className="jb-session-filter">
-            <antd.Input
-              size="small"
-              allowClear
-              prefix={<antdIcons.FilterOutlined />}
-              value={sessionFilterText}
-              placeholder="筛选会话…"
-              aria-label="筛选会话"
-              autoComplete="off"
-              onChange={(ev) => setSessionFilterText(ev.target.value)}
-            />
-          </div>
-        )}
-
-        {props.recentSessions.length === 0 && (
-          <div className="jb-scroll-list">
-            <div style={{ padding: '14px 8px', fontSize: 12, color: 'var(--jb-text-muted)' }}>
-              暂无本地会话记录，发送首条消息后自动记录
-            </div>
-          </div>
-        )}
-
-        {props.recentSessions.length > 0 && filteredRecentSessions.length === 0 && (
-          <div className="jb-session-filter-empty">
-            <span>未找到匹配的会话</span>
-            <antd.Button type="link" size="small" onClick={() => setSessionFilterText('')}>
-              清空筛选
-            </antd.Button>
-          </div>
-        )}
-
-        {filteredRecentSessions.length > 0 && (
-          <virtuoso.Virtuoso
-            className="jb-virtuoso-list"
-            data={filteredRecentSessions}
-            computeItemKey={(_index, sessionSummary) => sessionSummary.id}
-            increaseViewportBy={300}
-            itemContent={(_index, sessionSummary) => {
-              const isActiveSession = sessionSummary.id === props.activeSessionId;
-              const stateMeta = SESSION_STATE_META[sessionSummary.state] ?? SESSION_STATE_META.idle;
-              const isBackgroundKind = sessionSummary.kind === 'background';
-              const isForkedSession = (sessionSummary.originSessionId ?? '').length > 0;
-              const isFeishuSessionItem = isFeishuSessionMeta(sessionSummary.id, sessionSummary.channel);
-              return (
-                <div className="jb-session-vrow">
-                  <div
-                    className="jb-session-item"
-                    data-active={isActiveSession}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => void props.onLoadSession(sessionSummary.id)}
-                    onKeyDown={(ev) => {
-                      if (ev.key === 'Enter' || ev.key === ' ') {
-                        ev.preventDefault();
-                        void props.onLoadSession(sessionSummary.id);
-                      }
-                    }}
-                  >
-                    <div className="jb-session-item__main">
-                      <div className="jb-session-item__title">{sessionSummary.title}</div>
-                      <div className="jb-session-item__meta">
-                        <span className={`jb-status-dot ${stateMeta.dotClass}`} />
-                        {isFeishuSessionItem && (
-                          <>
-                            <span className="jb-session-mini-tag jb-session-mini-tag--feishu">飞书</span>
-                            <span>·</span>
-                          </>
-                        )}
-                        <span>{sessionSummary.botName}</span>
-                        {isBackgroundKind && <span className="jb-session-mini-tag">后台</span>}
-                        {isForkedSession && <span className="jb-session-mini-tag jb-session-mini-tag--fork">分叉</span>}
-                        <span>·</span>
-                        <span>{String(sessionSummary.steps)}步</span>
-                        <span>·</span>
-                        <span>{sharedUi.formatCompactTime(sessionSummary.updatedAt)}</span>
-                      </div>
-                    </div>
-                    <antd.Button
-                      type="text"
-                      size="small"
-                      className="jb-session-item__del"
-                      icon={<antdIcons.DeleteOutlined />}
-                      aria-label={`移除会话 ${sessionSummary.title}`}
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        props.onDeleteLocalSession(sessionSummary.id);
-                      }}
-                    />
-                  </div>
-                </div>
-              );
-            }}
-          />
-        )}
-      </section>
     </div>
   );
 }
@@ -3359,27 +2766,28 @@ function SettingsDrawer(props: SettingsDrawerProps): react.JSX.Element {
   );
 }
 
-/** 手机端微信/飞书风会话与机器人列表页属性。 */
+/** 手机端纯净机器人列表页属性（L1 仅展示机器人清单与直接导入入口，会话严格隔离在 L2 聊天页内）。 */
 interface MobileConversationsPageProps {
-  readonly botList: readonly types.BotProfile[];                     /** 动态机器人列表 */
-  readonly botAvatarMap: Readonly<Record<string, string>>;           /** 机器人自定义图标映射 */
-  readonly loadingBots: boolean;                                     /** 是否正在加载机器人列表 */
-  readonly selectedBotId: string;                                    /** 当前选中的机器人 ID */
-  readonly recentSessions: readonly types.LocalSessionSummary[];     /** 最近前台会话列表 */
-  readonly loadingSessions: boolean;                                 /** 是否正在同步服务端会话 */
-  readonly activeSessionId: string | undefined;                      /** 当前高亮会话 ID */
-  readonly onEnterBotChat: (botProfile: types.BotProfile) => void;   /** 点击机器人进入全屏聊天 */
-  readonly onEnterSessionChat: (sessionId: string) => Promise<void>; /** 点击会话进入全屏聊天 */
-  readonly onNewChat: () => void;                                    /** 发起空白新对话并进入全屏聊天 */
-  readonly onRefreshAll: () => void;                                 /** 刷新机器人与会话列表 */
-  readonly onDeleteLocalSession: (sessionId: string) => void;        /** 移除本地会话条目 */
+  readonly botList: readonly types.BotProfile[];                                     /** 动态机器人列表 */
+  readonly botAvatarMap: Readonly<Record<string, string>>;                           /** 机器人自定义图标映射 */
+  readonly loadingBots: boolean;                                                     /** 是否正在加载机器人列表 */
+  readonly selectedBotId: string;                                                    /** 当前选中的机器人 ID */
+  readonly recentSessions: readonly types.LocalSessionSummary[];                     /** 前台会话摘要列表（用于显示每机器人最新会话标题） */
+  readonly hiddenSessionIds: ReadonlySet<string>;                                    /** 本地隐藏会话集合 */
+  readonly lastSessionByBot: Readonly<Record<string, string>>;                       /** 每机器人上次查看会话记忆 */
+  readonly activityByBot: ReadonlyMap<string, sessionModel.BotActivitySummary>;      /** 每机器人活动徽标 */
+  readonly canImportSpoke: boolean;                                                  /** 是否允许导入外部渠道 Bot */
+  readonly loadingSessions: boolean;                                                 /** 是否正在同步服务端会话 */
+  readonly onEnterBotChat: (botProfile: types.BotProfile) => void;                   /** 点击机器人进入全屏聊天 */
+  readonly onOpenSpokeImport: () => void;                                            /** 打开 Spoke 快速导入弹窗 */
+  readonly onRefreshAll: () => void;                                                 /** 刷新机器人与会话列表 */
 }
 
 /**
- * 手机端微信/飞书风「对话与机器人列表页」：
- * 展示清爽的单列机器人助理与最近会话列表，点击任一项后无缝切入独立全屏聊天页。
+ * 手机端 L1 纯净机器人列表页：
+ * 仅展示机器人清单、各自上次查看/最新会话标题与活动徽标，点击机器人后无缝切入 L2 全屏聊天页。
  * @param props 列表页属性与回调。
- * @returns 移动端会话与机器人列表视图。
+ * @returns 移动端机器人列表视图。
  */
 function MobileConversationsPage(props: MobileConversationsPageProps): react.JSX.Element {
   const [searchKeyword, setSearchKeyword] = react.useState<string>('');
@@ -3398,42 +2806,34 @@ function MobileConversationsPage(props: MobileConversationsPageProps): react.JSX
     });
   }, [props.botList, cleanQuery]);
 
-  const filteredSessions = react.useMemo(() => {
-    if (cleanQuery.length === 0) return props.recentSessions;
-
-    return props.recentSessions.filter((sess) => {
-      if (sess.id === props.activeSessionId) return true;
-
-      return (
-        sess.title.toLowerCase().includes(cleanQuery)
-        || sess.botName.toLowerCase().includes(cleanQuery)
-        || sess.workspace.toLowerCase().includes(cleanQuery)
-        || sess.id.toLowerCase().includes(cleanQuery)
-      );
-    });
-  }, [props.recentSessions, props.activeSessionId, cleanQuery]);
-
   return (
-    <div className="jb-mobile-chats-page" data-tour="bots-selector" aria-label="移动端会话与机器人列表">
+    <div className="jb-mobile-chats-page" data-tour="bots-selector" aria-label="移动端机器人列表">
       <div className="jb-mobile-chats__search-bar">
         <antd.Input
           allowClear
           size="middle"
           className="jb-mobile-chats__search-input"
           prefix={<antdIcons.SearchOutlined />}
-          placeholder="搜索机器人或最近对话…"
+          placeholder="搜索机器人助手…"
           autoComplete="off"
           value={searchKeyword}
           onChange={(ev) => setSearchKeyword(ev.target.value)}
         />
         <antd.Button
           icon={<antdIcons.ReloadOutlined spin={props.loadingBots || props.loadingSessions} />}
-          aria-label="刷新会话与机器人"
+          aria-label="刷新机器人列表"
           onClick={props.onRefreshAll}
         />
-        <antd.Button type="primary" icon={<antdIcons.PlusOutlined />} onClick={props.onNewChat}>
-          新对话
-        </antd.Button>
+        {props.canImportSpoke && (
+          <antd.Button
+            type="primary"
+            icon={<antdIcons.UserAddOutlined />}
+            aria-label="导入外部渠道 Bot"
+            onClick={props.onOpenSpokeImport}
+          >
+            导入
+          </antd.Button>
+        )}
       </div>
 
       <div className="jb-mobile-chats__scroll">
@@ -3455,19 +2855,26 @@ function MobileConversationsPage(props: MobileConversationsPageProps): react.JSX
               botName: botProfile.name,
               customMap: props.botAvatarMap,
             });
-            const latestSession = findLatestSessionForBot(props.recentSessions, botProfile);
+            const primaryForBot = sessionModel.pickSessionForBotEntry({
+              bot: botProfile,
+              sessions: props.recentSessions.filter((entry) => api.isPrimarySelectableSession(entry)),
+              hiddenIds: props.hiddenSessionIds,
+              lastSessionByBot: props.lastSessionByBot,
+              hasNewSessionDraft: false,
+            });
             let subText = botProfile.model;
             if (botProfile.exclusiveHelper !== undefined) {
               subText = `被 ${botProfile.exclusiveHelper.displayName} 接管`;
             }
-            if (latestSession !== undefined) {
-              subText = latestSession.title;
+            if (primaryForBot !== undefined) {
+              subText = primaryForBot.title;
             }
             let timeText = '开始';
-            if (latestSession !== undefined) {
-              timeText = sharedUi.formatCompactTime(latestSession.updatedAt);
+            if (primaryForBot !== undefined) {
+              timeText = sharedUi.formatCompactTime(primaryForBot.updatedAt);
             }
             const isSelected = botProfile.id === props.selectedBotId;
+            const activity = props.activityByBot.get(botProfile.id);
 
             return (
               <button
@@ -3501,85 +2908,25 @@ function MobileConversationsPage(props: MobileConversationsPageProps): react.JSX
                       <span className="jb-mobile-chat-row__meta-text">{subText}</span>
                     </span>
                     <span className="jb-mobile-chat-row__right">
+                      {activity !== undefined && activity.unackedCount > 0 && (
+                        <span className="jb-bot-item__activity jb-bot-item__activity--unacked">
+                          {String(activity.unackedCount)}
+                        </span>
+                      )}
+                      {activity !== undefined && activity.unackedCount === 0 && activity.runningCount > 0 && (
+                        <span className="jb-bot-item__activity jb-bot-item__activity--running" />
+                      )}
+                      {activity !== undefined
+                        && activity.unackedCount === 0
+                        && activity.runningCount === 0
+                        && activity.relayPendingCount > 0 && (
+                          <span className="jb-bot-item__activity jb-bot-item__activity--relay" />
+                        )}
                       <antdIcons.RightOutlined />
                     </span>
                   </span>
                 </span>
               </button>
-            );
-          })}
-        </section>
-
-        <section className="jb-mobile-chats__section" aria-label="最近会话">
-          <div className="jb-mobile-chats__section-head">
-            <span>最近会话 ({String(filteredSessions.length)})</span>
-          </div>
-
-          {filteredSessions.length === 0 && (
-            <div className="jb-mobile-chats__empty">暂无历史对话，点击上方任意机器人即可开始交流</div>
-          )}
-
-          {filteredSessions.map((sessionSummary) => {
-            const stateMeta = SESSION_STATE_META[sessionSummary.state] ?? SESSION_STATE_META.idle;
-            const isFeishuItem = isFeishuSessionMeta(sessionSummary.id, sessionSummary.channel);
-            const botAvatar = api.resolveBotAvatarEmoji({
-              botId: sessionSummary.botId,
-              botName: sessionSummary.botName,
-              customMap: props.botAvatarMap,
-            });
-            const isCurrent = sessionSummary.id === props.activeSessionId;
-
-            return (
-              <div
-                key={sessionSummary.id}
-                role="button"
-                tabIndex={0}
-                className="jb-mobile-chat-row"
-                data-active={isCurrent}
-                onClick={() => void props.onEnterSessionChat(sessionSummary.id)}
-                onKeyDown={(ev) => {
-                  if (ev.key === 'Enter' || ev.key === ' ') {
-                    ev.preventDefault();
-                    void props.onEnterSessionChat(sessionSummary.id);
-                  }
-                }}
-              >
-                <span className="jb-mobile-chat-avatar" aria-hidden="true">
-                  {botAvatar}
-                </span>
-                <span className="jb-mobile-chat-row__main">
-                  <span className="jb-mobile-chat-row__top">
-                    <span className="jb-mobile-chat-row__title-wrap">
-                      <span className="jb-mobile-chat-row__title">{sessionSummary.title}</span>
-                    </span>
-                    <span className="jb-mobile-chat-row__time">
-                      {sharedUi.formatCompactTime(sessionSummary.updatedAt)}
-                    </span>
-                  </span>
-                  <span className="jb-mobile-chat-row__bottom">
-                    <span className="jb-mobile-chat-row__preview">
-                      <span className={`jb-status-dot ${stateMeta.dotClass}`} />
-                      {isFeishuItem && <span className="jb-session-mini-tag jb-session-mini-tag--feishu">飞书</span>}
-                      <span className="jb-mobile-chat-row__meta-text">
-                        {sessionSummary.botName} · {String(sessionSummary.steps)} 步
-                      </span>
-                    </span>
-                    <span className="jb-mobile-chat-row__right">
-                      <antd.Button
-                        type="text"
-                        size="small"
-                        icon={<antdIcons.DeleteOutlined />}
-                        aria-label={`移除会话 ${sessionSummary.title}`}
-                        onClick={(ev) => {
-                          ev.stopPropagation();
-                          props.onDeleteLocalSession(sessionSummary.id);
-                        }}
-                      />
-                      <antdIcons.RightOutlined />
-                    </span>
-                  </span>
-                </span>
-              </div>
             );
           })}
         </section>
@@ -3954,12 +3301,13 @@ function reconcilePendingUserMessages(params: {
   };
 }
 
-/** 主聊天消息流虚拟列表统一条目类型（已完结回合 / 乐观发送气泡 / 后台运行占位）。 */
+/** 主聊天消息流虚拟列表统一条目类型（已完结回合 / 乐观发送气泡 / 本地运行占位 / 外部 AI 静默说明行）。 */
 type ChatStreamItem =
   | {
       readonly kind: 'turn';                 /** 已持久化或已收口回合 */
       readonly id: string;                   /** 稳定渲染主键 */
       readonly turn: types.ChatTurnDisplayItem;    /** 回合视图数据 */
+      readonly showRelayDispatchChip: boolean;     /** 是否在用户回合脚注渲染外部 AI 派发胶囊 */
     }
   | {
       readonly kind: 'pending-user';                             /** 尚未落盘同步的乐观用户气泡 */
@@ -3970,12 +3318,21 @@ type ChatStreamItem =
       readonly accepted: boolean;                                /** 是否已收到后端 202 受理回执 */
       readonly status: PendingUserMessageStatus;                 /** 当前乐观气泡状态 */
       readonly errorMessage?: string;                            /** 发送失败可读摘要 */
+      readonly isRelayBoundTurn: boolean;                        /** 是否发往外部 AI */
     }
   | {
-      readonly kind: 'pending-assistant';              /** 助手推理/后台运行/外部转发占位卡片 */
+      readonly kind: 'pending-assistant';              /** 本地模型推理占位卡片 */
       readonly id: string;                             /** 稳定渲染主键 */
       readonly liveStep?: string;                      /** 实时 SSE 步骤摘要 */
-      readonly mode: 'sending' | 'running' | 'relay';  /** 运行模式 */
+      readonly mode: 'sending' | 'running';            /** 本地运行模式 */
+    }
+  | {
+      readonly kind: 'relay-note';                               /** 外部 AI 异步派发静默说明行（无转圈、不吸底） */
+      readonly id: string;                                       /** 稳定渲染主键 */
+      readonly workerName: string;                               /** 外部 AI 展示名 */
+      readonly overdue: boolean;                                 /** 是否超过 90 秒软超时 */
+      readonly relayPending: types.RelayPendingMeta | undefined; /** 派发元信息（供详情 Popover 展示） */
+      readonly lastUserText: string;                             /** 最近一次提问原文（供一键复制） */
     };
 
 /**
@@ -4506,12 +3863,30 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const [contextPanelOpen, setContextPanelOpen] = react.useState<boolean>(() =>
     contextPanel.readInitialContextPanelOpen(),
   );
-  const [activeContextTab, setActiveContextTab] = react.useState<
-    'ctlist' | 'trace' | 'approval' | 'context'
-  >('ctlist');
+  const [activeContextTab, setActiveContextTab] = react.useState<contextPanel.VisibleContextTab>('sessions');
   const [contextPanelTabReq, setContextPanelTabReq] = react.useState<
     { readonly tab: contextPanel.ContextPanelTab; readonly seq: number } | undefined
   >(undefined);
+  const [contextSummaryCounts, setContextSummaryCounts] = react.useState<contextPanel.ContextPanelSummaryCounts>({
+    subSessionCount: 0,
+    runningSubSessionCount: 0,
+    relatedTaskCount: 0,
+  });
+  const [spokeImportOpen, setSpokeImportOpen] = react.useState<boolean>(false);
+  const [peerNodeInitialTab, setPeerNodeInitialTab] = react.useState<'spoke' | 'hub'>('spoke');
+  const [switcherOpen, setSwitcherOpen] = react.useState<boolean>(false);
+  const [mobileSessionsDrawerOpen, setMobileSessionsDrawerOpen] = react.useState<boolean>(false);
+  const [hiddenSessionIds, setHiddenSessionIds] = react.useState<Set<string>>(() =>
+    sessionModel.loadHiddenSessionIds(),
+  );
+  const [lastSessionByBot, setLastSessionByBot] = react.useState<Record<string, string>>(() =>
+    sessionModel.loadLastSessionByBot(),
+  );
+  const [newSessionNoticeByBot, setNewSessionNoticeByBot] = react.useState<Record<string, string>>({});
+  const [subSessionCrumb, setSubSessionCrumb] = react.useState<
+    { readonly parentSessionId: string; readonly parentTitle: string } | undefined
+  >(undefined);
+  const [relayClockNowMs, setRelayClockNowMs] = react.useState<number>(() => Date.now());
   const [mobileChatOpen, setMobileChatOpen] = react.useState<boolean>(false);
   const [mobileSettingsActive, setMobileSettingsActive] = react.useState<boolean>(false);
   const [tasksSubTab, setTasksSubTab] = react.useState<'ctlist' | 'decisions' | 'pool'>('ctlist');
@@ -4521,15 +3896,17 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const [loadingModelsHealth, setLoadingModelsHealth] = react.useState<boolean>(false);
 
   //M 2. Bots 对话模式：当前激活会话与本地/服务端合并的最近会话历史状态。
-  const [recentSessions, setRecentSessions] = react.useState<types.LocalSessionSummary[]>(() =>
-    api.loadLocalSessionList().filter((entry) => {
+  const [recentSessions, setRecentSessions] = react.useState<types.LocalSessionSummary[]>(() => {
+    const initialHidden = sessionModel.loadHiddenSessionIds();
+    return api.loadLocalSessionList().filter((entry) => {
       const cleanId = entry.id.trim().toLowerCase();
-      return entry.kind !== 'guest' && !cleanId.startsWith('peer_');
-    }),
-  );
+      return entry.kind !== 'guest' && !cleanId.startsWith('peer_') && !initialHidden.has(entry.id);
+    });
+  });
   const [loadingServerSessions, setLoadingServerSessions] = react.useState<boolean>(false);
   const [serverSessionsInitialized, setServerSessionsInitialized] = react.useState<boolean>(false);
   const [activeSessionId, setActiveSessionId] = react.useState<string | undefined>(undefined);
+  const [activeSessionBotId, setActiveSessionBotId] = react.useState<string | undefined>(undefined);
   const [activeTranscript, setActiveTranscript] = react.useState<readonly types.SessionMessage[]>([]);
   const [activeSessionState, setActiveSessionState] = react.useState<types.SessionState>('idle');
   const [activeSteps, setActiveSteps] = react.useState<number>(0);
@@ -4545,16 +3922,25 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const [activeTaskId, setActiveTaskId] = react.useState<string>('');
   const [activeLiveStep, setActiveLiveStep] = react.useState<string | undefined>(undefined);
 
-  //M 2.5 多渠道统一流实时同步所需的最新状态 Ref（防闭包陈旧与 2.5 秒轮询抖动）。
+  //M 2.5 多渠道统一流实时同步与跨 Bot 隔离所需的最新状态 Ref（防闭包陈旧与跨 Bot 竞态写入）。
   const userExplicitNewSessionRef = react.useRef<boolean>(false);
   const autoOpenedInitialSessionRef = react.useRef<boolean>(false);
   const recentSessionsRef = react.useRef<readonly types.LocalSessionSummary[]>(recentSessions);
+  const hiddenSessionIdsRef = react.useRef<Set<string>>(hiddenSessionIds);
+  const lastSessionByBotRef = react.useRef<Record<string, string>>(lastSessionByBot);
   const activeTranscriptRef = react.useRef<readonly types.SessionMessage[]>(activeTranscript);
   const activeSessionSnapshotRef = react.useRef<ActiveSessionSyncSnapshot | undefined>(undefined);
+  const activeSessionBotIdRef = react.useRef<string | undefined>(undefined);
+  const loadingSessionRef = react.useRef<boolean>(false);
+  const botSessionFetchAbortRef = react.useRef<AbortController | null>(null);
+  const botListRef = react.useRef<readonly types.BotProfile[]>(botList);
   const selectedBotRef = react.useRef<types.BotProfile | undefined>(undefined);
 
   recentSessionsRef.current = recentSessions;
+  hiddenSessionIdsRef.current = hiddenSessionIds;
+  lastSessionByBotRef.current = lastSessionByBot;
   activeTranscriptRef.current = activeTranscript;
+  botListRef.current = botList;
 
   //M 3. 底部 Tiptap 输入框句柄、模型覆盖选择、乐观连发气泡队列、消息流虚拟列表控制与抽屉/弹窗开关状态。
   const tiptapComposerRef = react.useRef<tiptapComposer.TiptapComposerHandle | null>(null);
@@ -4573,9 +3959,57 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const sessionLoadSeqRef = react.useRef<number>(0);
   pendingUserMessagesRef.current = pendingUserMessages;
 
-  const hasActiveInternalRun =
-    submittingPostCount > 0
-    || (activeSessionState === 'running' && api.parseRelayPendingMeta(activeMeta.relayPending) === undefined);
+  const activeRelayPending = react.useMemo(() => {
+    return api.parseRelayPendingMeta(activeMeta.relayPending);
+  }, [activeMeta]);
+  const activeRelayPendingRef = react.useRef<types.RelayPendingMeta | undefined>(activeRelayPending);
+  activeRelayPendingRef.current = activeRelayPending;
+
+  const activeSessionPendingBubbles = react.useMemo(() => {
+    if (activeSessionId === undefined) return [];
+
+    return pendingUserMessages.filter((item) => item.sessionId === activeSessionId);
+  }, [pendingUserMessages, activeSessionId]);
+
+  const runState = react.useMemo(() => {
+    return sessionModel.deriveSessionRunState({
+      sessionState: activeSessionState,
+      relayPending: activeRelayPending,
+      activePending: activeSessionPendingBubbles,
+      submittingPostCount,
+      nowMs: relayClockNowMs,
+    });
+  }, [activeSessionState, activeRelayPending, activeSessionPendingBubbles, submittingPostCount, relayClockNowMs]);
+
+  react.useEffect(() => {
+    if (runState.kind !== 'relay_dispatched') return undefined;
+
+    setRelayClockNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setRelayClockNowMs(Date.now());
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [runState.kind]);
+
+  const hasActiveInternalRun = runState.blocksHotReload;
+  const isInternalLlmRunning = runState.canStop;
+
+  /** 安全接收右侧工作台汇总计数（useCallback + 字段等值比对，严防渲染死循环）。 */
+  const handleContextSummaryCounts = react.useCallback(
+    (nextCounts: contextPanel.ContextPanelSummaryCounts): void => {
+      setContextSummaryCounts((prevCounts) => {
+        if (
+          prevCounts.subSessionCount === nextCounts.subSessionCount
+          && prevCounts.runningSubSessionCount === nextCounts.runningSubSessionCount
+          && prevCounts.relatedTaskCount === nextCounts.relatedTaskCount
+        ) {
+          return prevCounts;
+        }
+        return nextCounts;
+      });
+    },
+    [],
+  );
 
   const [mobileNavOpen, setMobileNavOpen] = react.useState<boolean>(false);
   const [authChecked, setAuthChecked] = react.useState<boolean>(false);
@@ -4854,11 +4288,12 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     }
   }, [activeMode, tasksSubTab]);
 
-  /** 拉取动态机器人清单。 */
-  const refreshBots = react.useCallback(async (): Promise<void> => {
+  /** 拉取动态机器人清单并返回最新列表（供 Spoke 导入闭环做精确 diff）。 */
+  const reloadBotList = react.useCallback(async (): Promise<readonly types.BotProfile[] | undefined> => {
     setLoadingBots(true);
     try {
       const fetchedBots = await api.fetchBots();
+      botListRef.current = fetchedBots;
       setBotList(fetchedBots);
       setSelectedBotId((currentBotId) => {
         if (currentBotId.length > 0 && fetchedBots.some((botEntry) => botEntry.id === currentBotId)) {
@@ -4870,15 +4305,67 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         }
         return firstBotId;
       });
+      return fetchedBots;
     } catch (botsError: unknown) {
       //G 401 未鉴权时已由全屏登录门户接管，不再弹出红色「加载机器人列表失败」干扰提示。
-      if (botsError instanceof api.JimuApiError && botsError.statusCode === 401) return;
+      if (botsError instanceof api.JimuApiError && botsError.statusCode === 401) return undefined;
 
       void message.error(`加载机器人列表失败：${sharedUi.getReadableError(botsError)}`);
+      return undefined;
     } finally {
       setLoadingBots(false);
     }
   }, [message]);
+
+  /** 拉取动态机器人清单（Promise<void> 薄包装，兼容各处回调签名）。 */
+  const refreshBots = react.useCallback(async (): Promise<void> => {
+    await reloadBotList();
+  }, [reloadBotList]);
+
+  /** 按需拉取指定 Bot 的持久化会话列表（避免冷门 Bot 被全局 50/100 截断挤出），切 Bot 时自动 abort 旧请求。 */
+  const fetchSessionsForBot = react.useCallback(
+    async (botId: string): Promise<readonly types.LocalSessionSummary[]> => {
+      const cleanBotId = botId.trim();
+      if (cleanBotId.length === 0) return recentSessionsRef.current;
+
+      botSessionFetchAbortRef.current?.abort();
+      const controller = new AbortController();
+      botSessionFetchAbortRef.current = controller;
+      setLoadingServerSessions(true);
+      try {
+        const serverRes = await api.fetchServerSessions({
+          botId: cleanBotId,
+          limit: 50,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return recentSessionsRef.current;
+
+        if (!serverRes.available || serverRes.sessions.length === 0) {
+          return recentSessionsRef.current;
+        }
+
+        const merged = sessionModel.mergeLocalAndServerSessions(
+          recentSessionsRef.current,
+          serverRes.sessions,
+          hiddenSessionIdsRef.current,
+        );
+        if (!sessionModel.areSessionSummaryListsEqual(recentSessionsRef.current, merged)) {
+          recentSessionsRef.current = merged;
+          setRecentSessions(merged);
+          api.saveLocalSessionList(merged);
+        }
+        return merged;
+      } catch {
+        return recentSessionsRef.current;
+      } finally {
+        if (botSessionFetchAbortRef.current === controller) {
+          botSessionFetchAbortRef.current = null;
+          setLoadingServerSessions(false);
+        }
+      }
+    },
+    [],
+  );
 
   /** 拉取服务端持久化会话摘要（GET ./api/sessions）并与本地缓存去重合并，支持跨设备查看桌面/飞书/蜂群会话。 */
   const refreshServerSessions = react.useCallback(async (): Promise<void> => {
@@ -4888,8 +4375,12 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       if (!serverRes.available || serverRes.sessions.length === 0) return;
 
       setRecentSessions((prevList) => {
-        const merged = mergeLocalAndServerSessions(prevList, serverRes.sessions);
-        if (areSessionSummaryListsEqual(prevList, merged)) return prevList;
+        const merged = sessionModel.mergeLocalAndServerSessions(
+          prevList,
+          serverRes.sessions,
+          hiddenSessionIdsRef.current,
+        );
+        if (sessionModel.areSessionSummaryListsEqual(prevList, merged)) return prevList;
 
         recentSessionsRef.current = merged;
         api.saveLocalSessionList(merged);
@@ -5641,7 +5132,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         channel: resolvedChannel,
       };
       const filteredList = prevList.filter((item) => item.id !== summary.id);
-      const nextList = [nextSummary, ...filteredList].slice(0, 50);
+      const nextList = sessionModel.capSessionsPerBot([nextSummary, ...filteredList]);
       recentSessionsRef.current = nextList;
       api.saveLocalSessionList(nextList);
       return nextList;
@@ -5669,8 +5160,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         }
       }
       const originId = sessionRecord.originSessionId ?? '';
+      const recordBotId = sessionRecord.botId.trim();
 
       activeSessionIdRef.current = sessionRecord.id;
+      activeSessionBotIdRef.current = recordBotId || undefined;
       activeTranscriptRef.current = sessionRecord.transcript;
       activeSessionSnapshotRef.current = buildSessionSyncSnapshot(sessionRecord);
       const otherFailedPending = pendingUserMessagesRef.current.filter(
@@ -5687,6 +5180,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       pendingUserMessagesRef.current = mergedPending;
       setPendingUserMessages(mergedPending);
       setActiveSessionId(sessionRecord.id);
+      setActiveSessionBotId(recordBotId || undefined);
       setActiveTranscript(sessionRecord.transcript);
       setActiveSessionState(sessionRecord.state);
       setActiveSteps(sessionRecord.steps);
@@ -5701,21 +5195,39 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       setActiveForkFromNodeId(sessionRecord.forkFromNodeId ?? '');
       setActiveTaskId(sessionRecord.taskId ?? '');
 
-      if (syncBotSelection) {
-        const matchedBot = botList.find(
-          (botEntry) => botEntry.id === sessionRecord.botId || botEntry.name === sessionRecord.botName,
-        );
+      //G L2 防跨 Bot 串会话：仅按严格 botId 匹配，彻底移除 botName 兜底。
+      let resolvedOwnerBotId = selectedBotRef.current?.id ?? '';
+      if (syncBotSelection && recordBotId.length > 0) {
+        const matchedBot = botListRef.current.find((botEntry) => botEntry.id === recordBotId);
         if (matchedBot !== undefined) {
+          resolvedOwnerBotId = matchedBot.id;
+          selectedBotRef.current = matchedBot;
           setSelectedBotId(matchedBot.id);
           api.saveSelectedBotId(matchedBot.id);
         }
+      }
+
+      //M 记录该 Bot 最近查看的前台会话（必须满足严格归属不变量）。
+      if (
+        resolvedKind === 'front'
+        && recordBotId.length > 0
+        && recordBotId === resolvedOwnerBotId
+      ) {
+        const nextLastMap = sessionModel.setLastSessionForBot({
+          prev: lastSessionByBotRef.current,
+          botId: recordBotId,
+          sessionId: sessionRecord.id,
+        });
+        lastSessionByBotRef.current = nextLastMap;
+        setLastSessionByBot(nextLastMap);
+        sessionModel.saveLastSessionByBot(nextLastMap);
       }
 
       const firstUserMessage = sessionRecord.transcript.find((msgEntry) => msgEntry.role === 'user');
       const rawTitleSource = firstUserMessage?.text ?? fallbackTitleText ?? sessionRecord.reply;
       upsertLocalSession({
         id: sessionRecord.id,
-        title: buildSessionTitle(rawTitleSource),
+        title: sessionModel.buildSessionTitle(rawTitleSource),
         botId: sessionRecord.botId,
         botName: sessionRecord.botName,
         model: sessionRecord.model,
@@ -5728,7 +5240,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         updatedAt: sessionRecord.updatedAt,
       });
     },
-    [botList, upsertLocalSession],
+    [upsertLocalSession],
   );
 
   /** 处理实时 SSE `event: trace` 增量事件帧，实时更新右侧轨迹列表与当前执行步骤摘要。 */
@@ -5893,7 +5405,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           updatedAt: latestSnapshot.updatedAt,
         };
       }
-      throw new Error(`实时事件流中断，任务仍在后台运行（${sessionId}），请稍后点击左侧会话刷新查看`);
+      throw new Error('实时通道断开，已切换为后台同步，无需操作');
     },
     [handleLiveSessionEvent, handleLiveTraceEvent],
   );
@@ -5941,8 +5453,9 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           if (watchController.signal.aborted || activeSessionIdRef.current !== targetSessionId) {
             return;
           }
+          if (activeRelayPendingRef.current !== undefined) return;
 
-          void message.warning(`实时事件追踪中断：${sharedUi.getReadableError(watchError)}`);
+          void message.warning(`实时通道提示：${sharedUi.getReadableError(watchError)}`);
         })
         .finally(() => {
           if (sseAbortRef.current === watchController) {
@@ -5980,6 +5493,8 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     //M UI-1 修复：新建空白对话时保留全部会话的失败气泡，绝不静默丢弃上一会话的失败消息。
     const retainedAllFailed = pendingUserMessagesRef.current.filter((item) => item.status === 'failed');
     activeSessionIdRef.current = undefined;
+    activeSessionBotIdRef.current = undefined;
+    loadingSessionRef.current = false;
     activeTranscriptRef.current = [];
     activeSessionSnapshotRef.current = undefined;
     pendingBaselineUserCountRef.current = 0;
@@ -5989,6 +5504,8 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     setShowScrollToBottom(false);
     setChatListInstanceKey((prevKey) => prevKey + 1);
     setActiveSessionId(undefined);
+    setActiveSessionBotId(undefined);
+    setSubSessionCrumb(undefined);
     setActiveTranscript([]);
     setActiveSessionState('idle');
     setActiveSteps(0);
@@ -6020,8 +5537,32 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   /** 用户主动点击「+ 新会话」按钮：进入空白新对话待发起状态，并暂缓自动汇聚旧会话。 */
   const handleStartNewSession = react.useCallback((): void => {
     userExplicitNewSessionRef.current = true;
+    setSubSessionCrumb(undefined);
     resetToBlankSession();
   }, [resetToBlankSession]);
+
+  /** 将已拉取好的持久化会话记录载入主视图（供 handleLoadSession 与 handleLookupSession 复用，避免二次请求）。 */
+  const openFetchedSessionRecord = react.useCallback(
+    (
+      sessionRecord: types.StoredSessionRecord,
+      options?: { readonly syncBotSelection?: boolean; readonly switchingSession?: boolean },
+    ): void => {
+      if (options?.switchingSession !== false) {
+        setChatListInstanceKey((prevKey) => prevKey + 1);
+      }
+      applyStoredSessionRecord(sessionRecord, undefined, options?.syncBotSelection !== false);
+
+      //G I7 治理：仅本地运行中且无外部 AI 挂起的会话才挂接长期 SSE；relay 会话交由 2.5 秒静默同步。
+      if (sessionRecord.state === 'running') {
+        const hasRelayPending = api.parseRelayPendingMeta(sessionRecord.meta?.relayPending) !== undefined;
+        if (!hasRelayPending) {
+          setActiveLiveStep('后台运行中，正在接收实时事件…');
+          ensureSessionSseWatcher(sessionRecord.id, 0);
+        }
+      }
+    },
+    [applyStoredSessionRecord, ensureSessionSseWatcher],
+  );
 
   /** 通过 GET /api/sessions/:id 加载服务端持久化的完整对话轨迹、步数、类型与分叉溯源字段。 */
   const handleLoadSession = react.useCallback(
@@ -6071,81 +5612,118 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         setShowScrollToBottom(false);
       }
 
+      loadingSessionRef.current = true;
       setLoadingSession(true);
       setMobileNavOpen(false);
       try {
         const sessionRecord = await api.fetchSession(sessionId);
         if (sessionLoadSeqRef.current !== loadSeq) return;
 
-        if (switchingSession) {
-          setChatListInstanceKey((prevKey) => prevKey + 1);
-        }
-        applyStoredSessionRecord(sessionRecord, undefined, options?.syncBotSelection !== false);
-
-        if (sessionRecord.state === 'running') {
-          if (api.parseRelayPendingMeta(sessionRecord.meta?.relayPending) === undefined) {
-            setActiveLiveStep('后台运行中，正在接收实时事件…');
-          }
-          ensureSessionSseWatcher(sessionRecord.id, 0);
-        }
+        openFetchedSessionRecord(sessionRecord, {
+          syncBotSelection: options?.syncBotSelection,
+          switchingSession,
+        });
       } catch (loadError: unknown) {
         if (sessionLoadSeqRef.current === loadSeq) {
           void message.error(`加载会话失败：${sharedUi.getReadableError(loadError)}`);
         }
       } finally {
         if (sessionLoadSeqRef.current === loadSeq) {
+          loadingSessionRef.current = false;
           setLoadingSession(false);
         }
       }
     },
-    [abortActiveSse, applyStoredSessionRecord, ensureSessionSseWatcher, message],
+    [abortActiveSse, message, openFetchedSessionRecord],
   );
 
-  /** 点击切换目标机器人：自动汇聚进入该 Bot 最新活跃会话；仅无历史会话时进入空白待发起状态。 */
-  const handleSelectBot = (targetBot: types.BotProfile): void => {
-    setSelectedBotId(targetBot.id);
-    setSelectedModel('');
-    selectedBotRef.current = targetBot;
-    api.saveSelectedBotId(targetBot.id);
-    setMobileNavOpen(false);
-    userExplicitNewSessionRef.current = false;
-    autoOpenedInitialSessionRef.current = true;
+  /** 点击切换目标机器人：L3 同步解绑旧会话，优先恢复草稿或该 Bot 上次查看会话，并后台补拉该 Bot 列表。 */
+  const handleSelectBot = react.useCallback(
+    (targetBot: types.BotProfile): void => {
+      //G L3 跨 Bot 写竞态防线：切 Bot 第一时间同步 detach 旧会话归属，阻断切入期间误写旧会话。
+      activeSessionIdRef.current = undefined;
+      activeSessionBotIdRef.current = undefined;
+      setActiveSessionBotId(undefined);
+      setSubSessionCrumb(undefined);
+      setSelectedBotId(targetBot.id);
+      setSelectedModel('');
+      selectedBotRef.current = targetBot;
+      api.saveSelectedBotId(targetBot.id);
+      setMobileNavOpen(false);
+      userExplicitNewSessionRef.current = false;
+      autoOpenedInitialSessionRef.current = true;
+      setNewSessionNoticeByBot((prev) => {
+        if (!Object.hasOwn(prev, targetBot.id)) return prev;
 
-    const latestForBot = findLatestSessionForBot(recentSessionsRef.current, targetBot);
-    if (latestForBot !== undefined) {
-      if (activeSessionIdRef.current !== latestForBot.id || activeTranscriptRef.current.length === 0) {
-        void handleLoadSession(latestForBot.id, { syncBotSelection: false });
+        const next = { ...prev };
+        delete next[targetBot.id];
+        return next;
+      });
+
+      const hasNewDraft = api.loadComposerDraft(`chat:new:${targetBot.id}`).trim().length > 0;
+      const preferredForBot = sessionModel.pickSessionForBotEntry({
+        bot: targetBot,
+        sessions: recentSessionsRef.current,
+        hiddenIds: hiddenSessionIdsRef.current,
+        lastSessionByBot: lastSessionByBotRef.current,
+        hasNewSessionDraft: hasNewDraft,
+      });
+
+      if (preferredForBot !== undefined) {
+        void handleLoadSession(preferredForBot.id, { syncBotSelection: false });
+        void fetchSessionsForBot(targetBot.id);
+        return;
       }
-      return;
-    }
 
-    resetToBlankSession();
-    //M 本地缓存暂无该 Bot 会话时静默查一次服务端，确保刚从飞书/其他端产生的新会话也能秒级汇聚。
-    void api
-      .fetchServerSessions({ botId: targetBot.id, limit: 20 })
-      .then((serverRes) => {
-        if (!serverRes.available || serverRes.sessions.length === 0) return;
-
-        const merged = mergeLocalAndServerSessions(recentSessionsRef.current, serverRes.sessions);
-        if (!areSessionSummaryListsEqual(recentSessionsRef.current, merged)) {
-          recentSessionsRef.current = merged;
-          setRecentSessions(merged);
-          api.saveLocalSessionList(merged);
-        }
+      resetToBlankSession();
+      void fetchSessionsForBot(targetBot.id).then((merged) => {
         if (selectedBotRef.current?.id !== targetBot.id) return;
-        if (activeSessionIdRef.current !== undefined || userExplicitNewSessionRef.current) return;
 
-        const freshMatch = findLatestSessionForBot(merged, targetBot);
+        if (activeSessionIdRef.current !== undefined || userExplicitNewSessionRef.current || hasNewDraft) {
+          return;
+        }
+
+        const freshMatch = sessionModel.pickSessionForBotEntry({
+          bot: targetBot,
+          sessions: merged,
+          hiddenIds: hiddenSessionIdsRef.current,
+          lastSessionByBot: lastSessionByBotRef.current,
+          hasNewSessionDraft: false,
+        });
         if (freshMatch !== undefined) {
           void handleLoadSession(freshMatch.id, { syncBotSelection: false });
         }
-      })
-      .catch(() => {
-        return;
       });
-  };
+    },
+    [fetchSessionsForBot, handleLoadSession, resetToBlankSession],
+  );
 
-  //M 首次进入应用完成机器人与服务端会话加载后，自动汇聚进入当前选中 Bot 的最新活跃会话。
+  /** Spoke 外部渠道导入成功闭环：刷新 Bot 列表，若唯一新增 1 个 Bot 则自动切换并聚焦输入。 */
+  const handleSpokeImported = react.useCallback(
+    async (): Promise<boolean> => {
+      const beforeIds = new Set(botListRef.current.map((entry) => entry.id));
+      const fetched = await reloadBotList();
+      if (fetched === undefined) return false;
+
+      const addedBots = fetched.filter((entry) => !beforeIds.has(entry.id));
+      if (addedBots.length === 1 && addedBots[0] !== undefined) {
+        const addedBot = addedBots[0];
+        setSpokeImportOpen(false);
+        handleSelectBot(addedBot);
+        if (isCompactViewport) {
+          setMobileChatOpen(true);
+        }
+        tiptapComposerRef.current?.setContent('');
+        tiptapComposerRef.current?.focus();
+        void message.success(`已接入 ${addedBot.name}，可直接开始对话`);
+        return true;
+      }
+      return false;
+    },
+    [handleSelectBot, isCompactViewport, message, reloadBotList],
+  );
+
+  //M 首次进入应用完成机器人与服务端会话加载后，按 C.2 优先级自动进入当前选中 Bot 的目标会话。
   react.useEffect(() => {
     if (!authChecked || authRequired) return;
     if (loadingBots || !serverSessionsInitialized) return;
@@ -6156,9 +5734,16 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     if (activeSessionIdRef.current !== undefined || userExplicitNewSessionRef.current) return;
     if (submittingPostCount > 0 || pendingUserMessages.length > 0 || loadingSession) return;
 
-    const latestForBot = findLatestSessionForBot(recentSessionsRef.current, selectedBot);
-    if (latestForBot !== undefined) {
-      void handleLoadSession(latestForBot.id, { syncBotSelection: false });
+    const hasNewDraft = api.loadComposerDraft(`chat:new:${selectedBot.id}`).trim().length > 0;
+    const picked = sessionModel.pickSessionForBotEntry({
+      bot: selectedBot,
+      sessions: recentSessionsRef.current,
+      hiddenIds: hiddenSessionIdsRef.current,
+      lastSessionByBot: lastSessionByBotRef.current,
+      hasNewSessionDraft: hasNewDraft,
+    });
+    if (picked !== undefined) {
+      void handleLoadSession(picked.id, { syncBotSelection: false });
     }
   }, [
     authChecked,
@@ -6172,7 +5757,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     handleLoadSession,
   ]);
 
-  //M 聊天视图 2.5 秒低开销静默同步：实时汇聚飞书/外部 Relay 新消息与连发回执，绝不打断输入草稿。
+  //M 聊天视图 2.5 秒低开销静默同步：实时汇聚飞书/外部 Relay 新消息与连发回执，绝不打断输入草稿或抢占当前焦点会话。
   react.useEffect(() => {
     if (!authChecked || authRequired) return;
     if (activeMode !== 'bots' || loadingSession) return;
@@ -6193,9 +5778,13 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         let latestSessionsList = recentSessionsRef.current;
         const prevSessionIds = new Set(latestSessionsList.map((item) => item.id));
         if (serverRes.available && serverRes.sessions.length > 0) {
-          const merged = mergeLocalAndServerSessions(latestSessionsList, serverRes.sessions);
+          const merged = sessionModel.mergeLocalAndServerSessions(
+            latestSessionsList,
+            serverRes.sessions,
+            hiddenSessionIdsRef.current,
+          );
           latestSessionsList = merged;
-          if (!areSessionSummaryListsEqual(recentSessionsRef.current, merged)) {
+          if (!sessionModel.areSessionSummaryListsEqual(recentSessionsRef.current, merged)) {
             recentSessionsRef.current = merged;
             setRecentSessions(merged);
             api.saveLocalSessionList(merged);
@@ -6207,28 +5796,29 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         const composerDraft = (tiptapComposerRef.current?.getMarkdown() ?? '').trim();
         const hasComposerDraft = composerDraft.length > 0;
 
-        //M 若当前 Bot 尚未载入会话或从飞书等渠道产生了全新会话（且未在打字、未主动点新会话），自动汇聚载入。
+        //M L7 修复：空白页时自动进入当前 Bot 最新会话；已有查看中的会话时绝不抢焦点，仅在切换器展示轻量新会话提醒。
         if (currentBot !== undefined && !userExplicitNewSessionRef.current && !hasComposerDraft) {
-          const latestForBot = findLatestSessionForBot(latestSessionsList, currentBot);
+          const latestForBot = sessionModel.findLatestSessionForBot(
+            latestSessionsList,
+            currentBot,
+            hiddenSessionIdsRef.current,
+          );
           const shouldAutoEnterBlank = currentSid === undefined && latestForBot !== undefined;
           const currentUpdatedAt = activeSessionSnapshotRef.current?.updatedAt ?? 0;
-          const shouldSwitchBrandNew =
+          const hasBrandNewExternalSession =
             currentSid !== undefined
             && latestForBot !== undefined
             && latestForBot.id !== currentSid
             && !prevSessionIds.has(latestForBot.id)
             && latestForBot.updatedAt >= currentUpdatedAt;
 
-          if ((shouldAutoEnterBlank || shouldSwitchBrandNew) && latestForBot !== undefined) {
+          if (shouldAutoEnterBlank && latestForBot !== undefined) {
             const incomingSession = await api.fetchSession(latestForBot.id, controller.signal);
             if (controller.signal.aborted) return;
             if (selectedBotRef.current?.id !== currentBot.id) return;
             if (activeSessionIdRef.current !== currentSid) return;
             if ((tiptapComposerRef.current?.getMarkdown() ?? '').trim().length > 0) return;
 
-            if (currentSid !== undefined && currentSid !== incomingSession.id) {
-              setChatListInstanceKey((prevKey) => prevKey + 1);
-            }
             atBottomRef.current = true;
             setShowScrollToBottom(false);
             applyStoredSessionRecord(incomingSession, undefined, false);
@@ -6236,6 +5826,18 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
               chatVirtuosoRef.current?.scrollToIndex({ index: 'LAST', align: 'end', behavior: 'smooth' });
             });
             return;
+          }
+
+          if (hasBrandNewExternalSession && latestForBot !== undefined) {
+            let noticeLabel = '新会话已到达';
+            if (sessionModel.isFeishuSessionMeta(latestForBot.id, latestForBot.channel)) {
+              noticeLabel = '新会话 · 飞书';
+            }
+            setNewSessionNoticeByBot((prev) => {
+              if (prev[currentBot.id] === noticeLabel) return prev;
+
+              return { ...prev, [currentBot.id]: noticeLabel };
+            });
           }
         }
 
@@ -6259,7 +5861,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           && matchedServerItem.steps === prevSnap.steps
           && matchedServerItem.updatedAt === prevSnap.updatedAt
           && matchedServerItem.reply === prevSnap.reply
-          && buildRelayPendingCompareKey(matchedServerItem.relayPending) === prevSnap.relayPendingKey
+          && sessionModel.buildRelayPendingCompareKey(matchedServerItem.relayPending) === prevSnap.relayPendingKey
         ) {
           return;
         }
@@ -6306,17 +5908,145 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     };
   }, [authChecked, authRequired, activeMode, loadingSession, applyStoredSessionRecord]);
 
-  /** 从本地最近会话列表中移除一条条目。 */
-  const handleDeleteLocalSession = (sessionId: string): void => {
-    setRecentSessions((prevList) => {
-      const nextList = prevList.filter((sessionItem) => sessionItem.id !== sessionId);
+  /** 按 sessionId 显式定位历史会话（L4 防静默跨 Bot：归属其他 Bot 时弹窗明确确认后再切换）。 */
+  const handleLookupSession = react.useCallback(
+    async (input: { readonly sessionId: string }): Promise<void> => {
+      const cleanId = input.sessionId.trim();
+      if (cleanId.length === 0 || cleanId.toLowerCase().startsWith('peer_')) {
+        void message.warning('请输入合法的会话 ID（不支持 peer_ 隔离会话）');
+        return;
+      }
+
+      try {
+        const record = await api.fetchSession(cleanId);
+        if (record.kind === 'guest') {
+          void message.warning('访客会话不可在主窗口打开');
+          return;
+        }
+
+        const currentBotId = selectedBotRef.current?.id ?? '';
+        const recordBotId = record.botId.trim();
+        const unhideAndOpen = (targetBot?: types.BotProfile): void => {
+          const nextHidden = sessionModel.removeHiddenSessionId(hiddenSessionIdsRef.current, record.id);
+          hiddenSessionIdsRef.current = nextHidden;
+          setHiddenSessionIds(nextHidden);
+          sessionModel.saveHiddenSessionIds(nextHidden);
+          if (targetBot !== undefined) {
+            selectedBotRef.current = targetBot;
+            setSelectedBotId(targetBot.id);
+            api.saveSelectedBotId(targetBot.id);
+          }
+          setSubSessionCrumb(undefined);
+          openFetchedSessionRecord(record, { syncBotSelection: false, switchingSession: true });
+        };
+
+        if (recordBotId === currentBotId) {
+          unhideAndOpen();
+          return;
+        }
+
+        const ownerBot = botListRef.current.find((entry) => entry.id === recordBotId);
+        if (ownerBot === undefined) {
+          void message.warning(`该会话所属机器人（${record.botName || recordBotId || '未知'}）不在当前可用列表中`);
+          return;
+        }
+
+        antd.Modal.confirm({
+          title: '切换机器人并打开会话？',
+          content: `该会话属于「${ownerBot.name}」，确认切换到该机器人并打开此会话吗？`,
+          okText: `切换到 ${ownerBot.name} 并打开`,
+          cancelText: '取消',
+          onOk: () => {
+            unhideAndOpen(ownerBot);
+          },
+        });
+      } catch (lookupErr: unknown) {
+        if (lookupErr instanceof api.JimuApiError && lookupErr.statusCode === 404) {
+          void message.warning('未找到该会话，请核对 sessionId');
+          return;
+        }
+        void message.error(`定位会话失败：${sharedUi.getReadableError(lookupErr)}`);
+      }
+    },
+    [message, openFetchedSessionRecord],
+  );
+
+  /** 从当前列表隐藏指定会话（写入 hiddenSessions.v1 防 2.5 秒同步复活；隐藏活跃会话时回退同 Bot 下一条）。 */
+  const handleHideSession = react.useCallback(
+    (input: { readonly sessionId: string }): void => {
+      const targetId = input.sessionId.trim();
+      if (targetId.length === 0) return;
+
+      const nextHidden = sessionModel.addHiddenSessionId(hiddenSessionIdsRef.current, targetId);
+      hiddenSessionIdsRef.current = nextHidden;
+      setHiddenSessionIds(nextHidden);
+      sessionModel.saveHiddenSessionIds(nextHidden);
+
+      const nextList = recentSessionsRef.current.filter((entry) => entry.id !== targetId);
+      recentSessionsRef.current = nextList;
+      setRecentSessions(nextList);
       api.saveLocalSessionList(nextList);
-      return nextList;
-    });
-    if (activeSessionId === sessionId) {
-      handleStartNewSession();
-    }
-  };
+
+      if (activeSessionIdRef.current === targetId) {
+        const currentBot = selectedBotRef.current;
+        if (currentBot !== undefined) {
+          const remaining = sessionModel.selectSessionsForBot({
+            sessions: nextList,
+            botId: currentBot.id,
+            hiddenIds: nextHidden,
+          });
+          const nextFront = remaining.front[0];
+          if (nextFront !== undefined) {
+            void handleLoadSession(nextFront.id, { syncBotSelection: false });
+            return;
+          }
+        }
+        handleStartNewSession();
+      }
+    },
+    [handleLoadSession, handleStartNewSession],
+  );
+
+  /** 从右栏「会话」页签或切换器打开会话（后台/子会话自动记录主会话返回面包屑且绝不静默切 Bot）。 */
+  const handleOpenBotSession = react.useCallback(
+    (input: botSessionsTab.OpenBotSessionInput): void => {
+      const currentBotId = selectedBotRef.current?.id;
+      if (currentBotId !== undefined) {
+        setNewSessionNoticeByBot((prev) => {
+          if (!Object.hasOwn(prev, currentBotId)) return prev;
+
+          const next = { ...prev };
+          delete next[currentBotId];
+          return next;
+        });
+      }
+
+      if (input.source === 'subsession' || input.source === 'background') {
+        const fallbackParentId = input.parentSessionId ?? activeSessionIdRef.current;
+        if (fallbackParentId !== undefined && fallbackParentId !== input.sessionId) {
+          const parentEntry = recentSessionsRef.current.find((entry) => entry.id === fallbackParentId);
+          setSubSessionCrumb({
+            parentSessionId: fallbackParentId,
+            parentTitle: parentEntry?.title ?? '主会话',
+          });
+        }
+        void handleLoadSession(input.sessionId, { syncBotSelection: false });
+        return;
+      }
+
+      setSubSessionCrumb(undefined);
+      void handleLoadSession(input.sessionId, { syncBotSelection: false });
+    },
+    [handleLoadSession],
+  );
+
+  /** 打开右侧工作台并切至「会话」页签。 */
+  const handleOpenSessionsPanelTab = react.useCallback((): void => {
+    guideSeqRef.current += 1;
+    setContextPanelOpen(true);
+    setActiveContextTab('sessions');
+    setContextPanelTabReq({ tab: 'sessions', seq: guideSeqRef.current });
+  }, []);
 
   /** 降级使用异步 done 载荷或同步接口返回结果拼接本地兜底对话展示。 */
   const applyFallbackTurnResult = (params: {
@@ -6373,7 +6103,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     setActiveSessionWorkspace(selectedBot?.workspace ?? 'default');
     upsertLocalSession({
       id: params.sessionId,
-      title: buildSessionTitle(fallbackTitleSource),
+      title: sessionModel.buildSessionTitle(fallbackTitleSource),
       botId: selectedBot?.id ?? '',
       botName: params.botName,
       model: fallbackModel,
@@ -6526,7 +6256,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         }
         upsertLocalSession({
           id: acceptedSessionId,
-          title: buildSessionTitle(bubble.fallbackSessionTitle),
+          title: sessionModel.buildSessionTitle(bubble.fallbackSessionTitle),
           botId: asyncAccepted.botId,
           botName: asyncAccepted.botName,
           model: bubble.overrideModel ?? bubble.botDefaultModel,
@@ -6540,8 +6270,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         });
 
         if (activeSessionIdRef.current === acceptedSessionId) {
-          ensureSessionSseWatcher(acceptedSessionId, bubble.initialAfterSeq);
-          //M 外部独占 Relay 或 @@ 点名约 10ms 落盘：温和补拉一次会话快照以即时收敛乐观气泡与 relayMessageId。
+          //G I7 治理：外部 AI 派发不再挂接长期 SSE（避免 5 次重连误报中断），由快速补拉与 2.5 秒静默同步接手。
+          if (!bubble.isRelayBoundTurn) {
+            ensureSessionSseWatcher(acceptedSessionId, bubble.initialAfterSeq);
+          }
           if (bubble.isRelayBoundTurn) {
             scheduleQuickSessionSync(acceptedSessionId, 100);
           }
@@ -6650,13 +6382,36 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     const hasMessageInput = cleanedDraft.length > 0 || normalizedAttachments.length > 0;
     if (!hasMessageInput) return false;
 
+    //G L3 跨 Bot 写入竞态防线：会话切换加载中、后台只读会话或归属不一致时阻止发送并保留草稿。
+    if (loadingSessionRef.current) {
+      void message.info('正在切换会话，请稍候片刻再发送');
+      return false;
+    }
+    if (activeSessionKind === 'background') {
+      void message.warning('后台任务会话仅供查看，请返回主会话继续对话');
+      return false;
+    }
+
+    const activeBotSnapshot = selectedBotRef.current ?? selectedBot;
+    const targetBotArg = activeBotSnapshot?.id;
+    if (
+      activeSessionBotIdRef.current !== undefined
+      && targetBotArg !== undefined
+      && activeSessionBotIdRef.current !== targetBotArg
+    ) {
+      void message.warning('会话归属不一致，已阻止发送');
+      return false;
+    }
+
     userExplicitNewSessionRef.current = false;
     const isBrandNewSession = activeSessionIdRef.current === undefined;
     let targetSessionId = activeSessionIdRef.current;
     if (targetSessionId === undefined) {
       targetSessionId = createClientSessionId();
       activeSessionIdRef.current = targetSessionId;
+      activeSessionBotIdRef.current = targetBotArg;
       setActiveSessionId(targetSessionId);
+      setActiveSessionBotId(targetBotArg);
       highestTraceSeqRef.current = 0;
       setTraceEvents([]);
       setTraceLatestSeq(0);
@@ -6670,8 +6425,6 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       initialAfterSeq = highestTraceSeqRef.current;
     }
 
-    const activeBotSnapshot = selectedBotRef.current ?? selectedBot;
-    const targetBotArg = activeBotSnapshot?.id;
     const targetWorkspace = activeBotSnapshot?.workspace;
     const exclusiveHelperInfo = activeBotSnapshot?.exclusiveHelper;
     const isRelayBoundTurn = exclusiveHelperInfo !== undefined || cleanedDraft.startsWith('@@');
@@ -6934,24 +6687,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     });
   };
 
-  /** 手机端在「对话」列表点击某机器人，切入其最新会话（或空白会话）并进入全屏聊天页。 */
+  /** 手机端在「对话」列表点击某机器人，切入其上次查看或最新会话（或空白会话）并进入全屏聊天页。 */
   const handleEnterBotChatMobile = (targetBot: types.BotProfile): void => {
     setMobileSettingsActive(false);
     handleSelectBot(targetBot);
-    setMobileChatOpen(true);
-  };
-
-  /** 手机端在「对话」列表点击某条最近会话并进入全屏聊天页。 */
-  const handleEnterSessionChatMobile = async (targetSessionId: string): Promise<void> => {
-    setMobileSettingsActive(false);
-    setMobileChatOpen(true);
-    await handleLoadSession(targetSessionId);
-  };
-
-  /** 手机端在「对话」列表点击「+ 新对话」发起空白会话并进入全屏聊天页。 */
-  const handleNewChatMobile = (): void => {
-    setMobileSettingsActive(false);
-    handleStartNewSession();
     setMobileChatOpen(true);
   };
 
@@ -7493,13 +7232,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     }
   };
 
-  const activeRelayPending = react.useMemo(() => {
-    return api.parseRelayPendingMeta(activeMeta.relayPending);
-  }, [activeMeta]);
   const activeExclusiveHelper = selectedBot?.exclusiveHelper;
-  const isExternalRelaySession = activeExclusiveHelper !== undefined || activeRelayPending !== undefined;
-  const isInternalLlmRunning =
-    activeSessionId !== undefined && activeSessionState === 'running' && !isExternalRelaySession;
 
   const activeChatWorkspace = activeSessionWorkspace ?? selectedBot?.workspace;
 
@@ -7517,11 +7250,80 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     return replyAckDrawer.matchAssistantTurnsToReplyAcks(turnDisplayItems, activeSessionReplyAcks);
   }, [replyAckEnabled, turnDisplayItems, activeSessionReplyAcks]);
 
+  //M 全局键盘快捷键：Ctrl/⌘+K 唤起头部会话切换器、Ctrl/⌘+Shift+O 新建空白会话（无弹窗/抽屉遮挡且非输入法合成期生效）。
+  react.useEffect(() => {
+    if (activeMode !== 'bots' || !authChecked || authRequired) return undefined;
+
+    const handleGlobalShortcut = (ev: KeyboardEvent): void => {
+      if (ev.isComposing) return;
+
+      if (
+        settingsOpen
+        || peerNodeModalOpen
+        || spokeImportOpen
+        || tokenModalOpen
+        || guideHubOpen
+        || replyAckDrawerOpen
+        || mobileSessionsDrawerOpen
+        || mobileNavOpen
+      ) {
+        return;
+      }
+
+      const hasMod = ev.metaKey || ev.ctrlKey;
+      if (!hasMod || ev.altKey) return;
+
+      const lowerKey = ev.key.toLowerCase();
+      if (lowerKey === 'k' && !ev.shiftKey) {
+        ev.preventDefault();
+        setSwitcherOpen((prev) => !prev);
+        return;
+      }
+      if (lowerKey === 'o' && ev.shiftKey) {
+        ev.preventDefault();
+        setSwitcherOpen(false);
+        handleStartNewSession();
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalShortcut);
+    return () => window.removeEventListener('keydown', handleGlobalShortcut);
+  }, [
+    activeMode,
+    authChecked,
+    authRequired,
+    settingsOpen,
+    peerNodeModalOpen,
+    spokeImportOpen,
+    tokenModalOpen,
+    guideHubOpen,
+    replyAckDrawerOpen,
+    mobileSessionsDrawerOpen,
+    mobileNavOpen,
+    handleStartNewSession,
+  ]);
+
   const chatStreamItems = react.useMemo<ChatStreamItem[]>(() => {
-    const streamItems: ChatStreamItem[] = turnDisplayItems.map((turnItem) => ({
+    let lastAssistantIdx = -1;
+    let latestUserText = '';
+    for (let idx = 0; idx < turnDisplayItems.length; idx += 1) {
+      const candidate = turnDisplayItems[idx];
+      if (candidate?.role === 'assistant') {
+        lastAssistantIdx = idx;
+      }
+      if (candidate?.role === 'user' && candidate.text.trim().length > 0) {
+        latestUserText = candidate.text;
+      }
+    }
+
+    const streamItems: ChatStreamItem[] = turnDisplayItems.map((turnItem, idx) => ({
       kind: 'turn',
       id: turnItem.id,
       turn: turnItem,
+      showRelayDispatchChip:
+        turnItem.role === 'user'
+        && idx > lastAssistantIdx
+        && activeRelayPending !== undefined,
     }));
 
     const visiblePendingMessages = pendingUserMessages.filter((pendingItem) => {
@@ -7532,6 +7334,9 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     });
 
     for (const pendingItem of visiblePendingMessages) {
+      if (pendingItem.text.trim().length > 0) {
+        latestUserText = pendingItem.text;
+      }
       streamItems.push({
         kind: 'pending-user',
         id: pendingItem.localId,
@@ -7541,25 +7346,27 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         accepted: pendingItem.accepted,
         status: pendingItem.status,
         errorMessage: pendingItem.errorMessage,
+        isRelayBoundTurn: pendingItem.isRelayBoundTurn,
       });
     }
 
-    const hasActivePending = visiblePendingMessages.some((item) => item.status !== 'failed');
-
-    if (activeExclusiveHelper !== undefined) {
-      if ((hasActivePending || activeSessionState === 'running') && activeRelayPending === undefined) {
-        streamItems.push({
-          kind: 'pending-assistant',
-          id: 'relay-pending-assistant-card',
-          mode: 'relay',
-        });
-      }
+    if (runState.kind === 'relay_dispatched' || runState.kind === 'relay_overdue') {
+      const workerLabel =
+        runState.relayWorkerName
+        ?? activeExclusiveHelper?.displayName
+        ?? '外部 AI';
+      streamItems.push({
+        kind: 'relay-note',
+        id: 'relay-wait-note',
+        workerName: workerLabel,
+        overdue: runState.kind === 'relay_overdue',
+        relayPending: activeRelayPending,
+        lastUserText: latestUserText,
+      });
       return streamItems;
     }
 
-    if (activeRelayPending !== undefined) return streamItems;
-
-    if (hasActivePending) {
+    if (runState.kind === 'delivering' && runState.blocksHotReload) {
       streamItems.push({
         kind: 'pending-assistant',
         id: 'pending-assistant-card',
@@ -7569,7 +7376,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       return streamItems;
     }
 
-    if (activeSessionId !== undefined && activeSessionState === 'running') {
+    if (runState.kind === 'local_streaming' && activeSessionId !== undefined) {
       streamItems.push({
         kind: 'pending-assistant',
         id: 'running-assistant-card',
@@ -7584,8 +7391,8 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     activeExclusiveHelper,
     activeLiveStep,
     activeSessionId,
-    activeSessionState,
     activeRelayPending,
+    runState,
   ]);
 
   //M 「待阅回复」精准滚动定位：会话轨迹与已读映射就绪后平滑居中滚动至目标消息并触发短暂高亮环。
@@ -7684,6 +7491,9 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     composerPlaceholder = `给 ${displayBotName}（被 ${activeExclusiveHelper.displayName} 接管）发消息...`;
     contextPanelBotModel = `被 ${activeExclusiveHelper.displayName} 接管`;
   }
+  if (activeSessionKind === 'background') {
+    composerPlaceholder = '后台任务会话仅供查看，返回主会话继续对话';
+  }
   const activeBotAvatar = api.resolveBotAvatarEmoji({
     botId: selectedBot?.id ?? selectedBotId,
     botName: displayBotName,
@@ -7722,30 +7532,131 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     shellVersion = healthStatus.shellVersion.trim().replace(/^v/iu, '');
   }
 
-  const sidebarRecentSessions = react.useMemo(
-    () => recentSessions.filter((entry) => api.isPrimarySelectableSession(entry)),
-    [recentSessions],
-  );
+  const effectiveRole = authMe?.user?.role ?? authMe?.role;
+  const canImportSpoke = effectiveRole !== 'guest' && effectiveRole !== 'anonymous';
+  const selectedBotIdSafe = selectedBot?.id ?? '';
+
+  const activityByBot = react.useMemo(() => {
+    let activeUnacked: readonly types.UnackedReplyItem[] = [];
+    if (replyAckEnabled) {
+      activeUnacked = unackedReplies;
+    }
+    return sessionModel.buildBotActivityMap({
+      sessions: recentSessions,
+      unackedItems: activeUnacked,
+      bots: botList,
+      hiddenIds: hiddenSessionIds,
+    });
+  }, [recentSessions, replyAckEnabled, unackedReplies, botList, hiddenSessionIds]);
+
+  const activeBotSessionBuckets = react.useMemo(() => {
+    return sessionModel.selectSessionsForBot({
+      sessions: recentSessions,
+      botId: selectedBotIdSafe,
+      hiddenIds: hiddenSessionIds,
+    });
+  }, [recentSessions, selectedBotIdSafe, hiddenSessionIds]);
+
+  const unackedCountBySession = react.useMemo(() => {
+    const map = new Map<string, number>();
+    if (!replyAckEnabled) return map;
+
+    for (const item of unackedReplies) {
+      const prev = map.get(item.sessionId) ?? 0;
+      map.set(item.sessionId, prev + 1);
+    }
+    return map;
+  }, [replyAckEnabled, unackedReplies]);
+
+  //M 聊天头一键切换器圆点：仅指示「本 Bot 其它会话」有未读或运行中，避免与当前会话 live-step 重复。
+  const otherSessionsSignal = react.useMemo<'none' | 'unacked' | 'running'>(() => {
+    for (const sess of activeBotSessionBuckets.front) {
+      if (sess.id === activeSessionId) {
+        continue;
+      }
+      if ((unackedCountBySession.get(sess.id) ?? 0) > 0) return 'unacked';
+    }
+    for (const sess of activeBotSessionBuckets.front) {
+      if (sess.id === activeSessionId) {
+        continue;
+      }
+      if (sess.state === 'running' && sess.relayPending === undefined) return 'running';
+    }
+    return 'none';
+  }, [activeBotSessionBuckets.front, activeSessionId, unackedCountBySession]);
+
+  const runningBackgroundTotalForBot = react.useMemo(() => {
+    const bgRunning = activeBotSessionBuckets.background.filter(
+      (entry) => entry.state === 'running' && entry.relayPending === undefined,
+    ).length;
+    return Math.max(bgRunning, contextSummaryCounts.runningSubSessionCount);
+  }, [activeBotSessionBuckets.background, contextSummaryCounts.runningSubSessionCount]);
+
+  const activeBotNewSessionNotice = newSessionNoticeByBot[selectedBotIdSafe];
+
+  const handleOpenSpokeImport = react.useCallback((): void => {
+    setSpokeImportOpen(true);
+  }, []);
+
+  const handleOpenPeerNodeAdvanced = react.useCallback((): void => {
+    setPeerNodeInitialTab('spoke');
+    setPeerNodeModalOpen(true);
+  }, []);
+
+  let relayHeaderTooltip = `当前由${headerResponder.label}协同应答`;
+  if (activeRelayPending !== undefined) {
+    let msgIdSuffix = '';
+    if (activeRelayPending.relayMessageId !== undefined) {
+      msgIdSuffix = ` · #${String(activeRelayPending.relayMessageId)}`;
+    }
+    relayHeaderTooltip = `已派发 · 最近 ${sharedUi.formatClockTime(activeRelayPending.forwardedAt)}${msgIdSuffix}`;
+  }
 
   const sidebarElement = (
-    <SidebarPanel
+    <botsSidebar.BotsSidebar
       botList={botList}
       botAvatarMap={botAvatarMap}
       loadingBots={loadingBots}
-      selectedBotId={selectedBot?.id ?? ''}
-      recentSessions={sidebarRecentSessions}
-      loadingSessions={loadingServerSessions}
-      activeSessionId={activeSessionId}
-      loadingSession={loadingSession}
+      selectedBotId={selectedBotIdSafe}
+      activityByBot={activityByBot}
+      canImportSpoke={canImportSpoke}
       onSelectBot={handleSelectBot}
       onChangeBotAvatar={handleChangeBotAvatar}
       onRefreshBots={refreshBots}
-      onRefreshSessions={refreshServerSessions}
-      onNewSession={handleStartNewSession}
-      onLoadSession={handleLoadSession}
-      onDeleteLocalSession={handleDeleteLocalSession}
+      onOpenSpokeImport={handleOpenSpokeImport}
     />
   );
+
+  let loadingSessionIdProp: string | undefined;
+  if (loadingSession) {
+    loadingSessionIdProp = activeSessionId;
+  }
+
+  const botSessionsTabSharedProps: Omit<
+    botSessionsTab.BotSessionsTabProps,
+    'childSubSessions' | 'subSessionControls'
+  > = {
+    botId: selectedBotIdSafe,
+    botName: selectedBot?.name ?? displayBotName,
+    frontSessions: activeBotSessionBuckets.front,
+    backgroundSessions: activeBotSessionBuckets.background,
+    activeSessionId,
+    loading: loadingServerSessions,
+    loadingSessionId: loadingSessionIdProp,
+    unackedCountBySession,
+    newSessionNotice: activeBotNewSessionNotice,
+    onNewSession: handleStartNewSession,
+    onOpenSession: handleOpenBotSession,
+    onLookupSession: handleLookupSession,
+    onHideSession: handleHideSession,
+    onRefresh: async () => {
+      if (selectedBotIdSafe.length > 0) {
+        await fetchSessionsForBot(selectedBotIdSafe);
+        return;
+      }
+      await refreshServerSessions();
+    },
+  };
 
   let botsPaneClass = 'jb-mode-pane';
   if (activeMode !== 'bots') {
@@ -7991,18 +7902,19 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                 botList={botList}
                 botAvatarMap={botAvatarMap}
                 loadingBots={loadingBots}
-                selectedBotId={selectedBot?.id ?? ''}
-                recentSessions={sidebarRecentSessions}
+                selectedBotId={selectedBotIdSafe}
+                recentSessions={recentSessions}
+                hiddenSessionIds={hiddenSessionIds}
+                lastSessionByBot={lastSessionByBot}
+                activityByBot={activityByBot}
+                canImportSpoke={canImportSpoke}
                 loadingSessions={loadingServerSessions}
-                activeSessionId={activeSessionId}
                 onEnterBotChat={handleEnterBotChatMobile}
-                onEnterSessionChat={handleEnterSessionChatMobile}
-                onNewChat={handleNewChatMobile}
+                onOpenSpokeImport={handleOpenSpokeImport}
                 onRefreshAll={() => {
                   void refreshBots();
                   void refreshServerSessions();
                 }}
-                onDeleteLocalSession={handleDeleteLocalSession}
               />
             )}
 
@@ -8043,15 +7955,25 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                       <span className="jb-mobile-chat-identity__name">
                         {displayBotName}
                         {headerResponder.kind === 'relay' && (
-                          <span className="jb-who-chip jb-who-chip--relay jb-who-chip--compact">
+                          <span
+                            className="jb-who-chip jb-who-chip--relay jb-who-chip--compact"
+                            data-pending={activeRelayPending !== undefined}
+                          >
                             <antdIcons.ApiOutlined />
                             <span>{headerResponder.label}</span>
                           </span>
                         )}
                       </span>
-                      <span className="jb-mobile-chat-identity__sub" title={headerSessionTitle}>
-                        {headerSessionTitle}
-                      </span>
+                      <button
+                        type="button"
+                        className="jb-mobile-chat-identity__sub jb-mobile-chat-identity__sub-btn"
+                        title={`切换 ${displayBotName} 的会话`}
+                        aria-label={`切换 ${displayBotName} 的会话`}
+                        onClick={() => setMobileSessionsDrawerOpen(true)}
+                      >
+                        <span>{headerSessionTitle}</span>
+                        <antdIcons.DownOutlined className="jb-session-switcher__chev" />
+                      </button>
                     </div>
                   </>
                 )}
@@ -8067,13 +7989,18 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                       onClick={() => setMobileNavOpen(true)}
                     />
                     {headerResponder.kind === 'relay' && (
-                      <span
-                        className="jb-who-chip jb-who-chip--relay"
-                        title={`当前由${headerResponder.label}协同应答`}
-                      >
-                        <antdIcons.ApiOutlined />
-                        <span>{headerResponder.label}</span>
-                      </span>
+                      <antd.Tooltip title={relayHeaderTooltip}>
+                        <span
+                          className="jb-who-chip jb-who-chip--relay"
+                          data-pending={activeRelayPending !== undefined}
+                        >
+                          <antdIcons.ApiOutlined />
+                          <span>{headerResponder.label}</span>
+                          {activeRelayPending !== undefined && (
+                            <span className="jb-who-chip__relay-dot" aria-hidden="true" />
+                          )}
+                        </span>
+                      </antd.Tooltip>
                     )}
                     {headerResponder.kind === 'internal' && (
                       <span
@@ -8084,21 +8011,75 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                         <span>{displayBotName}</span>
                       </span>
                     )}
-                    <span className="jb-chat-header__title" title={headerSessionTitle}>
-                      {headerSessionTitle}
-                    </span>
+                    <antd.Popover
+                      open={switcherOpen}
+                      onOpenChange={(nextOpen) => {
+                        setSwitcherOpen(nextOpen);
+                        if (nextOpen && selectedBotIdSafe.length > 0) {
+                          void fetchSessionsForBot(selectedBotIdSafe);
+                        }
+                      }}
+                      trigger="click"
+                      placement="bottomLeft"
+                      arrow={false}
+                      styles={{ container: { padding: 0 } }}
+                      content={
+                        <botSessionsTab.SessionQuickSwitcher
+                          botName={selectedBot?.name ?? displayBotName}
+                          frontSessions={activeBotSessionBuckets.front}
+                          runningBackgroundCount={runningBackgroundTotalForBot}
+                          activeSessionId={activeSessionId}
+                          newSessionNotice={activeBotNewSessionNotice}
+                          onPick={handleOpenBotSession}
+                          onNewSession={handleStartNewSession}
+                          onOpenAllInPanel={handleOpenSessionsPanelTab}
+                          onClose={() => setSwitcherOpen(false)}
+                        />
+                      }
+                    >
+                      <button
+                        type="button"
+                        className="jb-session-switcher"
+                        aria-haspopup="listbox"
+                        aria-expanded={switcherOpen}
+                        aria-label={`切换 ${displayBotName} 的会话（Ctrl/⌘+K）`}
+                      >
+                        <span className="jb-session-switcher__title">{headerSessionTitle}</span>
+                        {otherSessionsSignal !== 'none' && (
+                          <span
+                            className="jb-session-switcher__dot"
+                            data-signal={otherSessionsSignal}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <antdIcons.DownOutlined className="jb-session-switcher__chev" />
+                      </button>
+                    </antd.Popover>
                   </>
                 )}
 
-                {isInternalLlmRunning && activeLiveStep !== undefined && (
-                    <span className="jb-live-step-pill" title={activeLiveStep}>
-                      <antdIcons.SyncOutlined spin />
-                      <span className="jb-live-step-pill__text">{activeLiveStep}</span>
-                    </span>
-                  )}
+                {runState.kind === 'local_streaming' && activeLiveStep !== undefined && (
+                  <span className="jb-live-step-pill" title={activeLiveStep}>
+                    <antdIcons.SyncOutlined spin />
+                    <span className="jb-live-step-pill__text">{activeLiveStep}</span>
+                  </span>
+                )}
               </div>
 
               <div className="jb-context-bar__drawers">
+                {contextSummaryCounts.runningSubSessionCount > 0 && (
+                  <antd.Tooltip title="当前会话存在运行中的后台子任务，点击查看">
+                    <button
+                      type="button"
+                      className="jb-context-bar__bg-badge"
+                      aria-label={`查看 ${String(contextSummaryCounts.runningSubSessionCount)} 个运行中后台子任务`}
+                      onClick={handleOpenSessionsPanelTab}
+                    >
+                      <span className="jb-ctx-pulse-dot" aria-hidden="true" />
+                      <span>后台 {String(contextSummaryCounts.runningSubSessionCount)}</span>
+                    </button>
+                  </antd.Tooltip>
+                )}
                 {/* 桌面原生主窗口已在顶栏 TitleBar 统一展示「待阅回复」胶囊，仅在无原生顶栏（纯 Web / 移动端）时于聊天头兜底渲染 */}
                 {replyAckEnabled && !hasNativeTitleBar && (
                   <antd.Tooltip title="查看尚未人工确认已读的内部 Bot 与外部 AI 回复">
@@ -8133,15 +8114,15 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                     <span className="jb-btn-label">导出 MD</span>
                   </antd.Button>
                 </antd.Tooltip>
-                {showMobileChatScreen && (
+                <antd.Tooltip title="新会话（Ctrl/⌘+Shift+O）">
                   <antd.Button
                     size="small"
                     type="text"
                     icon={<antdIcons.PlusOutlined />}
-                    aria-label="发起新对话"
+                    aria-label="新会话"
                     onClick={handleStartNewSession}
                   />
-                )}
+                </antd.Tooltip>
                 <antd.Tooltip title={togglePanelTooltip}>
                   <antd.Badge dot={!contextPanelOpen && pendingApprovalCount > 0} color="#ff4d4f" offset={[-2, 2]}>
                     <antd.Button
@@ -8156,6 +8137,27 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                 </antd.Tooltip>
               </div>
             </div>
+
+            {/* 后台子会话查看顶部面包屑（不切 Bot，一键回到原主会话） */}
+            {subSessionCrumb !== undefined && (
+              <div className="jb-subsession-breadcrumb" role="navigation" aria-label="后台子会话导航">
+                <button
+                  type="button"
+                  className="jb-subsession-breadcrumb__back"
+                  onClick={() => {
+                    const targetParentId = subSessionCrumb.parentSessionId;
+                    setSubSessionCrumb(undefined);
+                    void handleLoadSession(targetParentId, { syncBotSelection: false });
+                  }}
+                >
+                  <antdIcons.ArrowLeftOutlined />
+                  <span>返回主会话「{subSessionCrumb.parentTitle}」</span>
+                </button>
+                <span className="jb-subsession-breadcrumb__meta">
+                  后台任务 · {sessionModel.SESSION_STATE_META[activeSessionState]?.label ?? activeSessionState}
+                </span>
+              </div>
+            )}
 
             {/* 消息流（react-virtuoso 虚拟滚动 + 悬浮回到底部） */}
             <div className="jb-messages-stage">
@@ -8254,7 +8256,17 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                               </div>
                               <div className="jb-turn__foot">
                                 <span>你</span>
-                                {!isFailedPending && streamItem.accepted && <span>已发送</span>}
+                                {!isFailedPending && streamItem.accepted && !streamItem.isRelayBoundTurn && (
+                                  <span>已发送</span>
+                                )}
+                                {!isFailedPending && streamItem.accepted && streamItem.isRelayBoundTurn && (
+                                  <span className="jb-relay-dispatch-chip">
+                                    <span className="jb-relay-dispatch-chip__dot" aria-hidden="true" />
+                                    <span>
+                                      已派发 · 等待 {activeExclusiveHelper?.displayName ?? '外部 AI'}
+                                    </span>
+                                  </span>
+                                )}
                                 {!isFailedPending && !streamItem.accepted && <span>发送中…</span>}
                                 {isFailedPending && (
                                   <span className="jb-turn__failed-bar">
@@ -8284,13 +8296,83 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                       );
                     }
 
+                    if (streamItem.kind === 'relay-note') {
+                      const detailMeta = streamItem.relayPending;
+                      let noteBodyText = `${streamItem.workerName} 正在异步处理。你可以继续发问或切换到别的会话，回复到达后会出现在这里`;
+                      if (replyAckEnabled) {
+                        noteBodyText = `${noteBodyText}并进入「待阅回复」`;
+                      }
+                      if (streamItem.overdue) {
+                        noteBodyText = `${streamItem.workerName} 超过 90 秒仍未回执，回复到达后仍会推送`;
+                      }
+
+                      const detailPopoverContent = (
+                        <div className="jb-relay-detail-pop">
+                          <div className="jb-relay-detail-pop__row">
+                            <span>外部节点</span>
+                            <code>{detailMeta?.workerId ?? streamItem.workerName}</code>
+                          </div>
+                          {detailMeta?.relayMessageId !== undefined && (
+                            <div className="jb-relay-detail-pop__row">
+                              <span>派发单号</span>
+                              <code>#{String(detailMeta.relayMessageId)}</code>
+                            </div>
+                          )}
+                          {detailMeta !== undefined && detailMeta.forwardedAt > 0 && (
+                            <div className="jb-relay-detail-pop__row">
+                              <span>派发时间</span>
+                              <code>{sharedUi.formatFullDateTime(detailMeta.forwardedAt)}</code>
+                            </div>
+                          )}
+                          {detailMeta?.matchedPrefix !== undefined && (
+                            <div className="jb-relay-detail-pop__row">
+                              <span>匹配规则</span>
+                              <code>{detailMeta.matchedPrefix}</code>
+                            </div>
+                          )}
+                        </div>
+                      );
+
+                      return (
+                        <div className="jb-turn-vrow">
+                          <div className="jb-turn-vrow__inner">
+                            <div className="jb-relay-note" data-overdue={streamItem.overdue} role="status">
+                              <span className="jb-relay-dispatch-chip__dot" aria-hidden="true" />
+                              <span className="jb-relay-note__text">{noteBodyText}</span>
+                              <span className="jb-relay-note__actions">
+                                {streamItem.lastUserText.length > 0 && (
+                                  <button
+                                    type="button"
+                                    className="jb-relay-note__btn"
+                                    onClick={() => {
+                                      void sharedUi.copyTextSafe(streamItem.lastUserText).then((ok) => {
+                                        if (ok) {
+                                          void message.success('已复制最近提问内容');
+                                        }
+                                      });
+                                    }}
+                                  >
+                                    复制问题
+                                  </button>
+                                )}
+                                {detailMeta !== undefined && (
+                                  <antd.Popover trigger="click" placement="topRight" content={detailPopoverContent}>
+                                    <button type="button" className="jb-relay-note__btn">
+                                      派发详情
+                                    </button>
+                                  </antd.Popover>
+                                )}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    }
+
                     if (streamItem.kind === 'pending-assistant') {
                       let pendingTitle = `${displayBotName} 正在后台运行中…`;
                       if (streamItem.mode === 'sending') {
                         pendingTitle = `${displayBotName} 正在推理并执行工具循环…`;
-                      }
-                      if (streamItem.mode === 'relay' && activeExclusiveHelper !== undefined) {
-                        pendingTitle = `已转发给 ${activeExclusiveHelper.displayName}，可继续连续发问…`;
                       }
                       return (
                         <div className="jb-turn-vrow">
@@ -8313,7 +8395,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
                     const turnItem = streamItem.turn;
                     if (turnItem.role === 'user') {
-                      const isFeishuMsg = isFeishuUserTurn(
+                      const isFeishuMsg = sessionModel.isFeishuUserTurn(
                         turnItem,
                         activeSessionId,
                         activeSessionChannel,
@@ -8325,6 +8407,11 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                         workspaces: workspaceList,
                         activeWorkspace: activeChatWorkspace,
                       });
+                      const relayChipWorkerName =
+                        activeRelayPending?.displayName || activeRelayPending?.workerId || '外部 AI';
+                      const relayChipTime = activeRelayPending?.forwardedAt ?? turnItem.timestamp;
+                      const showRelayChip = streamItem.showRelayDispatchChip && activeRelayPending !== undefined;
+                      const showFootRow = !isFeishuMsg || showRelayChip;
                       return (
                         <div className="jb-turn-vrow">
                           <div className="jb-turn-vrow__inner">
@@ -8350,10 +8437,25 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                                   <sharedUi.MarkdownContent markdownText={parsedUserMedia.cleanedText} />
                                 )}
                               </div>
-                              {!isFeishuMsg && (
+                              {showFootRow && (
                                 <div className="jb-turn__foot">
-                                  <span>你</span>
-                                  <span>{sharedUi.formatClockTime(turnItem.timestamp)}</span>
+                                  {!isFeishuMsg && (
+                                    <>
+                                      <span>你</span>
+                                      <span>{sharedUi.formatClockTime(turnItem.timestamp)}</span>
+                                    </>
+                                  )}
+                                  {streamItem.showRelayDispatchChip && activeRelayPending !== undefined && (
+                                    <span
+                                      className="jb-relay-dispatch-chip"
+                                      data-overdue={runState.kind === 'relay_overdue'}
+                                    >
+                                      <span className="jb-relay-dispatch-chip__dot" aria-hidden="true" />
+                                      <span>
+                                        已派发至外部 AI · {relayChipWorkerName} · {sharedUi.formatClockTime(relayChipTime)}
+                                      </span>
+                                    </span>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -8549,42 +8651,12 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
               )}
             </div>
 
-            {/* 底部吸底外部 AI 转发状态条：精确展示注册的外部 AI 身份，回信后自动消失 */}
-            {activeRelayPending !== undefined && (
-              <div className="jb-relay-pending-bar" role="status" aria-live="polite">
-                <div className="jb-relay-pending-bar__inner">
-                  <div className="jb-relay-pending-bar__main">
-                    <span className="jb-relay-pending-dot" aria-hidden="true" />
-                    <span className="jb-relay-pending-bar__text">
-                      已转发给外部 AI：{api.formatRelayPendingLabel(activeRelayPending)}，等待回复中（可继续连续发问）…
-                    </span>
-                  </div>
-                  <div className="jb-relay-pending-bar__chips">
-                    {activeRelayPending.description !== undefined && (
-                      <span className="jb-relay-pending-chip" title={activeRelayPending.description}>
-                        {activeRelayPending.description}
-                      </span>
-                    )}
-                    {activeRelayPending.relayMessageId !== undefined && (
-                      <span className="jb-relay-pending-chip jb-relay-pending-chip--mono">
-                        #{String(activeRelayPending.relayMessageId)}
-                      </span>
-                    )}
-                    {activeRelayPending.forwardedAt > 0 && (
-                      <span className="jb-relay-pending-chip jb-relay-pending-chip--mono">
-                        {sharedUi.formatClockTime(activeRelayPending.forwardedAt)}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 底部 Tiptap 富文本输入栏（非阻塞无限连续发问 + 独占接管状态展示 + 附件/拖拽/语音） */}
+            {/* 底部 Tiptap 富文本输入栏（非阻塞无限连续发问 + 独占接管状态展示 + 后台任务只读保护） */}
             <div className="jb-composer-wrap" data-tour="bots-composer-stop">
               <tiptapComposer.TiptapComposer
                 composerRef={tiptapComposerRef}
                 active={activeMode === 'bots' && !showMobileConversationsList && !showMobileSettingsView}
+                disabled={activeSessionKind === 'background'}
                 draftKey={chatDraftKey}
                 draftIdleMs={tasksView.AUTO_SAVE_IDLE_MS}
                 botLabel={displayBotName}
@@ -8624,8 +8696,9 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
               open={contextPanelOpen && !showMobileConversationsList}
               active={activeMode === 'bots' && !showMobileSettingsView && authChecked && !authRequired}
               activeSessionId={activeSessionId}
+              activeSessionBotId={activeSessionBotId}
               activeWorkspace={activeSessionWorkspace ?? selectedBot?.workspace ?? ''}
-              activeBotId={selectedBot?.id ?? ''}
+              activeBotId={selectedBotIdSafe}
               activeBotName={displayBotName}
               activeBotAvatar={activeBotAvatar}
               activeBotModel={contextPanelBotModel}
@@ -8638,6 +8711,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
               activeTaskId={activeTaskId}
               activeSessionMeta={activeMeta}
               workspaces={workspaceList}
+              sessions={botSessionsTabSharedProps}
               trace={{
                 events: traceEvents,
                 latestSeq: traceLatestSeq,
@@ -8689,6 +8763,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
               onClose={() => handleSetContextPanelOpen(false)}
               onTabChange={(nextTab) => {
                 setActiveContextTab(nextTab);
+                if (nextTab === 'sessions' && selectedBotIdSafe.length > 0) {
+                  void fetchSessionsForBot(selectedBotIdSafe);
+                  return;
+                }
                 if (nextTab === 'trace') {
                   setTraceRefreshNonce((prevNonce) => prevNonce + 1);
                   return;
@@ -8700,10 +8778,17 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
               }}
               onChangeBotAvatar={handleChangeBotAvatar}
               onToggleRightOverlayMode={fourCol.toggleManualRightMode}
-              onOpenSubSession={handleLoadSession}
+              onOpenSubSession={async (subSessionId) => {
+                handleOpenBotSession({
+                  sessionId: subSessionId,
+                  source: 'subsession',
+                  parentSessionId: activeSessionIdRef.current,
+                });
+              }}
               onNavigateWorkspace={() => handleSelectPrimaryMode('workspace')}
               onNavigateTasks={() => handleSelectPrimaryMode('tasks')}
               onOpenCtlistWindow={handleOpenCtlistWindow}
+              onSummaryCountsChange={handleContextSummaryCounts}
             />
           </div>
         </div>
@@ -8992,10 +9077,48 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         onAckAll={handleAckAllReplies}
       />
 
-      {/* 节点互联 / 添加外部渠道 Bot 弹窗 */}
+      {/* 移动端 L2 聊天页底部 70% 会话切换抽屉（直接复用 BotSessionsTab，严格按当前 Bot 隔离） */}
+      <antd.Drawer
+        open={mobileSessionsDrawerOpen}
+        placement="bottom"
+        size="70%"
+        title={`${selectedBot?.name ?? displayBotName} 的会话`}
+        onClose={() => setMobileSessionsDrawerOpen(false)}
+        styles={{
+          body: { padding: 10, display: 'flex', flexDirection: 'column', overflowY: 'auto' },
+        }}
+      >
+        <botSessionsTab.BotSessionsTab
+          {...botSessionsTabSharedProps}
+          childSubSessions={[]}
+          onNewSession={() => {
+            handleStartNewSession();
+            setMobileSessionsDrawerOpen(false);
+          }}
+          onOpenSession={(openInput) => {
+            handleOpenBotSession(openInput);
+            setMobileSessionsDrawerOpen(false);
+          }}
+        />
+      </antd.Drawer>
+
+      {/* Bot 侧栏 1 步直达的轻量级 Spoke 快速导入弹窗 */}
+      <peerNodeModal.SpokeQuickImportModal
+        open={spokeImportOpen}
+        isCompactViewport={isCompactViewport}
+        onClose={() => setSpokeImportOpen(false)}
+        onImported={handleSpokeImported}
+        onOpenAdvanced={handleOpenPeerNodeAdvanced}
+      />
+
+      {/* 节点互联 / 添加外部渠道 Bot 完整弹窗 */}
       <peerNodeModal.PeerNodeModal
         open={peerNodeModalOpen}
         isBossAdmin={authMe?.role === 'boss_admin' || authMe?.user?.role === 'boss_admin'}
+        initialTab={peerNodeInitialTab}
+        onImported={() => {
+          void handleSpokeImported();
+        }}
         onClose={() => setPeerNodeModalOpen(false)}
       />
 

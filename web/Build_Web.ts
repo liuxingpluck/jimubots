@@ -155,6 +155,8 @@ function createAntdSubpathPlugin(repoRoot: string): BunPlugin {
         GuideData: 'GuideData.ts',
         PeerNodeModal: 'PeerNodeModal.tsx',
         ReplyAckDrawer: 'ReplyAckDrawer.tsx',
+        BotsSidebar: 'BotsSidebar.tsx',
+        BotSessionsTab: 'BotSessionsTab.tsx',
       };
       const webAliasNames = Object.keys(webAliasFileMap).join('|');
       const webAliasRegex = new RegExp(`^@web/(?:${webAliasNames})$`, 'u');

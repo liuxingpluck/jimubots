@@ -1778,16 +1778,18 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
 
         <div className="jb-composer__actions-right">
           {showStopAction && (
-            <antd.Button
-              type="primary"
-              danger
-              size="small"
-              icon={<antdIcons.StopOutlined />}
-              aria-label="停止当前会话执行"
-              onClick={props.onStop}
-            >
-              停止
-            </antd.Button>
+            <antd.Tooltip title="仅停止本地模型生成；已派发给外部 AI 的消息无法在此撤回">
+              <antd.Button
+                type="primary"
+                danger
+                size="small"
+                icon={<antdIcons.StopOutlined />}
+                aria-label="停止本地模型生成"
+                onClick={props.onStop}
+              >
+                停止生成
+              </antd.Button>
+            </antd.Tooltip>
           )}
           {showSendButton && (
             <antd.Button

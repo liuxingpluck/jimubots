@@ -2435,14 +2435,39 @@ void test.describe('JimuBots v0.8 主聊天与控制台前端构建与联调测�
     assert.equal(parsedMixed.fallbackFiles.length, 1);
     assert.equal(parsedMixed.fallbackFiles[0]?.name, 'report.pdf');
 
-    //M 4. 静态核验 Chat.css 与 Main.tsx 含有吸底外部 AI 转发条、内联富媒体样式与去硬边框层次设计。
+    //M 4. 静态核验 Boss #170 重构：消除阻塞式吸底等待条、采用消息级派发胶囊、统一运行态派生与右栏按 Bot 会话页签。
     const webDir = path.resolve(import.meta.dirname, '..');
+    const readWebSources = (names: readonly string[]): string =>
+      names.map((name) => fs.readFileSync(path.join(webDir, name), 'utf8')).join('\n');
     const mainTsxSource = fs.readFileSync(path.join(webDir, 'Main.tsx'), 'utf8');
+    const contextPanelSource = fs.readFileSync(path.join(webDir, 'ContextPanel.tsx'), 'utf8');
+    const splitMainBundleSource = readWebSources([
+      'Main.tsx',
+      'SessionModel.ts',
+      'SpokeInvite.ts',
+      'BotsSidebar.tsx',
+      'BotSessionsTab.tsx',
+    ]);
     const chatCssSource = fs.readFileSync(path.join(webDir, 'Chat.css'), 'utf8');
-    assert.equal(mainTsxSource.includes('jb-relay-pending-bar'), true, 'Main.tsx 必须渲染 .jb-relay-pending-bar 状态条');
+    assert.equal(mainTsxSource.includes('jb-relay-pending-bar'), false, 'Main.tsx 不得再渲染吸底阻塞式外部 AI 等待条');
+    assert.equal(mainTsxSource.includes('jb-relay-dispatch-chip'), true, 'Main.tsx 必须渲染消息级派发状态胶囊');
+    assert.equal(mainTsxSource.includes('deriveSessionRunState'), true, 'Main.tsx 必须使用统一运行态派生');
+    assert.equal(mainTsxSource.includes('jb-session-switcher'), true, 'Main.tsx 必须包含聊天头一键会话切换器');
+    assert.equal(mainTsxSource.includes('aria-label="最近会话"'), false, '左栏不得再保留跨 Bot 全局「最近会话」');
+    assert.equal(
+      mainTsxSource.includes('handleContextSummaryCounts'),
+      true,
+      'Main.tsx 必须用具名稳定回调接入 onSummaryCountsChange',
+    );
+    assert.equal(contextPanelSource.includes("'sessions'"), true, 'ContextPanel 必须包含右侧「会话」页签');
+    assert.equal(
+      splitMainBundleSource.includes('SpokeQuickImportModal'),
+      true,
+      '前端必须挂载 SpokeQuickImportModal 直接导入弹窗',
+    );
     assert.equal(mainTsxSource.includes('TurnMessageMediaBlock'), true, 'Main.tsx 必须包含富媒体内联渲染组件');
-    assert.equal(chatCssSource.includes('.jb-relay-pending-bar'), true, 'Chat.css 必须包含 .jb-relay-pending-bar 样式');
-    assert.equal(chatCssSource.includes('.jb-relay-pending-dot'), true, 'Chat.css 必须包含脉冲圆点动画样式');
+    assert.equal(chatCssSource.includes('.jb-relay-dispatch-chip'), true, 'Chat.css 必须包含 .jb-relay-dispatch-chip 样式');
+    assert.equal(chatCssSource.includes('.jb-relay-pending-dot'), false, 'Chat.css 不得保留阻塞式脉冲等待动画');
     assert.equal(chatCssSource.includes('.jb-inline-media-audio'), true, 'Chat.css 必须包含音频播放器样式');
     assert.equal(chatCssSource.includes('.jb-inline-media-video'), true, 'Chat.css 必须包含视频播放器样式');
     assert.equal(chatCssSource.includes('.jb-media-fallback-badge'), true, 'Chat.css 必须包含加载失败路径徽章样式');

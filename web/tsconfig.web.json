@@ -38,7 +38,9 @@
       "@web/InteractiveGuide": ["./InteractiveGuide.tsx"],
       "@web/GuideData": ["./GuideData.ts"],
       "@web/PeerNodeModal": ["./PeerNodeModal.tsx"],
-      "@web/ReplyAckDrawer": ["./ReplyAckDrawer.tsx"]
+      "@web/ReplyAckDrawer": ["./ReplyAckDrawer.tsx"],
+      "@web/BotsSidebar": ["./BotsSidebar.tsx"],
+      "@web/BotSessionsTab": ["./BotSessionsTab.tsx"]
     }
   },
   "include": [
@@ -63,6 +65,10 @@
     "./GuideData.ts",
     "./PeerNodeModal.tsx",
     "./ReplyAckDrawer.tsx",
+    "./BotsSidebar.tsx",
+    "./BotSessionsTab.tsx",
+    "./SessionModel.ts",
+    "./SpokeInvite.ts",
     "./Api.ts",
     "./Types.ts",
     "./Build_Web.ts",

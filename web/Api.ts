@@ -13,8 +13,8 @@ const SESSIONS_STORAGE_KEY = 'jimubots.web.sessions';
 /** 浏览器 localStorage 中记录上次选中机器人 ID 的键名。 */
 const SELECTED_BOT_STORAGE_KEY = 'jimubots.web.selectedBot';
 
-/** 本地浏览器缓存保留的最近会话最大条数上限。 */
-const MAX_LOCAL_SESSIONS = 50;
+/** 本地浏览器缓存保留的最近会话最大条数上限（配合每 Bot 30 条上限，避免冷门 Bot 被挤出）。 */
+const MAX_LOCAL_SESSIONS = 300;
 
 /** 浏览器 localStorage 中保存动态任务标签筛选器的键名。 */
 const TASK_FILTERS_STORAGE_KEY = 'jimubots.web.taskFilterViews.v1';
@@ -755,6 +755,7 @@ export async function fetchModelsHealth(abortSignal?: AbortSignal): Promise<type
  */
 export function parseBotExclusiveHelperInfo(rawValue: unknown): types.BotExclusiveHelperInfo | undefined {
   if (!isPlainRecord(rawValue)) return undefined;
+
   if (typeof rawValue.workerId !== 'string' || rawValue.workerId.trim().length === 0) {
     return undefined;
   }
@@ -4858,23 +4859,65 @@ export async function fetchArchSnapshots(
       readonly streams?: readonly types.ArchSnapshotRecord[];
     }>(routePath, { signal: params.signal }, true);
 
+    let generatedAt = Date.now();
+    if (typeof raw.generatedAt === 'number') {
+      generatedAt = raw.generatedAt;
+    }
+    let version = '';
+    if (typeof raw.version === 'string') {
+      version = raw.version;
+    }
+    let recordMode = 'on_demand';
+    if (typeof raw.recordMode === 'string') {
+      recordMode = raw.recordMode;
+    }
+    let currentBootId = '';
+    if (typeof raw.currentBootId === 'string') {
+      currentBootId = raw.currentBootId;
+    }
+    let plugins: readonly types.ArchPluginSummary[] = [];
+    if (Array.isArray(raw.plugins)) {
+      plugins = raw.plugins;
+    }
+    let pluginContracts: Readonly<Record<string, types.PluginContractSnapshot>> = {};
+    if (
+      raw.pluginContracts !== undefined
+      && raw.pluginContracts !== null
+      && typeof raw.pluginContracts === 'object'
+    ) {
+      pluginContracts = raw.pluginContracts;
+    }
+    let boots: readonly types.ArchSnapshotRecord[] = [];
+    if (Array.isArray(raw.boots)) {
+      boots = raw.boots;
+    }
+    let messages: readonly types.ArchSnapshotRecord[] = [];
+    if (Array.isArray(raw.messages)) {
+      messages = raw.messages;
+    }
+    let patrols: readonly types.ArchSnapshotRecord[] = [];
+    if (Array.isArray(raw.patrols)) {
+      patrols = raw.patrols;
+    }
+    let streams: readonly types.ArchSnapshotRecord[] = [];
+    if (Array.isArray(raw.streams)) {
+      streams = raw.streams;
+    }
+
     return {
       available: raw.ok === true,
       ok: raw.ok === true,
-      generatedAt: typeof raw.generatedAt === 'number' ? raw.generatedAt : Date.now(),
-      version: typeof raw.version === 'string' ? raw.version : '',
-      recordMode: typeof raw.recordMode === 'string' ? raw.recordMode : 'on_demand',
-      currentBootId: typeof raw.currentBootId === 'string' ? raw.currentBootId : '',
+      generatedAt,
+      version,
+      recordMode,
+      currentBootId,
       runtimeBase: raw.runtimeBase,
-      plugins: Array.isArray(raw.plugins) ? raw.plugins : [],
-      pluginContracts:
-        raw.pluginContracts !== undefined && raw.pluginContracts !== null && typeof raw.pluginContracts === 'object'
-          ? raw.pluginContracts
-          : {},
-      boots: Array.isArray(raw.boots) ? raw.boots : [],
-      messages: Array.isArray(raw.messages) ? raw.messages : [],
-      patrols: Array.isArray(raw.patrols) ? raw.patrols : [],
-      streams: Array.isArray(raw.streams) ? raw.streams : [],
+      plugins,
+      pluginContracts,
+      boots,
+      messages,
+      patrols,
+      streams,
     };
   } catch {
     return fallback;
@@ -4959,17 +5002,31 @@ export async function sendPeerSpokeMessage(
 
 /**
  * 导入 Hub 下发的一次性邀请链接或 `.yaml` 文本并合并进本机 `config.yaml`（绝不覆盖已有供应商与 Bot 配置）。
- * @param params 包含可选 `inviteUrl` 或 `yamlText` 的单对象入参。
+ * 抑制全局 401 登出广播，避免远端 Hub 侧鉴权失败透传 401 时把当前控制台误登出。
+ * @param params 包含可选 `inviteUrl`、`yamlText` 与 `signal` 的单对象入参。
  * @returns 导入结果摘要与最新连接状态。
  */
 export async function importPeerSpokeConfig(params: {
   readonly inviteUrl?: string;
   readonly yamlText?: string;
+  readonly signal?: AbortSignal;
 }): Promise<types.ImportSpokeConfigResponse> {
-  return requestJson<types.ImportSpokeConfigResponse>('./api/peer/spoke/import-config', {
-    method: 'POST',
-    body: JSON.stringify(params),
-  });
+  const payload: { inviteUrl?: string; yamlText?: string } = {};
+  if (params.inviteUrl !== undefined) {
+    payload.inviteUrl = params.inviteUrl;
+  }
+  if (params.yamlText !== undefined) {
+    payload.yamlText = params.yamlText;
+  }
+  return requestJson<types.ImportSpokeConfigResponse>(
+    './api/peer/spoke/import-config',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal: params.signal,
+    },
+    true,
+  );
 }
 
 /**
