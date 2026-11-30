@@ -18,6 +18,7 @@ import * as peerNodeModal from '@web/PeerNodeModal';
 import * as replyAckDrawer from '@web/ReplyAckDrawer';
 import * as resizableColumns from '@web/ResizableColumns';
 import * as sharedUi from '@web/SharedUi';
+import * as skeletonSpineView from '@web/SkeletonSpineView';
 import * as tasksView from '@web/TasksView';
 import * as themeMod from '@web/Theme';
 import * as tiptapComposer from '@web/TiptapComposer';
@@ -3478,7 +3479,7 @@ const CHAT_VIRTUOSO_PARTS: virtuoso.Components<ChatStreamItem> = {
 /** 左侧固定极窄图标轨组件属性。 */
 interface IconRailProps {
   readonly activeMode: types.PrimaryConsoleMode;    /** 当前激活的主模式 */
-  readonly archSubTab: 'causal' | 'tutorial';       /** 当前激活的架构子视图（架构画布 / 架构原理） */
+  readonly archSubTab: 'causal' | 'skeleton' | 'tutorial'; /** 当前激活的架构子视图（架构画布 / 骨架竖图 / 架构原理） */
   readonly themeMode: types.ChatThemeMode;          /** 当前激活主题 ID */
   readonly hotUpdatedVersion: string | undefined;   /** 探测到的后端热更新版本号 */
   readonly kernelVersion: string;                   /** 后端内核版本号 */
@@ -3488,7 +3489,7 @@ interface IconRailProps {
   readonly pendingApprovalCount: number;            /** 待人工审批计数 */
   readonly unackedReplyCount?: number;              /** 当前待阅未读 AI 回复条数（全局徽标） */
   readonly onSelectMode: (nextMode: types.PrimaryConsoleMode) => void; /** 切换主模式回调 */
-  readonly onSelectArchSubTab: (nextSubTab: 'causal' | 'tutorial') => void; /** 切换架构画布或原理回调 */
+  readonly onSelectArchSubTab: (nextSubTab: 'causal' | 'skeleton' | 'tutorial') => void; /** 切换架构子视图回调 */
   readonly onReloadPage: () => void;                /** 整页真刷新回调 */
   readonly onOpenSettings: () => void;              /** 打开统一设置抽屉回调 */
   readonly onOpenGuide: () => void;                 /** 打开交互式功能引导中心回调 */
@@ -3603,6 +3604,19 @@ function IconRail(props: IconRailProps): react.JSX.Element {
                   >
                     <antdIcons.ApartmentOutlined />
                     <span>架构画布</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="jb-arch-flyout__item"
+                    data-active={isActive && props.archSubTab === 'skeleton'}
+                    onClick={() => {
+                      props.onSelectArchSubTab('skeleton');
+                      setArchMenuOpen(false);
+                    }}
+                  >
+                    <antdIcons.BranchesOutlined />
+                    <span>骨架竖图</span>
                   </button>
                   <button
                     type="button"
@@ -4009,7 +4023,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const [mobileSettingsActive, setMobileSettingsActive] = react.useState<boolean>(false);
   const [tasksSubTab, setTasksSubTab] = react.useState<'ctlist' | 'decisions' | 'pool'>('ctlist');
   const [tasksCtlistMounted, setTasksCtlistMounted] = react.useState<boolean>(() => activeMode === 'tasks');
-  const [archSubTab, setArchSubTab] = react.useState<'causal' | 'tutorial'>('causal');
+  const [archSubTab, setArchSubTab] = react.useState<'causal' | 'skeleton' | 'tutorial'>('causal');
   const [modelsHealth, setModelsHealth] = react.useState<types.ModelsHealthSnapshot | undefined>(undefined);
   const [loadingModelsHealth, setLoadingModelsHealth] = react.useState<boolean>(false);
 
@@ -9265,6 +9279,17 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
               <button
                 type="button"
                 role="tab"
+                aria-selected={archSubTab === 'skeleton'}
+                data-active={archSubTab === 'skeleton'}
+                className="jb-arch-mobile-switch__btn"
+                onClick={() => setArchSubTab('skeleton')}
+              >
+                <antdIcons.BranchesOutlined />
+                <span>骨架竖图</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={archSubTab === 'tutorial'}
                 data-active={archSubTab === 'tutorial'}
                 className="jb-arch-mobile-switch__btn"
@@ -9292,6 +9317,15 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                     handleSelectPrimaryMode(nextMode);
                   }
                 }}
+              />
+            </div>
+          )}
+
+          {archSubTab === 'skeleton' && (
+            <div className="jb-arch-host">
+              <skeletonSpineView.SkeletonSpineView
+                active={activeMode === 'tutorial' && archSubTab === 'skeleton' && !showMobileSettingsView}
+                isCompactViewport={isCompactViewport}
               />
             </div>
           )}

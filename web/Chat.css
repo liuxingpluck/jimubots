@@ -6,6 +6,7 @@
  */
 
 @import './CausalArch.css';
+@import './SkeletonSpine.css';
 
 :root,
 [data-theme="dark"] {

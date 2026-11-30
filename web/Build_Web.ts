@@ -6,6 +6,7 @@
 import type { BunPlugin } from 'bun';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as genSkeletonSpine from '../scripts/Gen_Skeleton_Spine.ts';
 
 /** 前端源码目录（本脚本位于 web/ 下）。 */
 const WEB_ROOT = path.resolve(import.meta.dirname);
@@ -141,6 +142,9 @@ function createAntdSubpathPlugin(repoRoot: string): BunPlugin {
         CausalArchWalkthrough: 'CausalArchWalkthrough.ts',
         CausalArchData: 'CausalArchData.ts',
         CausalArchView: 'CausalArchView.tsx',
+        SkeletonSpineGenerated: 'SkeletonSpineGenerated.ts',
+        SkeletonSpineGraph: 'SkeletonSpineGraph.ts',
+        SkeletonSpineView: 'SkeletonSpineView.tsx',
         NativeLinks: 'NativeLinks.ts',
         NativeShell: 'NativeShell.ts',
         ResizableColumns: 'ResizableColumns.tsx',
@@ -209,6 +213,9 @@ export async function buildChatWeb(options?: {
   readonly outDir: string;       /** 构建产物输出目录 */
   readonly fileCount: number;    /** 产物文件总数 */
 }> {
+  //M 构建前自动刷新骨架竖图源码行号与插件事件订阅快照，确保零漂移。
+  genSkeletonSpine.generateSkeletonSpineData(REPO_ROOT);
+
   let targetOutDir = OUT_DIR;
   if (options?.outDir !== undefined && options.outDir.trim().length > 0) {
     targetOutDir = path.resolve(options.outDir);
