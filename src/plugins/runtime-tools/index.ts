@@ -52,7 +52,7 @@ export const contract = {
   entry: {
     function: 'apply',
     inject,
-    optionalInject: ['approval', 'bots'],
+    optionalInject,
     coreServices: ['resources', 'tools'],
   },
   reads: {

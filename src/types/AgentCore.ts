@@ -71,6 +71,14 @@ export interface ToolExecutionRecord {
   readonly isError: boolean;                      /** 工具执行是否以失败结束 */
 }
 
+/** 单轮对话运行时隔离策略（用于飞书非主人访客或非受信群的工具白名单、私有基因与记忆作用域隔离）。 */
+export interface TurnPolicy {
+  readonly role: 'owner' | 'guest';              /** 本轮调用者角色档位（owner=主人 / guest=非主人访客） */
+  readonly privateContext: boolean;              /** 是否允许加载主人私有基因（USER.md / 公共与个性 MEMORY.md） */
+  readonly memoryScopes?: readonly string[];     /** 可选记忆检索强制允许的 scope 白名单 */
+  readonly toolAllowlist?: readonly string[];    /** 可选 guest 允许调用的工具名白名单（缺省采用默认只读白名单） */
+}
+
 /** 入站消息分派参数（单对象入参 `#783`）。 */
 export interface ReceiveMessageInput {
   readonly bot?: string;                               /** 指定机器人 id 或名称 */
@@ -86,6 +94,7 @@ export interface ReceiveMessageInput {
   readonly debug?: boolean;                            /** 可选显式单轮开启调试追踪 */
   readonly traceEnabled?: boolean;                     /** 可选新建会话时直接开启本会话调试录制 */
   readonly owner?: SessionOwnerMeta;                   /** 仅由服务端注入的只读会话归属信息 */
+  readonly turnPolicy?: TurnPolicy;                    /** 可选单轮隔离策略（非主人/非受信群安全隔离） */
 }
 
 /** 消息处理返回结果。 */

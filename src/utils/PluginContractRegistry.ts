@@ -21,6 +21,29 @@ export interface PluginContractRegistryEntry {
 /** 全局只读视图支撑的内置插件静态契约内存表（按登记顺序保留）。 */
 const REGISTRY_ENTRIES = new Map<string, PluginContractRegistryEntry>();
 
+/** 注册表是否已完成启动登记并封口（sealed 后禁止任何运行期写入，防 G17 篡改）。 */
+let registrySealed = false;
+
+/**
+ * 递归深度冻结纯 JSON 契约快照与注册表条目，防止运行期属性篡改（G17）。
+ * @param value 待冻结对象或数组。
+ * @returns 已冻结的同一引用。
+ */
+function deepFreezeObject<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+
+  if (!Object.isFrozen(value)) {
+    Object.freeze(value);
+  }
+  const propValues = Object.values(value as Record<string, unknown>);
+  for (const childVal of propValues) {
+    if (childVal !== null && typeof childVal === 'object' && !Object.isFrozen(childVal)) {
+      deepFreezeObject(childVal);
+    }
+  }
+  return value;
+}
+
 /**
  * 将编译期 `PluginContract` 转换为面向 ArchCanvas 的纯 JSON `PluginContractSnapshot`。
  * @param contract 插件导出的静态契约对象。
@@ -60,19 +83,43 @@ export function toPluginContractSnapshot(contract: PluginContractSourceLike): Pl
 }
 
 /**
- * 登记单个插件的静态契约元数据条目（由 `src/plugins/Index.ts` 在模块装载时调用）。
+ * 登记单个插件的静态契约元数据条目（仅允许 `src/plugins/Index.ts` 在模块装载封口前调用）。
  * @param entry 插件注册层级、版本与可选静态契约快照。
  */
 export function registerPluginContractEntry(entry: PluginContractRegistryEntry): void {
+  if (registrySealed) {
+    throw new Error('[contract] PluginContractRegistry 已封口（sealed），禁止运行期写入或篡改插件契约');
+  }
   const cleanName = entry.name.trim();
   if (cleanName.length === 0) return;
 
-  REGISTRY_ENTRIES.set(cleanName, {
+  const frozenEntry = deepFreezeObject<PluginContractRegistryEntry>({
     name: cleanName,
     version: entry.version,
     tier: entry.tier,
     contract: entry.contract,
   });
+  REGISTRY_ENTRIES.set(cleanName, frozenEntry);
+}
+
+/**
+ * 永久封口插件契约注册表并冻结全部已登记条目（由 `src/plugins/Index.ts` 在三层注册完成后立即调用，防 G17 篡改）。
+ */
+export function sealPluginContractRegistry(): void {
+  if (registrySealed) return;
+
+  for (const entry of REGISTRY_ENTRIES.values()) {
+    deepFreezeObject(entry);
+  }
+  registrySealed = true;
+}
+
+/**
+ * 查询插件契约注册表是否已完成封口（sealed）。
+ * @returns 已封口返回 true。
+ */
+export function isPluginContractRegistrySealed(): boolean {
+  return registrySealed;
 }
 
 /**

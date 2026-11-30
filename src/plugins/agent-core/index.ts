@@ -24,6 +24,7 @@ export * from './HarnessPrompt.ts';
 export * from './ModelPi.ts';
 export * from './ContextFit.ts';
 export * from './SubSessions.ts';
+export * from './TurnPolicy.ts';
 
 /** 插件唯一标识名称。 */
 export const name = 'agent-core';
@@ -88,6 +89,7 @@ export const contract = {
       'activeWindowMessages',
       'promptFingerprints',
       'subsessions',
+      'turnPolicy',
     ],
     spawnsSessions: ['front', 'background', 'guest'],
     events: ['session/change', 'trace/record'],

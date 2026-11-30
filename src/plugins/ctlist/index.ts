@@ -39,7 +39,7 @@ export const contract = {
   entry: {
     function: 'apply',
     inject,
-    optionalInject: ['db', 'auth', 'bots', 'relay', 'notifyDesktop'],
+    optionalInject,
     coreServices: ['resources', 'tools'],
   },
   reads: {

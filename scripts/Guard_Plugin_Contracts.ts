@@ -13,14 +13,19 @@ import type { PluginContract, PluginContractException } from '../src/plugins/Con
 /** 静态守卫告警/错误级别。 */
 export type ContractFindingSeverity = 'error' | 'waived' | 'info';
 
-/** 允许插件相对导入的仓内核心骨架文件与公共契约文件路径集合（相对于仓库根目录）。 */
+/** 允许插件相对导入的仓内核心骨架文件与公共契约文件路径集合（相对于仓库根目录；G6 严禁插件导入 src/Main.ts）。 */
 const ALLOWED_PLUGIN_EXTERNAL_FILES = new Set<string>([
-  'src/Main.ts',
   'src/Resources.ts',
   'src/Sessions.ts',
   'src/Tools.ts',
   'src/Server.ts',
   'src/plugins/Contract.ts',
+]);
+
+/** 禁止任何插件访问的契约注册表写接口符号集合（G17 防运行期篡改注册表）。 */
+const FORBIDDEN_REGISTRY_MUTATION_SYMBOLS = new Set<string>([
+  'registerPluginContractEntry',
+  'sealPluginContractRegistry',
 ]);
 
 /** 允许插件相对导入的仓内公共目录前缀集合（仅限纯类型层与共享无状态工具层）。 */
@@ -568,7 +573,40 @@ function scanCrossPluginImports(
 
     const visitNode = (node: ts.Node): void => {
       if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-        recordSpecifier(node, node.moduleSpecifier.text, isTypeOnlyImportDeclaration(node));
+        const specText = node.moduleSpecifier.text;
+        recordSpecifier(node, specText, isTypeOnlyImportDeclaration(node));
+        //G G17：拦截插件从 PluginContractRegistry 具名导入写/封口符号（仅 src/plugins/Index.ts 允许调用）。
+        if (specText.endsWith('/PluginContractRegistry.ts') || specText.endsWith('PluginContractRegistry.ts')) {
+          const namedBindings = node.importClause?.namedBindings;
+          if (namedBindings !== undefined && ts.isNamedImports(namedBindings)) {
+            for (const element of namedBindings.elements) {
+              const importedName = element.propertyName?.text ?? element.name.text;
+              if (FORBIDDEN_REGISTRY_MUTATION_SYMBOLS.has(importedName)) {
+                const lineInfo = sourceFile.getLineAndCharacterOfPosition(element.getStart(sourceFile));
+                found.push({
+                  file: relFile,
+                  line: lineInfo.line + 1,
+                  specifier: `${specText}#${importedName}`,
+                  targetPlugin: `src/utils/PluginContractRegistry.ts#${importedName}`,
+                  isTypeOnly: false,
+                  isExternalDisallowed: true,
+                });
+              }
+            }
+          }
+        }
+      }
+      //G G17：同步拦截通过命名空间属性访问 registerPluginContractEntry / sealPluginContractRegistry。
+      if (ts.isPropertyAccessExpression(node) && FORBIDDEN_REGISTRY_MUTATION_SYMBOLS.has(node.name.text)) {
+        const lineInfo = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+        found.push({
+          file: relFile,
+          line: lineInfo.line + 1,
+          specifier: node.name.text,
+          targetPlugin: `src/utils/PluginContractRegistry.ts#${node.name.text}`,
+          isTypeOnly: false,
+          isExternalDisallowed: true,
+        });
       }
       if (
         ts.isExportDeclaration(node)
@@ -872,6 +910,17 @@ function analyzeSinglePlugin(
   };
 
   if (exportedContractExpr === undefined) {
+    //G G14：所有导出 apply 的插件必须强制声明 export const contract，缺省直接作为阻塞级错误拦截。
+    if (hasApply) {
+      errors.push({
+        pluginDir,
+        rule: 'missing-plugin-contract',
+        severity: 'error',
+        file: indexPath,
+        target: pluginDir,
+        message: `插件 ${pluginDir} 导出了 apply 入口但未声明 export const contract（G14 强制 100% 契约覆盖）`,
+      });
+    }
     checkPluginImports(undefined);
     return {
       pluginDir,
@@ -980,16 +1029,23 @@ function analyzeSinglePlugin(
     });
   }
 
-  //M 校验 5：若源码导出了 optionalInject，则 contract.entry.optionalInject 必须覆盖它
+  //M 校验 5（G15）：若源码导出了 optionalInject，则 contract.entry.optionalInject 必须与其集合完全相等（防漏报或多报漂移）。
   if (exportedOptionalInject !== undefined) {
     const optDiff = compareStringSets(exportedOptionalInject, contract.entry.optionalInject);
-    if (optDiff.missing.length > 0) {
+    if (!optDiff.equal) {
+      const parts: string[] = [];
+      if (optDiff.missing.length > 0) {
+        parts.push(`缺少 [${optDiff.missing.join(', ')}]`);
+      }
+      if (optDiff.extra.length > 0) {
+        parts.push(`多出 [${optDiff.extra.join(', ')}]`);
+      }
       errors.push({
         pluginDir,
         rule: 'entry-optional-inject-match',
         severity: 'error',
         file: indexPath,
-        message: `contract.entry.optionalInject 漏声明 export const optionalInject 中的 [${optDiff.missing.join(', ')}]`,
+        message: `contract.entry.optionalInject 与 export const optionalInject 不一致：${parts.join('，')}`,
       });
     }
   }

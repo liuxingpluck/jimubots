@@ -89,7 +89,8 @@ export interface BotGenePromptBundle {
   readonly combinedUserAndMemoryText: string;            /** 合并后的 USER + 双层记忆文本（供稳定前缀注入） */
   readonly skillCatalog: string;                         /** 精简技能索引目录文本 */
   readonly companionGuide: string;                       /** 前后台一致陪伴式人格一致性引导词 */
-  readonly stablePrefix: string;                         /** 无变化时严格字节恒定的系统前缀片段 */
+  readonly stablePrefix: string;                         /** 无变化时严格字节恒定的系统前缀片段（含主人私有基因） */
+  readonly publicStablePrefix: string;                   /** 仅含公开人格与技能索引的系统前缀（剔除 USER.md / MEMORY.md） */
   readonly changeNotices: readonly string[];             /** 本轮发生文档变更时的极简提示条目 */
   readonly changes: readonly GeneRevisionChange[];       /** 结构化基因变更溯源记录列表 */
   readonly hasSkills: boolean;                           /** 是否存在至少一项可按需加载的技能或 SKILLS.md */
@@ -680,8 +681,11 @@ export class GenesService extends cordis.Service {
     const hasGeneDocs = loadedDocs.length > 0 || scannedSkills.length > 0;
 
     const prefixBlocks: string[] = [];
+    const publicPrefixBlocks: string[] = [];
     if (soulText.length > 0) {
-      prefixBlocks.push(`[人格基因 SOUL.md]\n${soulText}`);
+      const soulBlock = `[人格基因 SOUL.md]\n${soulText}`;
+      prefixBlocks.push(soulBlock);
+      publicPrefixBlocks.push(soulBlock);
     }
     if (userText.length > 0) {
       prefixBlocks.push(`[用户画像 USER.md]\n${userText}`);
@@ -693,7 +697,9 @@ export class GenesService extends cordis.Service {
       prefixBlocks.push(`[个性化记忆 bots/${cleanBotId}/MEMORY.md]\n${botMemoryText}`);
     }
     if (skillCatalog.length > 0) {
-      prefixBlocks.push(`[技能索引目录 SKILLS]\n${skillCatalog}`);
+      const skillBlock = `[技能索引目录 SKILLS]\n${skillCatalog}`;
+      prefixBlocks.push(skillBlock);
+      publicPrefixBlocks.push(skillBlock);
     }
 
     return {
@@ -707,6 +713,7 @@ export class GenesService extends cordis.Service {
       skillCatalog,
       companionGuide: COMPANION_CONSISTENCY_GUIDE,
       stablePrefix: prefixBlocks.join('\n\n'),
+      publicStablePrefix: publicPrefixBlocks.join('\n\n'),
       changeNotices,
       changes,
       hasSkills,

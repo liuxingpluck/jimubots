@@ -425,9 +425,24 @@ void test.describe('Stage 3: approval 统一审批闸门 + SEC-01 路由防护 +
         assert.equal(listJson.approvals.length, 1);
         const targetId = listJson.approvals[0].id;
 
-        const okRes = await fetch(`${baseUrl}/api/approvals/${targetId}/decide`, {
+        //G P0-a′ 红队守卫：无令牌且无同源 UI 头的本机回环 POST 必须被拒（403 SEC-01），防止子进程 curl 自批。
+        const blockedSelfApproveRes = await fetch(`${baseUrl}/api/approvals/${targetId}/decide`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', connection: 'close' },
+          body: JSON.stringify({ approve: true, note: 'child-process-self-approve' }),
+        });
+        assert.equal(blockedSelfApproveRes.status, 403);
+        await blockedSelfApproveRes.text();
+
+        //M 正例：桌面 UI 同源 Origin + X-JimuBots-UI 请求头可完成本机审批放行。
+        const okRes = await fetch(`${baseUrl}/api/approvals/${targetId}/decide`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            origin: baseUrl,
+            'x-jimubots-ui': '1',
+            connection: 'close',
+          },
           body: JSON.stringify({ approve: true, note: '本机核验放行' }),
         });
         assert.equal(okRes.status, 200);
@@ -439,7 +454,11 @@ void test.describe('Stage 3: approval 统一审批闸门 + SEC-01 路由防护 +
         //G 重复审批同一工单返回 409。
         const dupRes = await fetch(`${baseUrl}/api/approvals/${targetId}/decide`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', connection: 'close' },
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${token}`,
+            connection: 'close',
+          },
           body: JSON.stringify({ approve: false }),
         });
         assert.equal(dupRes.status, 409);
@@ -746,7 +765,8 @@ void test.describe('Stage 3: exec 受控命令执行、SEC-04 防注入与全链
       const sandbox = await createToolsSandbox({
         dataDir: tmpDir,
         configYaml: buildSandboxYaml('proj', 'proj_ws'),
-        withApproval: false,
+        withApproval: true,
+        execAutoApproveWhitelist: true,
         execMaxOutputBytes: 120,
       });
 
@@ -957,7 +977,12 @@ void test.describe('Stage 3: exec 受控命令执行、SEC-04 防注入与全链
 
         const decideRes = await fetch(`${baseUrl}/api/approvals/${pendingId}/decide`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', connection: 'close' },
+          headers: {
+            'content-type': 'application/json',
+            origin: baseUrl,
+            'x-jimubots-ui': '1',
+            connection: 'close',
+          },
           body: JSON.stringify({ approve: true, note: '放行 E2E 测试' }),
         });
         assert.equal(decideRes.status, 200);

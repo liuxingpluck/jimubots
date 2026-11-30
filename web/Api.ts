@@ -600,6 +600,10 @@ function buildAuthorizedHeaders(initHeaders?: HeadersInit, hasJsonBody = false):
   if (savedToken.length > 0 && !requestHeaders.has('authorization')) {
     requestHeaders.set('authorization', `Bearer ${savedToken}`);
   }
+  //M 显式标记桌面/浏览器交互请求头（配合同源 Origin 防护本机子进程无感自批 P0-a′）。
+  if (!requestHeaders.has('x-jimubots-ui')) {
+    requestHeaders.set('x-jimubots-ui', '1');
+  }
   if (hasJsonBody && !requestHeaders.has('content-type')) {
     requestHeaders.set('content-type', 'application/json');
   }

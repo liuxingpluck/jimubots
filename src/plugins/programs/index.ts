@@ -16,6 +16,7 @@ import type { FastifyReply } from 'fastify';
 import type { JimuHttpServer } from '../../Server.ts';
 import * as checks from '../../utils/Checks.ts';
 import type { ProgramItemConfig, ProgramMode, ProgramProbeConfig, ProgramWindowMode } from '../../utils/Checks.ts';
+import * as childEnv from '../../utils/ChildEnv.ts';
 import * as netProxy from '../../utils/NetProxy.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
@@ -111,18 +112,6 @@ const MAX_PERIODIC_HEALTH_FAILURES = 3;
 /** 探活或周期巡检最大并发槽位数。 */
 const MAX_PROBE_CONCURRENCY = 4;
 
-/** 宿主进程中需默认从托管子进程剥离的敏感凭据环境变量命名模式（防止宿主机 AI 密钥、云凭据、连接串或服务令牌意外泄漏）。 */
-const SENSITIVE_HOST_ENV_KEY_RE = new RegExp(
-  [
-    '(?:^|_)(?:API_KEY|SECRET|SECRET_KEY|PRIVATE_KEY|PASSWORD|PASSWD|TOKEN|COOKIE)$',
-    '(?:^|_)CREDENTIAL',
-    '^AWS_SECRET',
-    '^(?:DATABASE|REDIS)_URL$',
-    '^JIMUBOTS_.*TOKEN$',
-  ].join('|'),
-  'iu',
-);
-
 /** 子进程脱敏环境变量构造入参（遵循 `#783`）。 */
 export interface BuildSanitizedChildEnvInput {
   readonly hostEnv?: NodeJS.ProcessEnv;                        /** 宿主原始环境变量（缺省读取 process.env） */
@@ -130,64 +119,26 @@ export interface BuildSanitizedChildEnvInput {
 }
 
 /**
- * 判断环境变量键名是否命中宿主敏感凭据模式（需默认从托管子进程隔离剥离）。
+ * 判断环境变量键名是否不属于白名单宿主基础变量（默认从托管子进程剥离）。
  * @param envKey 环境变量键名。
- * @returns 命中敏感凭据模式返回 true。
+ * @returns 非白名单（需默认剥离）返回 true。
  */
 export function isSensitiveHostEnvKey(envKey: string): boolean {
-  return SENSITIVE_HOST_ENV_KEY_RE.test(envKey);
+  return !childEnv.isAllowedHostEnvKey(envKey);
 }
 
 /**
- * 构造托管子进程脱敏环境变量表：
- * 先从宿主 `hostEnv` 剔除敏感凭据（`*_API_KEY`/`*_TOKEN`/`AWS_SECRET*`/`DATABASE_URL`/`REDIS_URL`/`*_CREDENTIAL*`/`*_COOKIE`），
- * 并在遍历宿主与叠加程序显式 `explicitEnv` 时均执行大小写去重（删旧键再写新键，绝不残留双键）。
+ * 构造托管子进程白名单环境变量表（委托 `src/utils/ChildEnv.ts`）：
+ * 仅从宿主 `hostEnv` 继承安全基础 OS/工具链白名单变量，严格剥离全部 API 密钥、云凭据、SSH_AUTH_SOCK、
+ * 数据库密码与服务令牌，并支持叠加程序配置中显式声明的 `explicitEnv`（同时完成大小写冲突键去重）。
  * @param input 包含可选宿主环境变量与程序显式环境变量的参数对象。
  * @returns 可安全传递给 `child_process.spawn` 的子进程环境变量对象。
  */
 export function buildSanitizedChildEnv(input: BuildSanitizedChildEnvInput = {}): NodeJS.ProcessEnv {
-  const sourceHostEnv = input.hostEnv ?? process.env;
-  const sanitizedEnv: NodeJS.ProcessEnv = {};
-  const lowerToCanonicalKey = new Map<string, string>();
-
-  for (const [envKey, envValue] of Object.entries(sourceHostEnv)) {
-    if (envValue === undefined) {
-      continue;
-    }
-    if (checks.RESERVED_PROTO_KEYS.has(envKey)) {
-      continue;
-    }
-    if (isSensitiveHostEnvKey(envKey)) {
-      continue;
-    }
-    const lowerKey = envKey.toLowerCase();
-    const existingHostKey = lowerToCanonicalKey.get(lowerKey);
-    if (existingHostKey !== undefined && existingHostKey !== envKey) {
-      delete sanitizedEnv[existingHostKey];
-    }
-    sanitizedEnv[envKey] = envValue;
-    lowerToCanonicalKey.set(lowerKey, envKey);
-  }
-
-  if (input.explicitEnv !== undefined) {
-    for (const [explicitKey, explicitValue] of Object.entries(input.explicitEnv)) {
-      if (checks.RESERVED_PROTO_KEYS.has(explicitKey)) {
-        continue;
-      }
-      if (typeof explicitValue !== 'string') {
-        continue;
-      }
-      const lowerExplicitKey = explicitKey.toLowerCase();
-      const existingConflictKey = lowerToCanonicalKey.get(lowerExplicitKey);
-      if (existingConflictKey !== undefined && existingConflictKey !== explicitKey) {
-        delete sanitizedEnv[existingConflictKey];
-      }
-      sanitizedEnv[explicitKey] = explicitValue;
-      lowerToCanonicalKey.set(lowerExplicitKey, explicitKey);
-    }
-  }
-
-  return sanitizedEnv;
+  return childEnv.buildChildEnv({
+    hostEnv: input.hostEnv,
+    explicitEnv: input.explicitEnv,
+  });
 }
 
 /**

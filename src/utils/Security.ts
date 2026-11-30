@@ -155,6 +155,21 @@ export interface ProviderSecretRecord {
   readonly proxy?: string;      /** 可选出站代理配置（inherit / direct / http://127.0.0.1:<port>） */
 }
 
+/** 回环高危审批防子进程自批自定义前端请求头名称（由 web/Api.ts 随浏览器同源 Origin 一并携带）。 */
+export const JIMU_UI_REQUEST_HEADER = 'x-jimubots-ui';
+
+/** 回环高危审批防本机子进程自批守卫入参（遵循 `#783` 单对象入参）。 */
+export interface ExplicitBossApprovalAuthInput {
+  readonly auth: AuthContext;                       /** 当前请求鉴权上下文 */
+  readonly hostHeader: string | undefined;          /** HTTP Host 请求头原文 */
+  readonly originHeader: string | undefined;        /** HTTP Origin 请求头原文 */
+  readonly refererHeader: string | undefined;       /** HTTP Referer 请求头原文 */
+  readonly uiHeader: string | undefined;            /** 前端交互标识请求头（X-JimuBots-UI） */
+  readonly fetchSiteHeader?: string | undefined;    /** 可选 Sec-Fetch-Site 请求头原文 */
+  readonly boundPort: number;                       /** 服务实际监听端口（0 表示无监听套接字的 inject 测试） */
+  readonly allowSyntheticInjectHost?: boolean;      /** 仅在测试注入 MockSocket 环境下放行默认 localhost:80 */
+}
+
 /** 回环 CSRF 与 DNS Rebinding 守卫入参（遵循 `#783` 单对象入参）。 */
 export interface LoopbackTrustInput {
   readonly auth: AuthContext;                      /** 当前请求的鉴权上下文 */
@@ -248,20 +263,24 @@ export function matchExplicitWorkerToken(input: MatchExplicitWorkerTokenInput): 
  * @returns 鉴权结果上下文。
  */
 export function verifyRequestAuth(input: RequestAuthInput): AuthContext {
-  //M 本机回环来源直接免令牌放行（boss_admin，兼容桌面壳子与本机 CLI 无感交互）。
+  const expected = input.configuredToken.trim();
+  const expectedWorker = (input.configuredWorkerToken ?? '').trim();
+  const provided = extractRequestToken(input.authHeader, input.tokenHeader);
+
+  //M 本机回环来源：若显式携带合法主令牌则标为 token_verified，否则以 local_loopback 兼容桌面壳子与本地交互。
   if (isLocalAddress(input.remoteAddress)) {
+    if (expected.length > 0 && provided.length > 0 && constantTimeEqual(provided, expected)) {
+      return { verified: true, isLocal: true, role: 'boss_admin', reason: 'token_verified' };
+    }
     return { verified: true, isLocal: true, role: 'boss_admin', reason: 'local_loopback' };
   }
 
-  const expected = input.configuredToken.trim();
-  const expectedWorker = (input.configuredWorkerToken ?? '').trim();
   //G 远端请求时若服务端主令牌与外部协同令牌均未配置，默认一律拒绝，防止裸奔。
   if (expected.length === 0 && expectedWorker.length === 0) {
     return { verified: false, isLocal: false, role: 'anonymous', reason: 'remote_token_unset' };
   }
 
   //G 远端访问优先恒定时间比对主令牌（boss_admin）。
-  const provided = extractRequestToken(input.authHeader, input.tokenHeader);
   if (provided.length === 0) {
     return { verified: false, isLocal: false, role: 'anonymous', reason: 'invalid_token' };
   }
@@ -1634,6 +1653,72 @@ export function assertLoopbackRequestTrusted(input: LoopbackTrustInput): void {
   if (input.originHeader !== undefined) {
     assertTrustedOriginHeader(input.originHeader, input.boundPort, hostPort, allowInjectHost);
   }
+}
+
+/**
+ * 从 Referer URL 提取规范源（origin），非法 URL 时返回 undefined。
+ * @param refererHeader Referer 请求头原文。
+ * @returns 规范源字符串或 undefined。
+ */
+function extractOriginFromReferer(refererHeader: string | undefined): string | undefined {
+  if (refererHeader === undefined) return undefined;
+
+  const trimmed = refererHeader.trim();
+  if (trimmed.length === 0) return undefined;
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.origin === 'null') return undefined;
+
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * P0-a′ 高危审批防本机子进程自批守卫（SEC-01）：
+ * 1. 先强制 `requireBossAdmin(auth)`（阻断 anonymous 401 及 worker_relay/member/guest 403）；
+ * 2. 若已通过显式主令牌或老板账号会话核验（`auth.reason !== 'local_loopback'`），直接放行；
+ * 3. 若仅依赖本机回环免令牌环境信任（`auth.reason === 'local_loopback'`），严禁无 Origin 的本机 CLI/curl/子进程自批：
+ *    必须同时具备受信任同源 `Origin`（或同源 `Referer`）+ `X-JimuBots-UI: 1` 交互标识头且非跨站 `Sec-Fetch-Site`。
+ * @param input 审批决议鉴权上下文与浏览器/回环来源头信息。
+ */
+export function requireExplicitBossApprovalAuth(input: ExplicitBossApprovalAuthInput): void {
+  requireBossAdmin(input.auth);
+  if (input.auth.reason !== 'local_loopback') return;
+
+  const cleanUiHeader = (input.uiHeader ?? '').trim();
+  if (cleanUiHeader !== '1') {
+    throw new SecurityError(
+      'SEC-01',
+      403,
+      '拒绝未携带显式管理员令牌且缺少桌面 UI 交互头（X-JimuBots-UI）的本机回环审批请求（防子进程自审批）',
+    );
+  }
+
+  if (input.fetchSiteHeader !== undefined) {
+    const cleanFetchSite = input.fetchSiteHeader.trim().toLowerCase();
+    if (cleanFetchSite.length > 0 && cleanFetchSite !== 'same-origin' && cleanFetchSite !== 'none') {
+      throw new SecurityError('SEC-01', 403, `拒绝跨站审批决议请求（Sec-Fetch-Site=${cleanFetchSite}）`);
+    }
+  }
+
+  let effectiveOrigin = input.originHeader;
+  if (effectiveOrigin === undefined || effectiveOrigin.trim().length === 0) {
+    effectiveOrigin = extractOriginFromReferer(input.refererHeader);
+  }
+  if (effectiveOrigin === undefined || effectiveOrigin.trim().length === 0) {
+    throw new SecurityError(
+      'SEC-01',
+      403,
+      '拒绝无显式管理员令牌且无同源 Origin/Referer 的本机回环审批请求（防子进程自审批）',
+    );
+  }
+
+  const allowInjectHost = input.allowSyntheticInjectHost === true;
+  const hostPort = assertLoopbackHostHeader(input.hostHeader, input.boundPort, allowInjectHost);
+  assertTrustedOriginHeader(effectiveOrigin, input.boundPort, hostPort, allowInjectHost);
 }
 
 //======================================================================

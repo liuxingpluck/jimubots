@@ -22,7 +22,7 @@ import type { Tools, ToolSpec } from '../../Tools.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
-import type { ChatAttachment, ReceiveMessageResult } from '../../types/AgentCore.ts';
+import type { ChatAttachment, ReceiveMessageResult, TurnPolicy } from '../../types/AgentCore.ts';
 import type { PluginContract } from '../Contract.ts';
 import * as transportMod from './Transport.ts';
 import type {
@@ -1155,6 +1155,42 @@ function toBotChatAttachments(attachments: readonly FeishuInboundAttachment[]): 
   return converted;
 }
 
+/** 匹配 Windows 盘符绝对路径（如 `F:\aidata\source\file.ts` 或 `C:/Users/boss/a.png`）。 */
+const WINDOWS_ABS_PATH_RE = /\b[A-Za-z]:(?:[\\/][^\\/\s"'<>()|*?`]+)+/gu;
+
+/** 匹配常见 POSIX 宿主机绝对路径（保留前导分隔符且绝不误伤 HTTP/HTTPS URL）。 */
+const POSIX_ABS_PATH_ROOTS = [
+  'Users', 'home', 'tmp', 'var', 'etc', 'opt', 'mnt', 'root', 'srv',
+  'Volumes', 'private', 'data', 'workspace', 'workspaces', 'app', 'usr', 'Library', 'System',
+].join('|');
+const POSIX_ABS_PATH_RE = new RegExp(
+  `(^|[\\s"'([：:，,@])(\\/(?:${POSIX_ABS_PATH_ROOTS})(?:\\/[^\\s"'<>()|*?` + '`]+)+)',
+  'gu',
+);
+
+/**
+ * 脱敏文本中的宿主机绝对路径（仅保留最后一段文件名，防止群聊或非主人回复泄露本机用户名与目录结构，同时完整保留 URL）。
+ * @param text 原始出站文本。
+ * @returns 已隐藏宿主机绝对路径前缀的文本。
+ */
+export function hideLocalPaths(text: string): string {
+  if (text.length === 0) return text;
+
+  const extractBasename = (rawPath: string): string => {
+    const trimmed = rawPath.replace(/[\\/]+$/u, '');
+    const lastSep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+    if (lastSep >= 0 && lastSep + 1 < trimmed.length) return trimmed.slice(lastSep + 1);
+
+    return rawPath;
+  };
+
+  let sanitized = text.replace(WINDOWS_ABS_PATH_RE, (matched) => extractBasename(matched));
+  sanitized = sanitized.replace(POSIX_ABS_PATH_RE, (_full, prefix: string, matchedPath: string) => {
+    return `${prefix}${extractBasename(matchedPath)}`;
+  });
+  return sanitized;
+}
+
 /**
  * 生成安全的飞书前台持久会话 ID（保留 `ses_feishu_` 前缀供渠道识别）。
  * @param sessionSeed 用于生成短哈希摘要的会话键（`chatId` 或 `${appId}::${chatId}`）。
@@ -1221,6 +1257,7 @@ export class FeishuService extends cordis.Service {
   /** `${appId}::${messageId}` -> 正在运行中的入站消息句柄映射。 */
   private readonly activeRunsByMessageId = new Map<string, FeishuActiveRunEntry>();
   private readonly sessionOwnerMap = new Map<string, boolean>();       /** sessionId -> 最新入站发送者是否为老板 */
+  private readonly chatTypeByChat = new Map<string, string>();         /** chatId -> 最近观察到的聊天类型（p2p / group） */
   private feishuToolsRegistered = false;                               /** 是否已向 ctx.tools 注册飞书外发工具 */
   /** 移交下游 Relay 处理中的 Typing 表情回应句柄缓存（供回复送达时撤回）。 */
   private readonly pendingTypingReactions = new Map<
@@ -1542,6 +1579,11 @@ export class FeishuService extends cordis.Service {
     let cleanedText = transportMod.sanitizeFeishuOutboundText(rawText);
     if (cleanedText.length === 0) {
       cleanedText = rawText.trim();
+    }
+    //G Spec #2 (F-15)：对群聊出站回复自动剥离宿主机绝对路径前缀，私聊保持与 S7 一致不受影响。
+    const knownChatType = this.chatTypeByChat.get(cleanChatId) ?? '';
+    if (knownChatType === 'group') {
+      cleanedText = hideLocalPaths(cleanedText);
     }
 
     const targetApp = this.resolveSendTargetApp({
@@ -2004,6 +2046,10 @@ export class FeishuService extends cordis.Service {
         sessionId = this.getOrCreateChatSession(params.effectiveAppId, params.chatId);
       }
 
+      const normalizedChatType = (params.event.message.chat_type ?? '').trim().toLowerCase();
+      if (normalizedChatType.length > 0) {
+        this.chatTypeByChat.set(params.chatId, normalizedChatType);
+      }
       const isOwner = params.senderOpenId.length > 0 && params.appRuntime.ownerOpenIdSet.has(params.senderOpenId);
       this.sessionOwnerMap.set(sessionId, isOwner);
 
@@ -2145,6 +2191,28 @@ export class FeishuService extends cordis.Service {
         if (botAttachments.length > 0) {
           normalizedBotAttachments = botAttachments;
         }
+        let guestScope = `feishu:p2p:${params.senderOpenId || params.chatId}`;
+        if (normalizedChatType === 'group') {
+          guestScope = `feishu:group:${params.chatId}`;
+        }
+        let turnPolicy: TurnPolicy = {
+          role: 'guest',
+          privateContext: false,
+          memoryScopes: [guestScope],
+        };
+        if (isOwner && normalizedChatType !== 'group') {
+          turnPolicy = {
+            role: 'owner',
+            privateContext: true,
+          };
+        }
+        if (isOwner && normalizedChatType === 'group') {
+          turnPolicy = {
+            role: 'owner',
+            privateContext: false,
+            memoryScopes: [`feishu:group:${params.chatId}`],
+          };
+        }
         botResult = await this.ctx.bots.receiveMessage({
           bot: params.targetBotId,
           sessionId,
@@ -2152,6 +2220,7 @@ export class FeishuService extends cordis.Service {
           from: senderTag,
           kind: 'front',
           attachments: normalizedBotAttachments,
+          turnPolicy,
         });
       } catch (botError: unknown) {
         const safeErr = this.sanitizeErrorMessage(botError);

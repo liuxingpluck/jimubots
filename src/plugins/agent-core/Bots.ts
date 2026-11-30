@@ -21,6 +21,8 @@ import type { BotMessageRow, BotSessionRow } from './BotsSchema.ts';
 import * as genesMod from './Genes.ts';
 import type { BotGenePromptBundle } from './Genes.ts';
 import * as harnessPromptMod from './HarnessPrompt.ts';
+import * as turnPolicyMod from './TurnPolicy.ts';
+import type { TurnPolicy } from './TurnPolicy.ts';
 import type {} from '../collab/Relay.ts';
 import type { TraceEventItem, TraceRecordPayload, TraceService } from '../trace/index.ts';
 
@@ -258,6 +260,7 @@ export interface ReceiveMessageInput {
   readonly traceEnabled?: boolean;                     /** 可选新建会话时直接持久化开启本会话调试录制 */
   readonly owner?: SessionOwnerMeta;                   /** 仅由服务端依据 requestAuth 注入的只读新建会话归属信息 */
   readonly actor?: security.AuthContext;               /** 可选服务端调用者鉴权上下文（P0-1 服务层归属与工作区白名单纵深防御） */
+  readonly turnPolicy?: TurnPolicy;                    /** 可选单轮安全隔离策略（非主人访客/非受信群边界控制） */
 }
 
 /** 更新单会话持久调试录制开关入参（单对象入参 `#783`）。 */
@@ -1944,6 +1947,7 @@ export class BotsService extends cordis.Service {
   private readonly forkedSessionIds = new Set<string>();                             /** 已知分叉或派生会话 ID 集合（控制工具可见性） */
   private readonly activeDebugSessions = new Set<string>();                          /** 本轮开启行内全链路调试追踪的活跃会话集合 */
   private readonly activeTurnChannels = new Map<string, MessageChannel>();           /** 本轮执行中的入站渠道标识映射 */
+  private readonly activeTurnPolicies = new Map<string, TurnPolicy>();               /** 本轮生效的单轮安全隔离策略映射 */
   private readonly activeGuestPeerSessions = new Set<string>();                      /** 本轮处于 PeerApi 访客物理隔离沙箱的会话集合 */
   private readonly activeGuestRawPrompts = new Map<string, string>();                /** 访客会话原始机器人系统词 */
   private readonly botManagedFallbackSessions = new Set<string>();                   /** 由 Bot 同步过 fallbackModels 的会话 */
@@ -2043,6 +2047,9 @@ export class BotsService extends cordis.Service {
         }
 
         //M 1. 加载或复用本轮磁盘基因包（USER.md / 公共与个性 MEMORY.md / SOUL.md / SKILLS），缺失时优雅降级。
+        const turnPolicy = this.activeTurnPolicies.get(sid) ?? turnPolicyMod.readSessionTurnPolicy(req.session);
+        const allowPrivateContext = turnPolicy === undefined || turnPolicy.privateContext;
+        const isGuestTurnPolicy = turnPolicy?.role === 'guest';
         const genesSvc = genesMod.mountGenes({ ctx: this.ctx });
         let geneBundle = this.turnGeneBundles.get(sid);
         if (geneBundle === undefined) {
@@ -2096,9 +2103,20 @@ export class BotsService extends cordis.Service {
         }
         const combinedSoulText = soulSections.join('\n\n');
 
+        let visibleChangeNotices: readonly string[] = geneBundle.changeNotices;
+        let effectiveUserAndMemoryText = geneBundle.combinedUserAndMemoryText;
+        let effectiveGenePrefix = geneBundle.stablePrefix;
+        if (!allowPrivateContext) {
+          visibleChangeNotices = geneBundle.changeNotices.filter(
+            (noticeText) => !turnPolicyMod.isPrivateGeneNotice(noticeText),
+          );
+          effectiveUserAndMemoryText = '';
+          effectiveGenePrefix = geneBundle.publicStablePrefix;
+        }
+
         const contextFitSvc = this.ctx.get('contextFit');
         if (contextFitSvc !== undefined) {
-          const dynamicTailBlocks = geneBundle.changeNotices.map((noticeText, idx) => ({
+          const dynamicTailBlocks = visibleChangeNotices.map((noticeText, idx) => ({
             id: `gene_change_${String(idx + 1)}`,
             source: 'genes',
             content: noticeText,
@@ -2108,7 +2126,7 @@ export class BotsService extends cordis.Service {
             sessionMeta: req.session.row.meta,
             harnessBasePrompt: harnessBasePromptText,
             soulText: combinedSoulText,
-            userText: geneBundle.combinedUserAndMemoryText,
+            userText: effectiveUserAndMemoryText,
             skillCatalog: geneBundle.skillCatalog,
             tools: req.tools,
             dynamicTailBlocks,
@@ -2128,13 +2146,13 @@ export class BotsService extends cordis.Service {
           if (effectiveBotPromptText.length > 0 && !req.system.includes(effectiveBotPromptText)) {
             req.system.push(effectiveBotPromptText);
           }
-          if (geneBundle.stablePrefix.length > 0 && !req.system.includes(geneBundle.stablePrefix)) {
-            req.system.push(geneBundle.stablePrefix);
+          if (effectiveGenePrefix.length > 0 && !req.system.includes(effectiveGenePrefix)) {
+            req.system.push(effectiveGenePrefix);
           }
           if (includeCompanionGuide && !req.system.includes(geneBundle.companionGuide)) {
             req.system.push(geneBundle.companionGuide);
           }
-          for (const notice of geneBundle.changeNotices) {
+          for (const notice of visibleChangeNotices) {
             if (!req.system.includes(notice)) {
               req.system.push(notice);
             }
@@ -2194,6 +2212,10 @@ export class BotsService extends cordis.Service {
             req.tools.splice(loadSkillIdx, 1);
           }
         }
+        //G Spec #2 P0：非主人 guest 轮次剥离所有高危/主人工具（如 run_command、write_file、send_desktop_notify、memory_invalidate 等）。
+        if (isGuestTurnPolicy) {
+          turnPolicyMod.filterToolsForTurnPolicy({ tools: req.tools, policy: turnPolicy });
+        }
 
         if (req.session.row.kind === 'front') {
           const wasClamped = guardFrontSessionMeta(req.session.row.meta);
@@ -2237,13 +2259,20 @@ export class BotsService extends cordis.Service {
           if (currentWs.length === 0) {
             currentWs = 'default';
           }
-          const allWorkspaces = this.ctx.workspaces.listWorkspaces().map((ws) => ws.name);
-          runtimeLines.push(
-            `- 已绑定当前工作区：${currentWs}（已绑定该工作区，调用 read_file/write_file/list_dir/search_files `
-              + '文件工具时只需传工作区内相对路径，如 "index.html"、"docs/readme.md"，严禁传绝对路径或盘符；'
-              + `全部已登记工作区：${allWorkspaces.join(', ')}；可随时用 list_workspaces 查看、`
-              + 'create_workspace 创建并自动绑定、use_workspace 切换，或显式传 workspace 参数指定）',
-          );
+          if (isGuestTurnPolicy) {
+            runtimeLines.push(
+              '- 当前权限边界：非主人访客模式（仅限只读问答与当前作用域记忆检索，严禁泄露宿主机路径、主人私有画像或执行本机命令/文件操作）',
+            );
+          }
+          if (!isGuestTurnPolicy) {
+            const allWorkspaces = this.ctx.workspaces.listWorkspaces().map((ws) => ws.name);
+            runtimeLines.push(
+              `- 已绑定当前工作区：${currentWs}（已绑定该工作区，调用 read_file/write_file/list_dir/search_files `
+                + '文件工具时只需传工作区内相对路径，如 "index.html"、"docs/readme.md"，严禁传绝对路径或盘符；'
+                + `全部已登记工作区：${allWorkspaces.join(', ')}；可随时用 list_workspaces 查看、`
+                + 'create_workspace 创建并自动绑定、use_workspace 切换，或显式传 workspace 参数指定）',
+            );
+          }
 
           const activeTurnChannel = this.activeTurnChannels.get(sid);
           if (isFeishuSessionId(sid) || activeTurnChannel === 'feishu') {
@@ -2315,13 +2344,23 @@ export class BotsService extends cordis.Service {
       }
     });
 
-    //G 关口三：对 PeerApi 访客会话强制拒绝全部工具调用，零权限执行 exec / write_file / create_workspace / feishu_send_file 等。
+    //G 关口三：对 PeerApi 访客会话及飞书非主人 guest 轮次强制拒绝越权工具调用（纵深防御，阻断模型幻觉直调）。
     ctx.on(
       'session/before-tool',
       (gate) => {
         if (gate.session.row.kind === 'guest' || this.activeGuestPeerSessions.has(gate.session.row.id)) {
           gate.stop = undefined;
           gate.deny = '访客客服会话禁止调用任何系统工具';
+          return;
+        }
+        const activePolicy =
+          this.activeTurnPolicies.get(gate.session.row.id) ?? turnPolicyMod.readSessionTurnPolicy(gate.session);
+        if (
+          activePolicy !== undefined
+          && !turnPolicyMod.isToolAllowedByTurnPolicy({ toolName: gate.call.name, policy: activePolicy })
+        ) {
+          gate.stop = undefined;
+          gate.deny = `非主人访客轮次禁止调用受限工具：${gate.call.name}`;
         }
       },
       { prepend: true },
@@ -2581,6 +2620,7 @@ export class BotsService extends cordis.Service {
         attachments: normalizedAttachments,           /** 已校验的本轮附件列表 */
         traceEnabled: input.traceEnabled,             /** 可选新建会话时直接持久化开启调试录制 */
         owner: input.owner,                           /** 服务端依据 requestAuth 注入的只读新建会话归属信息 */
+        turnPolicy: input.turnPolicy,                 /** 可选单轮安全隔离策略 */
       });
     });
   }
@@ -4195,6 +4235,7 @@ export class BotsService extends cordis.Service {
     readonly attachments: readonly ChatAttachment[];     /** 已校验的本轮附件列表 */
     readonly traceEnabled?: boolean;                     /** 可选新建会话时写入 meta.traceEnabled 并同步开启录制 */
     readonly owner?: SessionOwnerMeta;                   /** 可选服务端依据 requestAuth 注入的只读归属元信息 */
+    readonly turnPolicy?: TurnPolicy;                    /** 可选单轮安全隔离策略 */
   }): Promise<ReceiveMessageResult> {
     const existingStored = await this.getSession(params.sessionId);
     let effectiveKind: BotSessionKind = normalizeSessionKind(params.requestedKind, 'front');
@@ -4327,6 +4368,10 @@ export class BotsService extends cordis.Service {
     }
     this.activeTurnChannels.set(session.row.id, messageChannel);
     this.activeTurnBotIds.set(session.row.id, params.bot.id);
+    if (params.turnPolicy !== undefined) {
+      this.activeTurnPolicies.set(session.row.id, params.turnPolicy);
+      session.setMeta('turnPolicy', params.turnPolicy);
+    }
     const genesSvc = genesMod.mountGenes({ ctx: this.ctx });
     this.turnGeneBundles.set(session.row.id, genesSvc.loadBotGenes({ botId: params.bot.id }));
 
@@ -4394,6 +4439,7 @@ export class BotsService extends cordis.Service {
         session.row.state = 'idle';
       }
       const finalRow = await session.run();
+      delete session.row.meta.turnPolicy;
       const turnMessages = session.messages.slice(turnStartIndex);
       const toolRecords = extractToolRecords(turnMessages);
       const doneAt = Date.now();
@@ -4518,6 +4564,7 @@ export class BotsService extends cordis.Service {
         channel: messageChannel,          /** 本轮消息来源渠道标识 */
       };
     } catch (error: unknown) {
+      delete session.row.meta.turnPolicy;
       //G 异常兜底：即使关口钩子强抛未捕获错误，也要在事务内合并最新 traceEnabled 后原子回写 failed，避免永久卡死。
       const errSummary = sessionHelpers.getErrorSummary(error);
       session.row.reply = errSummary;
@@ -4579,6 +4626,8 @@ export class BotsService extends cordis.Service {
       this.activeDebugSessions.delete(session.row.id);
       this.turnDebugSnapshots.delete(session.row.id);
       this.activeTurnChannels.delete(session.row.id);
+      this.activeTurnPolicies.delete(session.row.id);
+      delete session.row.meta.turnPolicy;
       this.activeTurnBotIds.delete(session.row.id);
       this.turnGeneBundles.delete(session.row.id);
       this.sessionPrompts.delete(session.row.id);

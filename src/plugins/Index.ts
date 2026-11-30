@@ -88,6 +88,7 @@ function registerTierContracts(
 registerTierContracts(CANONICAL_PLUGINS, 'canonical');
 registerTierContracts(EXTENSION_PLUGINS, 'extension');
 registerTierContracts(TEST_HELPER_PLUGINS, 'test');
+pluginContractRegistry.sealPluginContractRegistry();
 
 /** Cordis 服务名到所属正式插件名数组的依赖反查表。 */
 const SERVICE_TO_PLUGINS = new Map<string, readonly string[]>([
@@ -136,37 +137,36 @@ export function getPlugin(pluginName: string): BuiltinPluginModule | undefined {
   return TEST_HELPER_PLUGINS.get(pluginName);
 }
 
-/**
- * 依据插件声明的 inject 与 optionalInject 依赖关系做拓扑排序，确保被依赖服务先挂载就绪（保序去重）。
- * @param rawPluginNames 配置中声明的插件名称列表。
- * @returns 按依赖顺序排列的插件名列表。
- */
-export function sortPluginsByDependencies(rawPluginNames: readonly string[]): string[] {
-  const selectedPluginSet = new Set(rawPluginNames);    //M 仅对本次启用集合内的依赖做排序
-  const visitedPluginSet = new Set<string>();           //M 已完成拓扑归档的插件集合（保序去重）
-  const visitingPluginSet = new Set<string>();          //M 当前 DFS 递归栈（用于拦截环依赖）
-  const orderedPluginNames: string[] = [];              //M 最终按依赖先后排列的插件名列表
+/** 拓扑依赖图排序单对象入参（遵循 `#783` 规范，便于运行期与单元测试复用环检测）。 */
+export interface SortPluginDependencyGraphInput {
+  readonly pluginNames: readonly string[];                                  /** 待排序插件名称列表 */
+  readonly resolveDepPlugins: (pluginName: string) => readonly string[];    /** 返回目标插件直接依赖的前置插件名集合 */
+}
 
-  //M 深度优先遍历强依赖与可选协同服务对应的所属插件，确保所有命中的前置依赖先于当前插件入列。
+/**
+ * 对任意插件依赖图执行深度优先拓扑排序（保序去重），一旦检测到依赖环立即显式抛错（G18/G13）。
+ * @param input 待排序插件列表与依赖解析回调。
+ * @returns 按前置依赖优先排列的插件名列表。
+ */
+export function sortPluginDependencyGraph(input: SortPluginDependencyGraphInput): string[] {
+  const selectedPluginSet = new Set(input.pluginNames);    //M 仅对本次启用集合内的依赖做排序
+  const visitedPluginSet = new Set<string>();              //M 已完成拓扑归档的插件集合（保序去重）
+  const visitingPluginSet = new Set<string>();             //M 当前 DFS 递归栈（用于精准检测并抛出依赖环）
+  const orderedPluginNames: string[] = [];                 //M 最终按依赖先后排列的插件名列表
+
   const visitPlugin = (pluginName: string): void => {
-    if (visitedPluginSet.has(pluginName) || visitingPluginSet.has(pluginName)) return;
+    if (visitedPluginSet.has(pluginName)) return;
+
+    if (visitingPluginSet.has(pluginName)) {
+      const cycleChain = [...visitingPluginSet, pluginName].join(' -> ');
+      throw new Error(`[contract] 检测到插件依赖环：${cycleChain}`);
+    }
 
     visitingPluginSet.add(pluginName);
-    const pluginModule = getPlugin(pluginName);
-    const declaredDepServices: string[] = [
-      ...(pluginModule?.inject ?? []),
-      ...(pluginModule?.optionalInject ?? []),
-    ];
-    for (const depServiceName of declaredDepServices) {
-      const candidatePluginNames = SERVICE_TO_PLUGINS.get(depServiceName);
-      if (candidatePluginNames === undefined) {
-        continue;
-      }
-      //M 先查用户启用集合中命中哪一个前置插件，再沿依赖 DAG 提前递归挂载。
-      for (const candidatePluginName of candidatePluginNames) {
-        if (selectedPluginSet.has(candidatePluginName)) {
-          visitPlugin(candidatePluginName);
-        }
+    const depPlugins = input.resolveDepPlugins(pluginName);
+    for (const depPluginName of depPlugins) {
+      if (selectedPluginSet.has(depPluginName)) {
+        visitPlugin(depPluginName);
       }
     }
     visitingPluginSet.delete(pluginName);
@@ -174,10 +174,39 @@ export function sortPluginsByDependencies(rawPluginNames: readonly string[]): st
     orderedPluginNames.push(pluginName);
   };
 
-  for (const pluginName of rawPluginNames) {
+  for (const pluginName of input.pluginNames) {
     visitPlugin(pluginName);
   }
   return orderedPluginNames;
+}
+
+/**
+ * 依据插件声明的 inject 与 optionalInject 依赖关系做拓扑排序，确保被依赖服务先挂载就绪（保序去重，遇环立即抛错）。
+ * @param rawPluginNames 配置中声明的插件名称列表。
+ * @returns 按依赖顺序排列的插件名列表。
+ */
+export function sortPluginsByDependencies(rawPluginNames: readonly string[]): string[] {
+  return sortPluginDependencyGraph({
+    pluginNames: rawPluginNames,
+    resolveDepPlugins: (pluginName) => {
+      const pluginModule = getPlugin(pluginName);
+      const declaredDepServices: string[] = [
+        ...(pluginModule?.inject ?? []),
+        ...(pluginModule?.optionalInject ?? []),
+      ];
+      const depPlugins: string[] = [];
+      for (const depServiceName of declaredDepServices) {
+        const candidatePluginNames = SERVICE_TO_PLUGINS.get(depServiceName);
+        if (candidatePluginNames === undefined) {
+          continue;
+        }
+        for (const candidatePluginName of candidatePluginNames) {
+          depPlugins.push(candidatePluginName);
+        }
+      }
+      return depPlugins;
+    },
+  });
 }
 
 /**

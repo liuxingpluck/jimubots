@@ -180,6 +180,18 @@ function parseApprovalConfig(rawConfig: unknown): ApprovalRuntimeConfig {
 }
 
 /**
+ * 安全提取单值 HTTP 请求头字符串（数组取首项）。
+ * @param rawHeader Fastify 原始请求头值。
+ * @returns 归一化字符串或 undefined。
+ */
+function readHeaderString(rawHeader: string | readonly string[] | undefined): string | undefined {
+  if (typeof rawHeader === 'string') return rawHeader;
+  if (Array.isArray(rawHeader) && typeof rawHeader[0] === 'string') return rawHeader[0];
+
+  return undefined;
+}
+
+/**
  * 统一审批闸门与工单管理服务（Cordis Service: approval）。
  */
 export class ApprovalService extends cordis.Service {
@@ -441,9 +453,9 @@ export class ApprovalService extends cordis.Service {
   registerRoutes(server: JimuHttpServer): void {
     const app = server.getFastify();
 
-    //M GET /api/approvals：列出审批工单（强制 SEC-01 requireVerified 鉴权）。
+    //M GET /api/approvals：列出审批工单（P0-a′ 收紧为 boss_admin，防止 member/guest/worker_relay 窥探待审命令详情）。
     app.get('/api/approvals', async (req) => {
-      security.requireVerified(server.getRequestAuth(req));
+      security.requireBossAdmin(server.getRequestAuth(req));
       let statusFilter: ApprovalStatus | undefined;
       if (checks.isRecord(req.query) && typeof req.query.status === 'string') {
         const rawStatus = req.query.status.trim();
@@ -461,11 +473,21 @@ export class ApprovalService extends cordis.Service {
       };
     });
 
-    //M POST /api/approvals/:id/decide：提交审批决议（强制 SEC-01 requireVerified + decideApproval）。
+    //M POST /api/approvals/:id/decide：提交审批决议（P0-a′ 强校验显式管理员凭据或同源 UI 交互头，阻断本机子进程自批）。
     app.post<{ Params: { id: string } }>('/api/approvals/:id/decide', async (req) => {
       const auth = server.getRequestAuth(req);
-      //G 入口首先强制核验身份，阻断未鉴权请求借参数探测工单号或伪造 trustedIp 自批。
-      security.requireVerified(auth);
+      const boundPort = server.getPort();
+      //G 入口首先强制执行防子进程自批守卫，阻断无显式令牌且无同源浏览器头信息的回环 POST。
+      security.requireExplicitBossApprovalAuth({
+        auth,
+        hostHeader: readHeaderString(req.headers.host),
+        originHeader: readHeaderString(req.headers.origin),
+        refererHeader: readHeaderString(req.headers.referer),
+        uiHeader: readHeaderString(req.headers[security.JIMU_UI_REQUEST_HEADER]),
+        fetchSiteHeader: readHeaderString(req.headers['sec-fetch-site']),
+        boundPort,
+        allowSyntheticInjectHost: boundPort === 0,
+      });
 
       if (!checks.isRecord(req.body)) {
         throw new ApprovalHttpError(400, 'invalid_body', '请求体必须为 JSON 对象');

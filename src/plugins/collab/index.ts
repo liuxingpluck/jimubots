@@ -43,7 +43,7 @@ export const contract = {
   entry: {
     function: 'apply',
     inject,
-    optionalInject: ['workspaces', 'bots', 'modelPi', 'tasks', 'tools', 'feishu'],
+    optionalInject,
     coreServices: ['resources', 'sessions', 'tools'],
   },
   reads: {

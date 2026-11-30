@@ -23,13 +23,13 @@ export interface UserRow {
   readonly updatedAt: number;                /** 账号最近更新毫秒时间戳 */
 }
 
-/** auth_sessions 表强类型物理行记录（JS 属性映射）。 */
+/** auth_sessions 表强类型物理行记录（JS 属性映射，与 auth/Schema.ts 严格对齐）。 */
 export interface AuthSessionRow {
-  readonly id: string;                  /** 认证会话主键 ID */
-  readonly userId: string;              /** 关联账号主键 ID */
-  readonly tokenSha256: string;         /** 会话令牌 SHA-256 十六进制摘要 */
-  readonly userAgent: string;           /** 客户端 User-Agent 截断摘要 */
-  readonly expiresAt: number;           /** 会话过期毫秒时间戳 */
-  readonly revokedAt: number | null;    /** 主动吊销毫秒时间戳（未吊销为 null） */
-  readonly createdAt: number;           /** 创建毫秒时间戳 */
+  readonly tokenHash: string;     /** 会话令牌 SHA-256 十六进制摘要（主键，不落明文令牌） */
+  readonly userId: string;        /** 关联账号主键 ID */
+  readonly role: string;          /** 会话签发或同步时的账号角色 */
+  readonly expiresAt: number;     /** 会话过期毫秒时间戳 */
+  readonly createdAt: number;     /** 会话创建毫秒时间戳 */
+  readonly lastUsedAt: number;    /** 会话最近使用毫秒时间戳 */
+  readonly userAgent: string;     /** 登录客户端 User-Agent 摘要 */
 }

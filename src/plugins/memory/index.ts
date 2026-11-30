@@ -9,6 +9,8 @@
 import * as crypto from 'node:crypto';
 import * as cordis from 'cordis';
 import type { JimuHttpServer } from '../../Server.ts';
+import type { Session } from '../../Sessions.ts';
+import type { TurnPolicy } from '../../types/AgentCore.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
@@ -2297,8 +2299,12 @@ export class MemoryService extends cordis.Service {
       },
       requiredParams: ['content'],
       sessionKinds: ['front', 'work', 'background'],
-      /** 执行 memory_put 工具调用，入库前强制过 SEC-02 脱敏。 */
+      /** 执行 memory_put 工具调用，入库前强制过 SEC-02 脱敏，并拦截非主人 guest 写入。 */
       run: async (args, session) => {
+        const turnPolicy = readMemoryTurnPolicy(session);
+        if (turnPolicy !== undefined && turnPolicy.role === 'guest') {
+          throw new security.SecurityError('SEC-01', 403, '非主人访客轮次禁止写入长期记忆');
+        }
         if (typeof args.content !== 'string') {
           throw new Error('参数 content 必须为字符串');
         }
@@ -2368,8 +2374,9 @@ export class MemoryService extends cordis.Service {
       },
       requiredParams: [],
       sessionKinds: ['front', 'work', 'background'],
-      /** 执行 memory_search 工具调用。 */
-      run: async (args) => {
+      /** 执行 memory_search 工具调用（受 TurnPolicy memoryScopes 强制约束，禁止 guest 越权全局搜索）。 */
+      run: async (args, session) => {
+        const turnPolicy = readMemoryTurnPolicy(session);
         let query: string | undefined;
         if (args.query !== undefined) {
           if (typeof args.query !== 'string') {
@@ -2384,7 +2391,19 @@ export class MemoryService extends cordis.Service {
             throw new Error('参数 scope 必须为字符串');
           }
           if (args.scope.trim().length > 0) {
-            scope = args.scope;
+            scope = args.scope.trim();
+          }
+        }
+
+        if (turnPolicy !== undefined) {
+          const allowedScopes = turnPolicy.memoryScopes ?? [];
+          if (allowedScopes.length > 0) {
+            if (scope === undefined || !allowedScopes.includes(scope)) {
+              scope = allowedScopes[0];
+            }
+          }
+          if (allowedScopes.length === 0 && (turnPolicy.role === 'guest' || !turnPolicy.privateContext)) {
+            throw new security.SecurityError('SEC-01', 403, '当前隔离轮次未授权记忆检索作用域，禁止全局搜索');
           }
         }
 
@@ -2452,8 +2471,12 @@ export class MemoryService extends cordis.Service {
       },
       requiredParams: ['docId'],
       sessionKinds: ['front', 'work', 'background'],
-      /** 执行 memory_invalidate 工具调用。 */
-      run: async (args) => {
+      /** 执行 memory_invalidate 工具调用（严禁非主人 guest 删除或失效主人记忆）。 */
+      run: async (args, session) => {
+        const turnPolicy = readMemoryTurnPolicy(session);
+        if (turnPolicy !== undefined && turnPolicy.role === 'guest') {
+          throw new security.SecurityError('SEC-01', 403, '非主人访客轮次禁止失效或删除长期记忆');
+        }
         if (typeof args.docId !== 'string' || args.docId.trim().length === 0) {
           throw new Error('参数 docId 必须为非空字符串');
         }
@@ -2477,6 +2500,33 @@ export class MemoryService extends cordis.Service {
       },
     });
   }
+}
+
+/**
+ * 从会话扩展元数据安全读取单轮 `TurnPolicy` 隔离策略（用于非主人/非受信群记忆权限与 scope 强制约束）。
+ * @param session 当前工具调用所属会话实例。
+ * @returns 校验通过的 `TurnPolicy` 对象或 undefined。
+ */
+function readMemoryTurnPolicy(session: Session): TurnPolicy | undefined {
+  const raw = session.getMeta<unknown>('turnPolicy');
+  if (!checks.isRecord(raw)) return undefined;
+  if (raw.role !== 'owner' && raw.role !== 'guest') return undefined;
+  if (typeof raw.privateContext !== 'boolean') return undefined;
+
+  let memoryScopes: string[] | undefined;
+  if (Array.isArray(raw.memoryScopes)) {
+    memoryScopes = [];
+    for (const entry of raw.memoryScopes) {
+      if (typeof entry === 'string' && entry.trim().length > 0) {
+        memoryScopes.push(entry.trim());
+      }
+    }
+  }
+  return {
+    role: raw.role,
+    privateContext: raw.privateContext,
+    ...(memoryScopes !== undefined && { memoryScopes }),
+  };
 }
 
 /**

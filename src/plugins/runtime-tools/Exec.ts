@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import * as cordis from 'cordis';
 import type { Session } from '../../Sessions.ts';
 import * as checks from '../../utils/Checks.ts';
+import * as childEnv from '../../utils/ChildEnv.ts';
 import * as security from '../../utils/Security.ts';
 import type { ApprovalService } from '../security-gate/Approval.ts';
 import type { WorkspaceInfo } from './Workspaces.ts';
@@ -48,7 +49,6 @@ export interface RunCommandInput {
   readonly workspace?: string;       /** 可选目标工作区名（省略时用当前活跃工作区或 default） */
   readonly command: string;          /** 待执行的项目自检白名单命令 */
   readonly timeoutMs?: number;       /** 可选命令执行超时毫秒数 */
-  readonly preApproved?: boolean;    /** 是否已在外部通过预批（仍须过 SEC-04 校验） */
   readonly signal?: AbortSignal;     /** 可选外部中止信号 */
 }
 
@@ -172,21 +172,6 @@ function getSessionBotId(session: Session): string {
   if (typeof metaBotId === 'string' && metaBotId.trim().length > 0) return metaBotId.trim();
 
   return '';
-}
-
-/**
- * 判断会话元数据是否已记录该白名单命令的预批声明。
- * @param session 会话实例。
- * @param validatedCommand 已通过 SEC-04 校验的标准命令文本。
- * @returns 已预批返回 true。
- */
-function isSessionCommandPreApproved(session: Session, validatedCommand: string): boolean {
-  if (session.getMeta('preApproved') === true) return true;
-
-  const preApprovedList = session.getMeta('preApprovedCommands');
-  if (!Array.isArray(preApprovedList)) return false;
-
-  return preApprovedList.some((entry) => typeof entry === 'string' && entry.trim() === validatedCommand);
 }
 
 /**
@@ -413,14 +398,13 @@ export class ExecService extends cordis.Service {
       timeoutMs = Math.min(Math.floor(input.timeoutMs), MAX_EXEC_TIMEOUT_MS);
     }
 
-    //M 若挂载了 approval 服务且命令未获预批，先经过 SEC-01 审批关口。
+    //G P0-b SEC-01 强门控（fail-closed）：approval 服务未挂载即拒绝执行，并彻底废除 session.meta.preApproved 旁路。
     const approvalService = this.getApprovalService();
-    const isPreApproved =
-      input.preApproved === true
-      || this.autoApproveWhitelist
-      || isSessionCommandPreApproved(input.session, validatedCommand);
+    if (approvalService === undefined) {
+      throw new security.SecurityError('SEC-01', 503, 'approval 审批服务未挂载，拒绝执行 run_command');
+    }
 
-    if (!isPreApproved && approvalService !== undefined) {
+    if (!this.autoApproveWhitelist) {
       const approvalDecision = await approvalService.requestApproval({
         kind: 'run_command',
         summary: `执行项目检查命令：${validatedCommand}`,
@@ -538,8 +522,14 @@ export class ExecService extends cordis.Service {
     return new Promise<ExecCommandResult>((resolve, reject) => {
       let child: childProcess.ChildProcess;
       try {
+        //G P0-b 强制通过白名单 ChildEnv 隔离宿主密钥/凭据环境变量，杜绝子进程继承 process.env。
+        const sanitizedEnv = childEnv.buildChildEnv({
+          hostEnv: process.env,
+          forcedEnv: childEnv.EXEC_FORCED_CHILD_ENV,
+        });
         child = childProcess.spawn(params.executable, [...params.args], {
           cwd: params.cwd,                           /** 锁死 realpath(workspaceRoot) */
+          env: sanitizedEnv,                         /** 严格白名单子进程环境变量 */
           shell: false,                              /** 严禁启动 shell 解析防止注入 */
           detached: process.platform !== 'win32',    /** POSIX 独立进程组便于整组强杀 */
           windowsHide: true,                         /** Windows 下隐藏控制台黑框 */

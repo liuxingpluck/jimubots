@@ -471,6 +471,7 @@ void test.describe('v0.8.037 Track A：CTList 全文检索、Auth 异步 scrypt�
     //M 3a. 纯函数单元测试覆盖全量敏感键名模式与显式 env 放行/覆盖。
     const mockHostEnv: NodeJS.ProcessEnv = {
       PATH: '/usr/bin',
+      NODE_ENV: 'production',
       SAFE_RUNTIME_MODE: 'production',
       OPENAI_API_KEY: 'sk-host-secret-openai',
       ANTHROPIC_API_KEY: 'sk-ant-host',
@@ -492,7 +493,8 @@ void test.describe('v0.8.037 Track A：CTList 全文检索、Auth 异步 scrypt�
       },
     });
     assert.equal(sanitized.PATH, '/usr/bin');
-    assert.equal(sanitized.SAFE_RUNTIME_MODE, 'production');
+    assert.equal(sanitized.NODE_ENV, 'production');
+    assert.equal(sanitized.SAFE_RUNTIME_MODE, undefined, 'P0-b 严格白名单不应继承未登记的任意宿主环境变量');
     assert.equal(sanitized.OPENAI_API_KEY, 'sk-child-explicit-override', '程序显式声明的 env 必须放行');
     assert.equal(sanitized.CHILD_EXPLICIT_VAR, 'allowed-value');
     assert.equal(sanitized.ANTHROPIC_API_KEY, undefined);
