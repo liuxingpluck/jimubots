@@ -398,8 +398,9 @@ body,
   color: var(--jb-text-primary);
 }
 
-/* Tauri 无边框一体化自绘顶栏（38px，随四主题无缝融合） */
+/* Tauri 无边框一体化自绘顶栏（38px，随四主题无缝融合；始终置顶于抽屉/弹窗之上确保任意缩放可拖拽） */
 .jb-titlebar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -409,10 +410,37 @@ body,
   background: var(--jb-bg-topbar);
   border-bottom: none;
   color: var(--jb-text-primary);
-  z-index: 50;
+  z-index: 1100;
   user-select: none;
   min-width: 0;
   overflow: hidden;
+}
+
+/* 无边框原生顶栏生效时，所有 AntD 抽屉与弹窗遮罩一律从 38px 顶栏下方起算，彻底杜绝缩窗后抽屉盖住标题栏导致无法拖拽 */
+html[data-native-titlebar="true"] .ant-drawer {
+  top: 38px !important;
+  height: calc(100% - 38px) !important;
+}
+
+html[data-native-titlebar="true"] .ant-modal-mask,
+html[data-native-titlebar="true"] .ant-modal-wrap {
+  top: 38px !important;
+}
+
+@media (max-width: 760px) {
+  .jb-titlebar {
+    gap: 6px;
+    padding-left: 8px;
+  }
+
+  .jb-titlebar__ver,
+  .jb-titlebar__health {
+    display: none;
+  }
+
+  .jb-titlebar__spacer {
+    min-width: 24px;
+  }
 }
 
 .jb-titlebar__left {

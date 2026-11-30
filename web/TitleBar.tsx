@@ -447,6 +447,11 @@ export function TitleBar(props: TitleBarProps): react.JSX.Element | null {
   react.useEffect(() => {
     if (!isMainNative) return;
 
+    //M 标记宿主正运行无边框原生顶栏，供全局 CSS 将 AntD Drawer/Modal 锚定在 38px 顶栏下方，确保任意缩放下标题栏永不被遮挡且始终可拖拽。
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.nativeTitlebar = 'true';
+    }
+
     let cancelled = false;
     let cleanupResize: (() => void) | undefined;
 
@@ -473,6 +478,9 @@ export function TitleBar(props: TitleBarProps): react.JSX.Element | null {
     return () => {
       cancelled = true;
       cleanupResize?.();
+      if (typeof document !== 'undefined') {
+        delete document.documentElement.dataset.nativeTitlebar;
+      }
     };
   }, [isMainNative]);
 
