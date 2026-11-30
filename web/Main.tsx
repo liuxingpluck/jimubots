@@ -583,6 +583,22 @@ function resolveResponderIdentity(input: {
   readonly allowSessionFallback?: boolean;
 }): ResponderIdentity {
   const rawFrom = (input.turnFrom ?? '').trim();
+  if (rawFrom.toLowerCase().startsWith('peer-owner:')) {
+    const ownerTag = rawFrom.slice('peer-owner:'.length).trim() || '主机负责人';
+    return {
+      kind: 'relay',
+      label: `远程主机 · ${ownerTag}`,
+      workerName: ownerTag,
+    };
+  }
+  if (rawFrom.toLowerCase().startsWith('peer-remote:')) {
+    const remoteTag = rawFrom.slice('peer-remote:'.length).trim() || input.botName;
+    return {
+      kind: 'relay',
+      label: `远程助手 · ${remoteTag}`,
+      workerName: remoteTag,
+    };
+  }
   if (rawFrom.toLowerCase().startsWith('relay:')) {
     const rawWorkerId = rawFrom.slice('relay:'.length).trim();
     let workerTag = rawWorkerId;
@@ -2897,8 +2913,21 @@ function MobileConversationsPage(props: MobileConversationsPageProps): react.JSX
               lastSessionByBot: props.lastSessionByBot,
               hasNewSessionDraft: false,
             });
+            const isRemotePeer = botProfile.isRemotePeer === true;
+            const remoteOnline =
+              botProfile.remoteStatus?.connected === true && botProfile.remoteStatus.authenticated === true;
+            let remoteDotClass = 'jb-bot-item__remote-dot jb-bot-item__remote-dot--reconnecting';
+            if (remoteOnline) {
+              remoteDotClass = 'jb-bot-item__remote-dot jb-bot-item__remote-dot--online';
+            }
             let subText = botProfile.model;
-            if (botProfile.exclusiveHelper !== undefined) {
+            if (isRemotePeer) {
+              subText = '远程主机 · 重连中…';
+              if (remoteOnline) {
+                subText = '远程主机 · 已连接';
+              }
+            }
+            if (!isRemotePeer && botProfile.exclusiveHelper !== undefined) {
               subText = `被 ${botProfile.exclusiveHelper.displayName} 接管`;
             }
             if (primaryForBot !== undefined) {
@@ -2920,19 +2949,26 @@ function MobileConversationsPage(props: MobileConversationsPageProps): react.JSX
                 onClick={() => props.onEnterBotChat(botProfile)}
               >
                 <span className="jb-mobile-chat-avatar" aria-hidden="true">
-                  {botAvatar}
+                  {isRemotePeer && <antdIcons.GlobalOutlined />}
+                  {!isRemotePeer && botAvatar}
                 </span>
                 <span className="jb-mobile-chat-row__main">
                   <span className="jb-mobile-chat-row__top">
                     <span className="jb-mobile-chat-row__title-wrap">
                       <span className="jb-mobile-chat-row__title">{botProfile.name}</span>
-                      {botProfile.exclusiveHelper !== undefined && (
+                      {isRemotePeer && (
+                        <span className="jb-bot-item__remote-badge">
+                          <span className={remoteDotClass} aria-hidden="true" />
+                          <span>远程</span>
+                        </span>
+                      )}
+                      {!isRemotePeer && botProfile.exclusiveHelper !== undefined && (
                         <span className="jb-bot-item__takeover">
                           <span className="jb-bot-item__takeover-dot" aria-hidden="true" />
                           <span>被 {botProfile.exclusiveHelper.displayName} 接管</span>
                         </span>
                       )}
-                      {botProfile.exclusiveHelper === undefined && (
+                      {!isRemotePeer && botProfile.exclusiveHelper === undefined && (
                         <span className="jb-bot-item__ws">{botProfile.workspace}</span>
                       )}
                     </span>
@@ -5811,24 +5847,37 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     [fetchSessionsForBot, handleLoadSession, resetToBlankSession],
   );
 
-  /** Spoke 外部渠道导入成功闭环：刷新 Bot 列表，若唯一新增 1 个 Bot 则自动切换并聚焦输入。 */
+  /** Spoke 外部渠道导入成功闭环：刷新 Bot 列表，优先按返回的远程 Bot ID 或唯一新增项自动切换并聚焦输入。 */
   const handleSpokeImported = react.useCallback(
-    async (): Promise<boolean> => {
+    async (importedEvent?: peerNodeModal.SpokeImportedEvent): Promise<boolean> => {
       const beforeIds = new Set(botListRef.current.map((entry) => entry.id));
       const fetched = await reloadBotList();
       if (fetched === undefined) return false;
 
-      const addedBots = fetched.filter((entry) => !beforeIds.has(entry.id));
-      if (addedBots.length === 1 && addedBots[0] !== undefined) {
-        const addedBot = addedBots[0];
+      let targetBot: types.BotProfile | undefined;
+      const explicitBotId = importedEvent?.result.botId?.trim();
+      if (explicitBotId !== undefined && explicitBotId.length > 0) {
+        targetBot = fetched.find((entry) => entry.id === explicitBotId);
+      }
+      if (targetBot === undefined) {
+        const addedBots = fetched.filter((entry) => !beforeIds.has(entry.id));
+        if (addedBots.length === 1 && addedBots[0] !== undefined) {
+          targetBot = addedBots[0];
+        }
+      }
+      if (targetBot === undefined) {
+        targetBot = fetched.find((entry) => entry.isRemotePeer === true);
+      }
+      if (targetBot !== undefined) {
         setSpokeImportOpen(false);
-        handleSelectBot(addedBot);
+        setPeerNodeModalOpen(false);
+        handleSelectBot(targetBot);
         if (isCompactViewport) {
           setMobileChatOpen(true);
         }
         tiptapComposerRef.current?.setContent('');
         tiptapComposerRef.current?.focus();
-        void message.success(`已接入 ${addedBot.name}，可直接开始对话`);
+        void message.success(`已接入 ${targetBot.name}，可直接开始对话`);
         return true;
       }
       return false;
@@ -6540,10 +6589,11 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
     const targetWorkspace = activeBotSnapshot?.workspace;
     const exclusiveHelperInfo = activeBotSnapshot?.exclusiveHelper;
-    const isRelayBoundTurn = exclusiveHelperInfo !== undefined || cleanedDraft.startsWith('@@');
+    const isRemotePeerTurn = activeBotSnapshot?.isRemotePeer === true;
+    const isRelayBoundTurn = exclusiveHelperInfo !== undefined || isRemotePeerTurn || cleanedDraft.startsWith('@@');
 
     let overrideModel: string | undefined;
-    if (selectedModel.trim().length > 0 && exclusiveHelperInfo === undefined) {
+    if (selectedModel.trim().length > 0 && exclusiveHelperInfo === undefined && !isRemotePeerTurn) {
       overrideModel = selectedModel.trim();
     }
     let attachmentsPayload: readonly types.ChatAttachment[] | undefined;
@@ -6588,7 +6638,8 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     }
 
     const optimisticRelayPending =
-      exclusiveHelperInfo !== undefined && api.parseRelayPendingMeta(activeMeta.relayPending) === undefined;
+      (exclusiveHelperInfo !== undefined || isRemotePeerTurn)
+      && api.parseRelayPendingMeta(activeMeta.relayPending) === undefined;
 
     const optimisticBubble: PendingUserMessageItem = {
       localId: localBubbleId,
@@ -6624,6 +6675,22 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
             workerId: exclusiveHelperInfo.workerId,
             displayName: exclusiveHelperInfo.displayName,
             matchedPrefix: 'exclusive_bots',
+            forwardedAt: nowTimestamp,
+          },
+        };
+      });
+    }
+    if (exclusiveHelperInfo === undefined && isRemotePeerTurn && activeBotSnapshot !== undefined) {
+      setActiveMeta((prevMeta) => {
+        if (api.parseRelayPendingMeta(prevMeta.relayPending) !== undefined) return prevMeta;
+
+        return {
+          ...prevMeta,
+          relayPending: {
+            workerId: `remote:${activeBotSnapshot.remoteStatus?.nodeId ?? 'hub'}`,
+            displayName: activeBotSnapshot.name,
+            matchedPrefix: 'remote_peer',
+            description: '已送达远程，处理中…',
             forwardedAt: nowTimestamp,
           },
         };
@@ -8557,7 +8624,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                     if (streamItem.kind === 'relay-note') {
                       const detailMeta = streamItem.relayPending;
                       let noteBodyText = `${streamItem.workerName} 正在异步处理。你可以继续发问或切换到别的会话，回复到达后会出现在这里`;
-                      if (replyAckEnabled) {
+                      if (detailMeta?.matchedPrefix === 'remote_peer') {
+                        noteBodyText = detailMeta.description?.trim() || '已送达远程，处理中…';
+                      }
+                      if (replyAckEnabled && detailMeta?.matchedPrefix !== 'remote_peer') {
                         noteBodyText = `${noteBodyText}并进入「待阅回复」`;
                       }
                       if (streamItem.overdue) {
@@ -9406,8 +9476,9 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         open={peerNodeModalOpen}
         isBossAdmin={authMe?.role === 'boss_admin' || authMe?.user?.role === 'boss_admin'}
         initialTab={peerNodeInitialTab}
-        onImported={() => {
-          void handleSpokeImported();
+        botList={botList}
+        onImported={(importedEvent) => {
+          void handleSpokeImported(importedEvent);
         }}
         onClose={() => setPeerNodeModalOpen(false)}
       />

@@ -1555,6 +1555,54 @@ body,
   flex: 0 0 6px;
 }
 
+.jb-bot-item--remote {
+  border-color: rgba(56, 189, 248, 0.22);
+  background: rgba(56, 189, 248, 0.05);
+}
+
+.jb-bot-item--remote[data-active="true"] {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.jb-bot-avatar--remote {
+  background: rgba(56, 189, 248, 0.18);
+  color: #38bdf8;
+  cursor: default;
+}
+
+.jb-bot-item__remote-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+  font-size: 10.5px;
+  font-weight: 620;
+  line-height: 1.4;
+}
+
+.jb-bot-item__remote-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: 0 0 6px;
+}
+
+.jb-bot-item__remote-dot--online {
+  background: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.24);
+}
+
+.jb-bot-item__remote-dot--reconnecting {
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.24);
+}
+
 .jb-session-mini-tag {
   display: inline-flex;
   align-items: center;

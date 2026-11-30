@@ -24,6 +24,7 @@ export interface PeerNodeModalProps {
   readonly open: boolean;                                          /** 弹窗开关状态 */
   readonly isBossAdmin: boolean;                                   /** 当前用户是否为管理员（决定是否开放 Hub 中控标签） */
   readonly initialTab?: 'spoke' | 'hub';                           /** 打开时强制定位的初始页签（默认 spoke） */
+  readonly botList?: readonly types.BotProfile[];                  /** 可选本机机器人清单（供 Hub 绑定 targetBotId） */
   readonly onImported?: (input: SpokeImportedEvent) => void;       /** 导入成功回调 */
   readonly onClose: () => void;                                    /** 关闭弹窗回调 */
 }
@@ -111,10 +112,12 @@ export function PeerNodeModal(props: PeerNodeModalProps): react.JSX.Element {
   const [newNodeId, setNewNodeId] = react.useState<string>('');
   const [newDisplayName, setNewDisplayName] = react.useState<string>('');
   const [newWorkerId, setNewWorkerId] = react.useState<string>('');
+  const [newTargetBotId, setNewTargetBotId] = react.useState<string>('');
   const [newAllowedTools, setNewAllowedTools] = react.useState<types.PeerToolName[]>([...DEFAULT_READONLY_PEER_TOOLS]);
   const [creatingNode, setCreatingNode] = react.useState<boolean>(false);
 
   const [inviteNodeId, setInviteNodeId] = react.useState<string>('');
+  const [inviteTargetBotId, setInviteTargetBotId] = react.useState<string>('');
   const [publicBaseUrl, setPublicBaseUrl] = react.useState<string>('https://hub.example.com');
   const [inviteTtlHours, setInviteTtlHours] = react.useState<number>(24);
   const [inviteMaxUses, setInviteMaxUses] = react.useState<number>(1);
@@ -306,10 +309,14 @@ export function PeerNodeModal(props: PeerNodeModalProps): react.JSX.Element {
   const submitCreateNode = async (cleanId: string): Promise<void> => {
     setCreatingNode(true);
     try {
+      const cleanTargetBot = newTargetBotId.trim();
+      const matchedTargetBot = (props.botList ?? []).find((b) => b.id === cleanTargetBot);
       const created = await api.createPeerNode({
         nodeId: cleanId,
         displayName: newDisplayName.trim() || undefined,
         workerId: newWorkerId.trim() || undefined,
+        targetBotId: cleanTargetBot || undefined,
+        targetBotName: matchedTargetBot?.name,
         allowedTools: newAllowedTools,
       });
       setNewNodeId('');
@@ -372,9 +379,13 @@ export function PeerNodeModal(props: PeerNodeModalProps): react.JSX.Element {
 
     setCreatingInvite(true);
     try {
+      const cleanInvTargetBot = inviteTargetBotId.trim();
+      const matchedInvBot = (props.botList ?? []).find((b) => b.id === cleanInvTargetBot);
       const invite = await api.createPeerInvite({
         nodeId: inviteNodeId.trim(),
         publicBaseUrl: publicBaseUrl.trim() || undefined,
+        targetBotId: cleanInvTargetBot || undefined,
+        targetBotName: matchedInvBot?.name,
         ttlHours: inviteTtlHours,
         maxUses: inviteMaxUses,
       });
@@ -627,19 +638,28 @@ export function PeerNodeModal(props: PeerNodeModalProps): react.JSX.Element {
             <div className="jb-peer-panel__tab">
               <div className="jb-settings-card">
                 <span className="jb-settings-section__title">1. 创建好友节点（Hub 中控侧）</span>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                   <antd.Input
-                    placeholder="节点 ID（如 friend-alpha）"
+                    placeholder="节点 ID（如 friend_1）"
                     value={newNodeId}
                     onChange={(ev) => setNewNodeId(ev.target.value)}
                   />
                   <antd.Input
-                    placeholder="展示名称（可选）"
+                    placeholder="展示名称（如 好友1）"
                     value={newDisplayName}
                     onChange={(ev) => setNewDisplayName(ev.target.value)}
                   />
+                  <antd.Select
+                    allowClear
+                    placeholder="绑定目标机器人（Mode A 固定接待 Bot）"
+                    value={newTargetBotId || undefined}
+                    onChange={(val) => setNewTargetBotId(val ?? '')}
+                    options={(props.botList ?? [])
+                      .filter((bot) => bot.isRemotePeer !== true)
+                      .map((bot) => ({ label: `${bot.name} (${bot.id})`, value: bot.id }))}
+                  />
                   <antd.Input
-                    placeholder="绑定 Worker ID（默认 peer-<id>）"
+                    placeholder="绑定 Worker ID（可选，留空自动推导）"
                     value={newWorkerId}
                     onChange={(ev) => setNewWorkerId(ev.target.value)}
                   />
@@ -669,12 +689,21 @@ export function PeerNodeModal(props: PeerNodeModalProps): react.JSX.Element {
                     {!nginxVisible && '查看 Nginx 反代配置模板'}
                   </antd.Button>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr 90px 90px', gap: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 2fr 90px 90px', gap: 8 }}>
                   <antd.Select
                     placeholder="选择节点"
                     value={inviteNodeId || undefined}
                     onChange={(val) => setInviteNodeId(val)}
                     options={hubNodes.map((n) => ({ label: n.nodeId, value: n.nodeId }))}
+                  />
+                  <antd.Select
+                    allowClear
+                    placeholder="绑定目标 Bot（可选覆盖）"
+                    value={inviteTargetBotId || undefined}
+                    onChange={(val) => setInviteTargetBotId(val ?? '')}
+                    options={(props.botList ?? [])
+                      .filter((bot) => bot.isRemotePeer !== true)
+                      .map((bot) => ({ label: `${bot.name} (${bot.id})`, value: bot.id }))}
                   />
                   <antd.Input
                     placeholder="Hub 公开 HTTPS 域名（如 https://hub.example.com）"
@@ -804,8 +833,8 @@ export function PeerNodeModal(props: PeerNodeModalProps): react.JSX.Element {
                         </span>
                       </div>
                       <span className="jb-settings-kv">
-                        workerId: {node.workerId} | 积压队列: {String(node.queuedMessages)} | 工具:{' '}
-                        {node.allowedTools.join(', ')}
+                        目标 Bot: {node.targetBotName ?? node.targetBotId ?? '未绑定'} | workerId: {node.workerId} |
+                        积压队列: {String(node.queuedMessages)} | 工具: {node.allowedTools.join(', ')}
                       </span>
                     </div>
                   );

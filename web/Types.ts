@@ -107,6 +107,14 @@ export interface BotExclusiveHelperInfo {
   readonly displayName: string;    /** 展示名称（如 萧何 / 韩信） */
 }
 
+/** Spoke 侧合成远程机器人实时连接状态摘要（由 GET /api/bots 下发）。 */
+export interface RemotePeerBotStatus {
+  readonly connected: boolean;        /** 底层反向 WS 是否已打开 */
+  readonly authenticated: boolean;    /** 是否已通过 Hub 认证 */
+  readonly nodeId: string;            /** 当前 Spoke 节点 ID */
+  readonly hubUrl: string;            /** 目标 Hub 公开基址 */
+}
+
 /** 机器人公开摘要（由 GET /api/bots 动态下发）。 */
 export interface BotProfile {
   readonly id: string;                                  /** 机器人配置唯一 ID */
@@ -114,6 +122,8 @@ export interface BotProfile {
   readonly model: string;                               /** 默认使用的模型标识 */
   readonly workspace: string;                           /** 绑定的工作区名称 */
   readonly exclusiveHelper?: BotExclusiveHelperInfo;    /** 可选外部 AI 独占接管信息 */
+  readonly isRemotePeer?: boolean;                      /** 可选远程友机机器人标记 */
+  readonly remoteStatus?: RemotePeerBotStatus;          /** 可选远程友机实时连接状态 */
 }
 
 /** 模型发起的单个工具调用结构。 */
@@ -1218,6 +1228,8 @@ export interface PeerNodeSummary {
   readonly nodeId: string;                        /** 友机节点唯一 ID */
   readonly displayName: string;                   /** 展示名称 */
   readonly workerId: string;                      /** 绑定协同 Worker ID */
+  readonly targetBotId?: string;                  /** 可选强绑定的目标机器人 ID */
+  readonly targetBotName?: string;                /** 可选强绑定的目标机器人展示名 */
   readonly status: PeerNodeStatus;                /** 节点启停状态 */
   readonly allowedTools: readonly PeerToolName[]; /** 授权开放工具清单 */
   readonly createdAt: number;                     /** 创建时间戳 */
@@ -1231,6 +1243,8 @@ export interface PeerNodeSummary {
 export interface PeerInviteRecord {
   readonly code: string;            /** 随机邀请码 */
   readonly nodeId: string;          /** 目标友机节点 ID */
+  readonly targetBotId?: string;    /** 可选绑定的目标机器人 ID */
+  readonly targetBotName?: string;  /** 可选绑定的目标机器人展示名 */
   readonly publicBaseUrl: string;   /** Hub 公开根地址 */
   readonly inviteUrl: string;       /** 完整导入邀请 URL */
   readonly expiresAt: number;       /** 过期时间戳 */
@@ -1268,6 +1282,9 @@ export interface SpokeStatusSnapshot {
   readonly mode: 'spoke' | 'unconfigured';        /** 运行模式 */
   readonly nodeId: string;                        /** 当前节点 ID */
   readonly hubUrl: string;                        /** 目标 Hub 地址 */
+  readonly targetBotId?: string;                  /** 可选绑定的目标机器人 ID */
+  readonly targetBotName?: string;                /** 可选绑定的目标机器人展示名 */
+  readonly remoteBotId?: string;                  /** 可选合成远程机器人 ID */
   readonly connected: boolean;                    /** 底层 WS 连接状态 */
   readonly authenticated: boolean;                /** 认证通过状态 */
   readonly reconnectAttempts: number;             /** 重连计数 */
@@ -1294,6 +1311,10 @@ export interface ImportSpokeConfigResponse {
   readonly ok: boolean;                           /** 导入成功标志 */
   readonly nodeId: string;                        /** 节点 ID */
   readonly hubUrl: string;                        /** Hub 地址 */
+  readonly botId?: string;                        /** 合成的远程机器人 ID（如 remote_friend_assistant） */
+  readonly botName?: string;                      /** 合成的远程机器人展示名称 */
+  readonly targetBotId?: string;                  /** 可选 Hub 目标机器人 ID */
+  readonly targetBotName?: string;                /** 可选 Hub 目标机器人展示名 */
   readonly allowedTools: readonly PeerToolName[]; /** 工具白名单 */
   readonly configPath: string;                    /** 写入路径 */
   readonly backupPath?: string;                   /** 原配置备份路径 */

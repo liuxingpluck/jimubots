@@ -336,13 +336,23 @@ export function isFeishuSessionId(sessionId: string): boolean {
 }
 
 /**
- * 依据发送者标识（`from` / `sender`）推导消息所属渠道（`feishu:` 前缀归属 `'feishu'`，其余归属 `'http'`）。
+ * 判断会话 ID 是否属于 Mode A 友机隔离会话（`ses_peer_*` 前缀）。
+ * @param sessionId 目标会话 ID。
+ * @returns 属于 Mode A 友机隔离会话返回 true。
+ */
+export function isPeerSessionId(sessionId: string): boolean {
+  return sessionId.startsWith('ses_peer_');
+}
+
+/**
+ * 依据发送者标识（`from` / `sender`）推导消息所属渠道（`feishu:` 归属 `'feishu'`，`peer:` 归属 `'peer'`，其余归属 `'http'`）。
  * @param sender 入站发送者标识字符串。
- * @returns 归一化渠道标识（`'feishu'` 或 `'http'`）。
+ * @returns 归一化渠道标识（`'feishu'`、`'peer'` 或 `'http'`）。
  */
 export function resolveChannelFromSender(sender: string): MessageChannel {
   const normalizedSender = sender.trim().toLowerCase();
   if (normalizedSender === 'feishu' || normalizedSender.startsWith('feishu:')) return 'feishu';
+  if (normalizedSender === 'peer' || normalizedSender.startsWith('peer:')) return 'peer';
 
   return 'http';
 }

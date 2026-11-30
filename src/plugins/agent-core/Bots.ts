@@ -24,13 +24,20 @@ import * as harnessPromptMod from './HarnessPrompt.ts';
 import * as turnPolicyMod from './TurnPolicy.ts';
 import type { TurnPolicy } from './TurnPolicy.ts';
 import type {} from '../collab/Relay.ts';
+import type { PeerOwnerInterjectEvent } from '../../types/PeerNode.ts';
 import type { TraceEventItem, TraceRecordPayload, TraceService } from '../trace/index.ts';
+
+declare module 'cordis' {
+  interface Events {
+    'peer-node/owner-interject'(payload: PeerOwnerInterjectEvent): void | Promise<void>;  /** 负责人向 Mode A 友机会话直接插话事件 */
+  }
+}
 
 /** 统一前/后台/访客客服会话类型（guest 为 PeerApi 受控访客会话）。 */
 export type BotSessionKind = 'front' | 'background' | 'guest';
 
 /** 入站消息与会话来源渠道标识。 */
-export type MessageChannel = 'feishu' | 'http';
+export type MessageChannel = 'feishu' | 'http' | 'peer';
 
 /** 支持的模型思考强度档位。 */
 export type ThinkingEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
@@ -301,17 +308,27 @@ export interface BindSessionWorkspaceInput {
   readonly workspace: string;    /** 已登记工作区名称 */
 }
 
+/** 镜像写入外部协同入站消息时的可选虚拟机器人覆盖配置（用于 Spoke 远程 Bot 合成落库）。 */
+export interface MirrorBotOverride {
+  readonly id: string;            /** 机器人唯一 ID（如 remote_friend_assistant） */
+  readonly name: string;          /** 机器人展示名（如 积木好友助手） */
+  readonly model?: string;        /** 可选模型标识（如 remote/friend_1） */
+  readonly workspace?: string;    /** 可选工作区标识（如 remote） */
+}
+
 /** 镜像写入外部协同入站消息的单对象入参（遵循 `#783` 规范）。 */
 export interface MirrorInboundMessageInput {
   readonly sessionId: string;                          /** 目标会话 ID */
   readonly bot?: string;                               /** 目标机器人 ID 或名称 */
+  readonly botOverride?: MirrorBotOverride;            /** 可选虚拟/远程机器人覆盖元信息 */
   readonly text: string;                               /** 入站消息正文 */
-  readonly from?: string;                              /** 入站发送方标识（飞书为 feishu:<openId>） */
-  readonly channel?: MessageChannel;                   /** 可选来源渠道标记（feishu / http） */
+  readonly from?: string;                              /** 入站发送方标识（飞书为 feishu:<openId>，友机为 peer:<nodeId>） */
+  readonly channel?: MessageChannel;                   /** 可选来源渠道标记（feishu / http / peer） */
   readonly workspace?: string;                         /** 可选工作区名称 */
   readonly model?: string;                             /** 可选模型或外部 AI 标识 */
   readonly attachments?: readonly ChatAttachment[];    /** 可选附件清单 */
   readonly createdAt?: number;                         /** 可选入站时间戳 */
+  readonly initialState?: SessionState;                /** 可选初始状态（默认 running，负责人插话可写 done） */
   readonly relayPending?: RelayPendingMeta;            /** 可选写入 session.meta.relayPending 的转发状态信息 */
   readonly owner?: SessionOwnerMeta;                   /** 可选新建会话时由服务端注入的只读归属元信息 */
   readonly messageId?: string;                         /** 可选预分配 messages 表主键 ID（格式 msg_<12位hex>） */
@@ -334,6 +351,7 @@ export interface MirrorReplyMessageInput {
   readonly channel?: MessageChannel | 'relay';           /** 可选助手消息来源渠道标记（默认外部回信写为 relay） */
   readonly status?: 'done' | 'failed' | 'stopped';       /** 回写终态状态（默认 done） */
   readonly repliedAt?: number;                           /** 可选回执时间戳 */
+  readonly createIfMissing?: MirrorBotOverride;          /** 可选目标会话不存在时自动建壳（供远程负责人主动插话） */
 }
 
 /**
@@ -674,6 +692,7 @@ export function resolveChannelFromSender(sender: string): MessageChannel {
  */
 export function resolveSessionChannel(input: ResolveSessionChannelInput): MessageChannel {
   if (isFeishuSessionId(input.sessionId)) return 'feishu';
+  if (channelHelpers.isPeerSessionId(input.sessionId)) return 'peer';
 
   if (input.transcript !== undefined) {
     for (let idx = input.transcript.length - 1; idx >= 0; idx -= 1) {
@@ -682,9 +701,11 @@ export function resolveSessionChannel(input: ResolveSessionChannelInput): Messag
         continue;
       }
       if (msg.channel === 'feishu') return 'feishu';
+      if (msg.channel === 'peer') return 'peer';
 
-      if (typeof msg.from === 'string' && resolveChannelFromSender(msg.from) === 'feishu') {
-        return 'feishu';
+      if (typeof msg.from === 'string') {
+        const fromChan = resolveChannelFromSender(msg.from);
+        if (fromChan === 'feishu' || fromChan === 'peer') return fromChan;
       }
       if (msg.channel === 'http') return 'http';
 
@@ -693,6 +714,7 @@ export function resolveSessionChannel(input: ResolveSessionChannelInput): Messag
   }
 
   if (input.meta?.channel === 'feishu') return 'feishu';
+  if (input.meta?.channel === 'peer') return 'peer';
 
   return 'http';
 }
@@ -2570,9 +2592,55 @@ export class BotsService extends cordis.Service {
       cleanClientMsgId = input.clientMsgId.trim();
     }
 
+    //M Mode A 负责人随时插话：当主控端负责人在 `ses_peer_<targetBotId>_<nodeId>` 会话中直接发消息（非 `@@` 外部指令、非友机入站），
+    //M 直接经 `peer-node/owner-interject` 转发给该特定友机并原地记档，严格隔离其他好友且不触发 AI 自言自语。
+    if (
+      channelHelpers.isPeerSessionId(targetSessionId)
+      && messageChannel !== 'peer'
+      && !cleanText.startsWith('@@')
+    ) {
+      const interjectEvent: PeerOwnerInterjectEvent = {
+        sessionId: targetSessionId,
+        botId: bot.id,
+        text: cleanText,
+        senderName: '主机负责人',
+        handled: false,
+      };
+      await this.ctx.serial('peer-node/owner-interject', interjectEvent);
+      if (interjectEvent.handled) {
+        const mirrored = await this.mirrorInboundMessage({
+          sessionId: targetSessionId,
+          bot: bot.id,
+          text: cleanText,
+          from: sender,
+          channel: 'http',
+          workspace: wsInfo.name,
+          model: overrideModel,
+          attachments: normalizedAttachments,
+          initialState: 'done',
+          owner: input.owner,
+          messageId: validatedMessageId,
+          clientMsgId: cleanClientMsgId,
+        });
+        return {
+          ok: true,
+          messageId: mirrored.messageId,
+          sessionId: targetSessionId,
+          turnNodeId: '',
+          bot: bot.name,
+          reply: '',
+          status: 'done',
+          steps: existingSession?.steps ?? 0,
+          toolRecords: [],
+          channel: messageChannel,
+          routedTo: `peer:${interjectEvent.targetNodeId ?? ''}`,
+        };
+      }
+    }
+
     //M Web / HTTP 聊天入口支持 `@@agr` / `@@萧何` / `@@韩信` / `@@周小灵` 直接点名外部协同 AI，
     //M 以及对配置在 `relay.exclusive_bots` 中的独占机器人免 `@@` 前缀直发至对应外部助手。
-    if (messageChannel !== 'feishu') {
+    if (messageChannel !== 'feishu' && messageChannel !== 'peer') {
       const relayService = this.ctx.get('relay');
       if (relayService !== undefined) {
         let dispatched: Awaited<ReturnType<typeof relayService.tryDispatchWebMention>>;
@@ -3691,29 +3759,45 @@ export class BotsService extends cordis.Service {
       if ((botLookupKey === undefined || botLookupKey.trim().length === 0) && existingStored !== undefined) {
         botLookupKey = existingStored.botId;
       }
-      const bot = this.getBot(botLookupKey) ?? this.botList[0] ?? FALLBACK_BOT;
+      const matchedLocalBot = this.getBot(botLookupKey) ?? this.botList[0] ?? FALLBACK_BOT;
+      let bot: BotConfig = matchedLocalBot;
+      if (input.botOverride !== undefined) {
+        bot = {
+          id: input.botOverride.id,
+          name: input.botOverride.name,
+          model: input.botOverride.model ?? matchedLocalBot.model,
+          systemPrompt: '',
+          workspace: input.botOverride.workspace ?? 'remote',
+        };
+      }
 
-      let candidateWs = input.workspace?.trim() ?? '';
-      if (candidateWs.length === 0) {
-        const memWs = memCached?.getMeta('workspace');
-        if (typeof memWs === 'string' && memWs.trim().length > 0) {
-          candidateWs = memWs.trim();
+      let workspaceName = 'default';
+      if (input.botOverride !== undefined) {
+        workspaceName = (input.workspace ?? input.botOverride.workspace ?? 'remote').trim() || 'remote';
+      }
+      if (input.botOverride === undefined) {
+        let candidateWs = input.workspace?.trim() ?? '';
+        if (candidateWs.length === 0) {
+          const memWs = memCached?.getMeta('workspace');
+          if (typeof memWs === 'string' && memWs.trim().length > 0) {
+            candidateWs = memWs.trim();
+          }
         }
+        if (candidateWs.length === 0 && typeof existingStored?.meta?.workspace === 'string') {
+          candidateWs = existingStored.meta.workspace.trim();
+        }
+        if (candidateWs.length === 0 && existingStored !== undefined && existingStored.workspace.trim().length > 0) {
+          candidateWs = existingStored.workspace.trim();
+        }
+        if (candidateWs.length === 0) {
+          candidateWs = bot.workspace;
+        }
+        const resolvedWsInfo =
+          this.ctx.workspaces.getWorkspace(candidateWs)
+          ?? this.ctx.workspaces.getWorkspace(bot.workspace)
+          ?? this.ctx.workspaces.getWorkspace('default');
+        workspaceName = resolvedWsInfo?.name ?? 'default';
       }
-      if (candidateWs.length === 0 && typeof existingStored?.meta?.workspace === 'string') {
-        candidateWs = existingStored.meta.workspace.trim();
-      }
-      if (candidateWs.length === 0 && existingStored !== undefined && existingStored.workspace.trim().length > 0) {
-        candidateWs = existingStored.workspace.trim();
-      }
-      if (candidateWs.length === 0) {
-        candidateWs = bot.workspace;
-      }
-      const resolvedWsInfo =
-        this.ctx.workspaces.getWorkspace(candidateWs)
-        ?? this.ctx.workspaces.getWorkspace(bot.workspace)
-        ?? this.ctx.workspaces.getWorkspace('default');
-      const workspaceName = resolvedWsInfo?.name ?? 'default';
 
       const rawSender = (input.from ?? '').trim();
       let messageChannel: MessageChannel = resolveChannelFromSender(rawSender);
@@ -3774,10 +3858,14 @@ export class BotsService extends cordis.Service {
       if (sessionChannel === 'feishu') {
         session.setMeta('channel', 'feishu');
       }
+      if (sessionChannel === 'peer') {
+        session.setMeta('channel', 'peer');
+      }
       if (input.relayPending !== undefined) {
         session.setMeta('relayPending', sanitizeRelayPendingMeta(input.relayPending));
       }
-      session.row.state = 'running';
+      const effectiveState: SessionState = input.initialState ?? 'running';
+      session.row.state = effectiveState;
       const userEntry: { -readonly [K in keyof SessionMessage]: SessionMessage[K] } = {
         role: 'user',
         text: cleanText,
@@ -3796,6 +3884,10 @@ export class BotsService extends cordis.Service {
 
       const metaJson = JSON.stringify(session.row.meta);
       const effectiveTaskId = existingStored?.taskId ?? '';
+      let initialMsgStatus = 'pending';
+      if (effectiveState === 'done') {
+        initialMsgStatus = 'done';
+      }
 
       await this.ctx.db.transaction(async (tx) => {
         await tx.upsert(
@@ -3806,7 +3898,7 @@ export class BotsService extends cordis.Service {
             botName: bot.name,
             workspace: workspaceName,
             model: effectiveModel,
-            state: 'running',
+            state: effectiveState,
             steps: session.row.steps,
             reply: session.row.reply,
             transcriptJson: JSON.stringify(session.messages),
@@ -3831,7 +3923,7 @@ export class BotsService extends cordis.Service {
           workspace: workspaceName,
           text: cleanText,
           reply: '',
-          status: 'pending',
+          status: initialMsgStatus,
           toolRecordsJson: '[]',
           turnNodeId: '',
           createdAt,
@@ -3926,8 +4018,47 @@ export class BotsService extends cordis.Service {
   }
 
   /**
+   * 轻量更新指定会话的 `relayPending` 挂起状态文案（例如 Spoke 收到 Hub `chat_status` 处理中通知），
+   * 不产生额外消息气泡，仅刷新 `meta_json` 并触发 `session/change`。
+   * @param input 会话 ID 与新挂起元信息（`#783` 单对象入参）。
+   */
+  async updateSessionRelayPending(input: {
+    readonly sessionId: string;                 /** 目标会话唯一 ID */
+    readonly relayPending: RelayPendingMeta;    /** 更新后的挂起元信息 */
+  }): Promise<void> {
+    const cleanSessionId = input.sessionId.trim();
+    if (cleanSessionId.length === 0) return;
+
+    const sanitized = sanitizeRelayPendingMeta(input.relayPending);
+    await this.sessionQueue.run(cleanSessionId, async () => {
+      const existingStored = await this.getSession(cleanSessionId);
+      const cachedMem = this.ctx.sessions.get(cleanSessionId);
+      if (existingStored === undefined && cachedMem === undefined) return;
+
+      if (cachedMem !== undefined) {
+        const prevState = cachedMem.row.state;
+        cachedMem.setMeta('relayPending', sanitized);
+        this.ctx.emit('session/change', cachedMem, prevState);
+      }
+
+      if (existingStored !== undefined) {
+        const nextMeta = cloneSafeMeta(existingStored.meta);
+        nextMeta.relayPending = sanitized;
+        await this.ctx.db.updateWhere(
+          schema.botSessionsTable,
+          {
+            metaJson: JSON.stringify(nextMeta),
+            updatedAt: Date.now(),
+          },
+          { id: cleanSessionId },
+        );
+      }
+    });
+  }
+
+  /**
    * 将外部协同 AI 的回信结果同步回写到 `bot_sessions` / `bot_messages` 并触发 `session/change`（零 DB 迁移）。
-   * 若会话尚未存在则返回 false，不污染独立测试库表。
+   * 若会话尚未存在且未提供 `createIfMissing` 则返回 false，不污染独立测试库表。
    * @param input 回写目标会话、消息 ID、回执正文与终态的单对象入参（遵循 `#783` 规范）。
    * @returns 成功匹配并回写返回 true，目标会话不存在返回 false。
    */
@@ -3941,14 +4072,23 @@ export class BotsService extends cordis.Service {
     return this.sessionQueue.run(cleanSessionId, async () => {
       const existingStored = await this.getSession(cleanSessionId);
       const cachedMem = this.ctx.sessions.get(cleanSessionId);
-      if (existingStored === undefined && cachedMem === undefined) return false;
+      if (existingStored === undefined && cachedMem === undefined && input.createIfMissing === undefined) {
+        return false;
+      }
 
-      const bot = this.getBot(existingStored?.botId) ?? this.botList[0] ?? FALLBACK_BOT;
+      const fallbackBot = this.getBot(existingStored?.botId) ?? this.botList[0] ?? FALLBACK_BOT;
+      const effectiveBotId = existingStored?.botId ?? input.createIfMissing?.id ?? fallbackBot.id;
+      const effectiveBotName = existingStored?.botName ?? input.createIfMissing?.name ?? fallbackBot.name;
+      const effectiveWorkspace = existingStored?.workspace ?? input.createIfMissing?.workspace ?? fallbackBot.workspace;
       const effectiveKind: BotSessionKind = normalizeSessionKind(
         existingStored?.kind ?? cachedMem?.row.kind,
         'front',
       );
-      const effectiveModel = existingStored?.model ?? cachedMem?.row.model ?? bot.model;
+      const effectiveModel =
+        existingStored?.model
+        ?? cachedMem?.row.model
+        ?? input.createIfMissing?.model
+        ?? fallbackBot.model;
       const session = this.resolveOrRestoreSession(cleanSessionId, effectiveModel, effectiveKind, existingStored);
 
       const prevState = session.row.state;
@@ -3991,18 +4131,45 @@ export class BotsService extends cordis.Service {
       let targetMsgId = input.botMessageId?.trim() ?? '';
 
       await this.ctx.db.transaction(async (tx) => {
-        await tx.updateWhere(
-          schema.botSessionsTable,
-          {
-            state: nextStatus,
-            steps: session.row.steps,
-            reply: replyText,
-            transcriptJson: JSON.stringify(session.messages),
-            metaJson,
-            updatedAt: repliedAt,
-          },
-          { id: cleanSessionId },
-        );
+        if (existingStored === undefined) {
+          await tx.upsert(
+            schema.botSessionsTable,
+            {
+              id: cleanSessionId,
+              botId: effectiveBotId,
+              botName: effectiveBotName,
+              workspace: effectiveWorkspace,
+              model: effectiveModel,
+              state: nextStatus,
+              steps: session.row.steps,
+              reply: replyText,
+              transcriptJson: JSON.stringify(session.messages),
+              metaJson,
+              kind: effectiveKind,
+              originSessionId: '',
+              forkFromNodeId: '',
+              taskId: '',
+              createdAt: repliedAt,
+              updatedAt: repliedAt,
+            },
+            'id',
+            ['state', 'steps', 'reply', 'transcriptJson', 'metaJson', 'updatedAt'],
+          );
+        }
+        if (existingStored !== undefined) {
+          await tx.updateWhere(
+            schema.botSessionsTable,
+            {
+              state: nextStatus,
+              steps: session.row.steps,
+              reply: replyText,
+              transcriptJson: JSON.stringify(session.messages),
+              metaJson,
+              updatedAt: repliedAt,
+            },
+            { id: cleanSessionId },
+          );
+        }
 
         if (targetMsgId.length === 0) {
           const pendingRows = await tx.findMany(schema.botMessagesTable, {
@@ -4031,7 +4198,6 @@ export class BotsService extends cordis.Service {
       });
 
       this.ctx.emit('session/change', session, prevState);
-      const workspaceForMd = existingStored?.workspace ?? bot.workspace;
       const channelForMd = resolveSessionChannel({
         sessionId: cleanSessionId,
         meta: session.row.meta,
@@ -4039,9 +4205,9 @@ export class BotsService extends cordis.Service {
       });
       this.writeSessionMarkdownDualLogSafe({
         session,
-        botId: bot.id,
-        botName: bot.name,
-        workspace: workspaceForMd,
+        botId: effectiveBotId,
+        botName: effectiveBotName,
+        workspace: effectiveWorkspace,
         channel: channelForMd,
         updatedAt: repliedAt,
       });

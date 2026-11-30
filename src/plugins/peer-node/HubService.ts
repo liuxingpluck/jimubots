@@ -28,6 +28,8 @@ import type {
   PeerToolAuditEntry,
   PeerToolName,
   PeerWsChatOutFrame,
+  PeerWsChatReplyFrame,
+  PeerWsChatStatusFrame,
   PeerWsFrame,
   PeerWsToolReqFrame,
   PeerWsToolResFrame,
@@ -87,16 +89,20 @@ const SAFE_NGINX_HOST_RE = /^[a-z0-9.-]{1,253}$/iu;
 export interface CreatePeerNodeInput {
   readonly nodeId: string;                            /** 节点唯一安全 ID */
   readonly displayName?: string;                      /** 可选展示名（默认等于 nodeId） */
-  readonly workerId?: string;                         /** 可选绑定的 Hub Worker ID（默认 peer-<nodeId>） */
+  readonly workerId?: string;                         /** 可选绑定的 Hub Worker ID（默认 peer-<nodeId> 或目标 Bot 独占助手） */
+  readonly targetBotId?: string;                      /** 可选 Hub 侧强绑定的目标机器人 ID（Mode A 固定路由） */
+  readonly targetBotName?: string;                    /** 可选 Hub 侧强绑定的目标机器人展示名 */
   readonly allowedTools?: readonly PeerToolName[];    /** 可选开放工具白名单（默认仅只读 4 项） */
 }
 
 /** 创建邀请链接单对象入参（遵循 `#783`）。 */
 export interface CreatePeerInviteInput {
-  readonly nodeId: string;           /** 目标节点 ID */
-  readonly publicBaseUrl: string;    /** Hub 公开根地址（如 https://hub.example.com） */
-  readonly ttlHours?: number;        /** 可选有效期小时数（默认 24，上限 720） */
-  readonly maxUses?: number;         /** 可选最大使用次数（默认 1，上限 100） */
+  readonly nodeId: string;            /** 目标节点 ID */
+  readonly publicBaseUrl: string;     /** Hub 公开根地址（如 https://hub.example.com） */
+  readonly targetBotId?: string;      /** 可选绑定/更新节点的目标机器人 ID */
+  readonly targetBotName?: string;    /** 可选绑定/更新节点的目标机器人展示名 */
+  readonly ttlHours?: number;         /** 可选有效期小时数（默认 24，上限 720） */
+  readonly maxUses?: number;          /** 可选最大使用次数（默认 1，上限 100） */
 }
 
 /** Hub 向友机推送聊天消息入参（遵循 `#783`）。 */
@@ -107,6 +113,19 @@ export interface SendToPeerInput {
   readonly requireFromWorker?: string;    /** 可选强制要求匹配 node.workerId 的发信方核验字段 */
   readonly replyToMessageId?: string;     /** 可选原协同消息 ID */
   readonly enqueueIfOffline?: boolean;    /** 离线时是否缓存待重连补发（默认 true） */
+}
+
+/** Hub 向友机推送 Mode A 终态回复或负责人插话入参（遵循 `#783`）。 */
+export interface SendChatReplyToPeerInput {
+  readonly nodeId: string;                      /** 目标友机节点 ID */
+  readonly text: string;                        /** 回复正文 */
+  readonly sender: 'assistant' | 'owner';       /** 回复者角色（assistant=AI 助手 / owner=主机负责人） */
+  readonly senderName: string;                  /** 回复者展示名称 */
+  readonly botId?: string;                      /** 可选目标机器人 ID（默认取节点强绑定 targetBotId） */
+  readonly requestId?: string;                  /** 可选关联原 chat_send 请求 ID */
+  readonly replyToMessageId?: string;           /** 可选关联协同消息 ID */
+  readonly requireFromWorker?: string;          /** 可选发信 Worker 归属核验字段 */
+  readonly enqueueIfOffline?: boolean;          /** 离线时是否缓存待重连补发（默认 true） */
 }
 
 /** Hub 调用友机远程工具入参（遵循 `#783`）。 */
@@ -286,23 +305,81 @@ function readNonEmptyString(rawVal: unknown, fallback: string): string {
 }
 
 /**
+ * 构造 Mode A 严格按好友隔离的确定性会话 ID：`ses_peer_<targetBotId>_<nodeId>`。
+ * @param targetBotId Hub 侧强绑定的目标机器人 ID。
+ * @param nodeId 友机节点唯一 ID。
+ * @returns 确定性隔离会话 ID。
+ */
+export function buildModeAPeerSessionId(targetBotId: string, nodeId: string): string {
+  const safeBot = targetBotId.trim().replace(/[\s/\\:*?"<>|\0\r\n]+/gu, '_');
+  const safeNode = scaffoldMod.validatePeerNodeId(nodeId);
+  return `ses_peer_${safeBot}_${safeNode}`;
+}
+
+/** 离线可缓存的 Hub 下行聊天帧联合类型。 */
+type OutboundPeerChatFrame = PeerWsChatOutFrame | PeerWsChatReplyFrame;
+
+/**
+ * 校验并规整可选的目标机器人 ID 字符串（缺失/空串返回 undefined，超长或含控制/路径符抛错）。
+ * @param rawVal 原始入参值。
+ * @returns 裁剪后的合法目标机器人 ID 或 undefined。
+ */
+function normalizeOptionalTargetBotId(rawVal: unknown): string | undefined {
+  if (rawVal === undefined || rawVal === null) return undefined;
+
+  if (typeof rawVal !== 'string') {
+    throw new typesMod.PeerNodeError(400, 'BAD_INPUT', 'targetBotId 必须为字符串');
+  }
+
+  const trimmed = rawVal.trim();
+  if (trimmed.length === 0) return undefined;
+
+  if (trimmed.length > 128 || /[\0\r\n/\\]/u.test(trimmed)) {
+    throw new typesMod.PeerNodeError(400, 'BAD_INPUT', 'targetBotId 长度超限或包含非法控制字符/路径分隔符');
+  }
+  return trimmed;
+}
+
+/**
+ * 校验并规整可选的目标机器人展示名称。
+ * @param rawVal 原始入参值。
+ * @returns 裁剪后的合法展示名或 undefined。
+ */
+function normalizeOptionalTargetBotName(rawVal: unknown): string | undefined {
+  if (rawVal === undefined || rawVal === null) return undefined;
+
+  if (typeof rawVal !== 'string') {
+    throw new typesMod.PeerNodeError(400, 'BAD_INPUT', 'targetBotName 必须为字符串');
+  }
+
+  const trimmed = rawVal.trim();
+  if (trimmed.length === 0) return undefined;
+
+  if (trimmed.length > 120 || /[\0\r\n]/u.test(trimmed)) {
+    throw new typesMod.PeerNodeError(400, 'BAD_INPUT', 'targetBotName 长度超限或包含非法控制字符');
+  }
+  return trimmed;
+}
+
+/**
  * Hub 端友机节点控制面、邀请分发、审计持久化与反向 WebSocket 消息路由器。
  */
 export class HubService {
-  private readonly ctx: cordis.Context;                                           /** Cordis 上下文句柄 */
-  private readonly nodesById = new Map<string, PeerNodeRecord>();                 /** nodeId → 节点完整记录 */
-  private readonly tokenHashIndex = new Map<string, TokenHashIndexEntry>();       /** sha256(token) → 节点凭证索引 */
-  private readonly invitesByCode = new Map<string, PeerInviteRecord>();           /** code → 邀请记录 */
-  private readonly activeSockets = new Map<string, PeerSocketLike>();             /** nodeId → 在线反向 WS */
-  private readonly activeSocketCredentialIds = new Map<string, string>();         /** nodeId → 在线 WS 绑定凭证 ID */
-  private readonly socketAlive = new Map<string, boolean>();                      /** nodeId → WS 最近探测活性标记 */
-  private readonly pendingChatOut = new Map<string, PeerWsChatOutFrame[]>();      /** 离线待推消息队列 */
-  private readonly pendingToolCalls = new Map<string, PendingToolExecution>();    /** 挂起待返回工具调用 */
-  private readonly chatInBuckets = new Map<string, ChatInRateBucket>();           /** nodeId → chat_in 速率桶 */
-  private lastSeenDirty = false;                                                  /** 节点活跃时间待写盘脏标记 */
-  private lastSeenFlushTimer: ReturnType<typeof setInterval> | undefined;         /** lastSeenAt 节流写盘定时器 */
-  private livenessTimer: ReturnType<typeof setInterval> | undefined;              /** Hub 30s WS 活性探测定时器 */
-  private disposed = false;                                                       /** 服务销毁状态标记 */
+  private readonly ctx: cordis.Context;                                            /** Cordis 上下文句柄 */
+  private readonly nodesById = new Map<string, PeerNodeRecord>();                  /** nodeId → 节点完整记录 */
+  private readonly tokenHashIndex = new Map<string, TokenHashIndexEntry>();        /** sha256(token) → 节点凭证索引 */
+  private readonly invitesByCode = new Map<string, PeerInviteRecord>();            /** code → 邀请记录 */
+  private readonly activeSockets = new Map<string, PeerSocketLike>();              /** nodeId → 在线反向 WS */
+  private readonly activeSocketCredentialIds = new Map<string, string>();          /** nodeId → 在线 WS 绑定凭证 ID */
+  private readonly socketAlive = new Map<string, boolean>();                       /** nodeId → WS 最近探测活性标记 */
+  private readonly pendingChatOut = new Map<string, OutboundPeerChatFrame[]>();    /** 离线待推消息队列 */
+  private readonly relayRequestIdByMessageId = new Map<string, string>();          /** relayMessageId → requestId */
+  private readonly pendingToolCalls = new Map<string, PendingToolExecution>();     /** 挂起待返回工具调用 */
+  private readonly chatInBuckets = new Map<string, ChatInRateBucket>();            /** nodeId → chat_in 速率桶 */
+  private lastSeenDirty = false;                                                   /** 节点活跃时间待写盘脏标记 */
+  private lastSeenFlushTimer: ReturnType<typeof setInterval> | undefined;          /** lastSeenAt 节流写盘定时器 */
+  private livenessTimer: ReturnType<typeof setInterval> | undefined;               /** Hub 30s WS 活性探测定时器 */
+  private disposed = false;                                                        /** 服务销毁状态标记 */
 
   /**
    * 构造 Hub 侧管理服务并从 `<dataDir>/peers/` 恢复持久化节点与邀请列表。
@@ -480,10 +557,21 @@ export class HubService {
       }
     }
 
+    let targetBotId: string | undefined;
+    if (typeof item.targetBotId === 'string' && item.targetBotId.trim().length > 0) {
+      targetBotId = item.targetBotId.trim();
+    }
+    let targetBotName: string | undefined;
+    if (typeof item.targetBotName === 'string' && item.targetBotName.trim().length > 0) {
+      targetBotName = item.targetBotName.trim();
+    }
+
     return {
       nodeId: safeId,
       displayName: readNonEmptyString(item.displayName, safeId),
       workerId: readNonEmptyString(item.workerId, `peer-${safeId}`),
+      ...(targetBotId !== undefined && { targetBotId }),
+      ...(targetBotName !== undefined && { targetBotName }),
       peerToken: '',
       credentials,
       status,
@@ -568,9 +656,19 @@ export class HubService {
             if (typeof item.createdAt === 'number' && Number.isFinite(item.createdAt)) {
               createdAt = item.createdAt;
             }
+            let invTargetBotId: string | undefined;
+            if (typeof item.targetBotId === 'string' && item.targetBotId.trim().length > 0) {
+              invTargetBotId = item.targetBotId.trim();
+            }
+            let invTargetBotName: string | undefined;
+            if (typeof item.targetBotName === 'string' && item.targetBotName.trim().length > 0) {
+              invTargetBotName = item.targetBotName.trim();
+            }
             const rec: PeerInviteRecord = {
               code: item.code.trim(),
               nodeId: safeNodeId,
+              ...(invTargetBotId !== undefined && { targetBotId: invTargetBotId }),
+              ...(invTargetBotName !== undefined && { targetBotName: invTargetBotName }),
               publicBaseUrl,
               inviteUrl,
               expiresAt,
@@ -611,6 +709,34 @@ export class HubService {
   }
 
   /**
+   * 依据可选 `targetBotId` / `targetBotName` 结合当前运行态 `bots` 服务归一化目标机器人绑定。
+   * @param rawBotId 可选目标机器人 ID 或名称。
+   * @param rawBotName 可选覆盖展示名称。
+   * @returns 归一化后的 `{ targetBotId, targetBotName }`（均为空时返回空对象）。
+   */
+  private resolveTargetBotBinding(
+    rawBotId: unknown,
+    rawBotName: unknown,
+  ): { readonly targetBotId?: string; readonly targetBotName?: string } {
+    const cleanId = normalizeOptionalTargetBotId(rawBotId);
+    const cleanName = normalizeOptionalTargetBotName(rawBotName);
+    if (cleanId === undefined) return {};
+
+    const botsSvc = this.ctx.get('bots');
+    const matchedBot = botsSvc?.getBot(cleanId);
+    if (matchedBot !== undefined) {
+      return {
+        targetBotId: matchedBot.id,
+        targetBotName: cleanName ?? matchedBot.name,
+      };
+    }
+    return {
+      targetBotId: cleanId,
+      targetBotName: cleanName ?? cleanId,
+    };
+  }
+
+  /**
    * 将完整节点记录脱敏映射为对外安全摘要（绝不包含 `peerToken` 明文）。
    * @param rec 内部持久化节点记录。
    * @returns 脱敏且含实时在线/队列计数的新摘要对象。
@@ -619,10 +745,19 @@ export class HubService {
     const sock = this.activeSockets.get(rec.nodeId);
     const isOnline = sock !== undefined && sock.readyState === 1;
     const queued = this.pendingChatOut.get(rec.nodeId)?.length ?? 0;
+    let resolvedBotName = rec.targetBotName;
+    if (rec.targetBotId !== undefined) {
+      const liveBot = this.ctx.get('bots')?.getBot(rec.targetBotId);
+      if (liveBot !== undefined) {
+        resolvedBotName = liveBot.name;
+      }
+    }
     return {
       nodeId: rec.nodeId,
       displayName: rec.displayName,
       workerId: rec.workerId,
+      ...(rec.targetBotId !== undefined && { targetBotId: rec.targetBotId }),
+      ...(resolvedBotName !== undefined && { targetBotName: resolvedBotName }),
       status: rec.status,
       allowedTools: [...rec.allowedTools],
       createdAt: rec.createdAt,
@@ -635,7 +770,7 @@ export class HubService {
 
   /**
    * 创建新的远端友机节点，签发 48 位加密随机 `peer_token`，并自动初始化审计与 3 目录连续性骨架。
-   * @param input 节点 ID、展示名、绑定 Worker ID 与允许工具列表入参对象（`#783`）。
+   * @param input 节点 ID、展示名、绑定 Worker ID、可选目标 Bot 与允许工具列表入参对象（`#783`）。
    * @returns 脱敏后的友机节点摘要。
    */
   createNode(input: CreatePeerNodeInput): PeerNodeSummary {
@@ -653,7 +788,15 @@ export class HubService {
       displayName = cleanName;
     }
 
+    const botBinding = this.resolveTargetBotBinding(input.targetBotId, input.targetBotName);
+
     let workerId = `peer-${nodeId}`;
+    if (botBinding.targetBotId !== undefined) {
+      const exclusiveInfo = this.ctx.get('relay')?.getExclusiveHelperInfo(botBinding.targetBotId);
+      if (exclusiveInfo !== undefined) {
+        workerId = exclusiveInfo.workerId;
+      }
+    }
     if (typeof input.workerId === 'string' && input.workerId.trim().length > 0) {
       const cleanWorker = input.workerId.trim();
       if (cleanWorker.length > 64 || /[\0\r\n]/u.test(cleanWorker)) {
@@ -669,6 +812,8 @@ export class HubService {
       nodeId,
       displayName,
       workerId,
+      ...(botBinding.targetBotId !== undefined && { targetBotId: botBinding.targetBotId }),
+      ...(botBinding.targetBotName !== undefined && { targetBotName: botBinding.targetBotName }),
       peerToken: '',
       credentials: [
         {
@@ -891,9 +1036,33 @@ export class HubService {
 
     const code = crypto.randomBytes(16).toString('hex');
     const now = Date.now();
+
+    let effectiveTargetBotId = node.targetBotId;
+    let effectiveTargetBotName = node.targetBotName;
+    if (input.targetBotId !== undefined) {
+      const overrideBinding = this.resolveTargetBotBinding(input.targetBotId, input.targetBotName);
+      effectiveTargetBotId = overrideBinding.targetBotId;
+      effectiveTargetBotName = overrideBinding.targetBotName;
+      if (effectiveTargetBotId !== undefined) {
+        const updatedNode: PeerNodeRecord = {
+          ...node,
+          targetBotId: effectiveTargetBotId,
+          targetBotName: effectiveTargetBotName,
+          updatedAt: now,
+        };
+        this.nodesById.set(nodeId, updatedNode);
+        this.persistNodes();
+      }
+    }
+    if (effectiveTargetBotId !== undefined && effectiveTargetBotName === undefined) {
+      effectiveTargetBotName = this.ctx.get('bots')?.getBot(effectiveTargetBotId)?.name ?? effectiveTargetBotId;
+    }
+
     const record: PeerInviteRecord = {
       code,
       nodeId,
+      ...(effectiveTargetBotId !== undefined && { targetBotId: effectiveTargetBotId }),
+      ...(effectiveTargetBotName !== undefined && { targetBotName: effectiveTargetBotName }),
       publicBaseUrl,
       inviteUrl: `${publicBaseUrl}/jb-cfg/${code}`,
       expiresAt: now + Math.round(ttlHours * 3600_000),
@@ -1004,6 +1173,15 @@ export class HubService {
       this.rejectPendingToolsForNode(node.nodeId, '节点凭证已超出保留上限并淘汰，旧连接已断开');
     }
 
+    const effectiveTargetBotId = updatedNode.targetBotId ?? consumed.targetBotId;
+    let effectiveTargetBotName = updatedNode.targetBotName ?? consumed.targetBotName;
+    if (effectiveTargetBotId !== undefined) {
+      const liveBot = this.ctx.get('bots')?.getBot(effectiveTargetBotId);
+      if (liveBot !== undefined) {
+        effectiveTargetBotName = liveBot.name;
+      }
+    }
+
     return yaml.stringify({
       peer_node: {
         mode: 'spoke',
@@ -1011,6 +1189,8 @@ export class HubService {
         node_id: updatedNode.nodeId,
         peer_token: mintedToken,
         allowed_tools: [...updatedNode.allowedTools],
+        ...(effectiveTargetBotId !== undefined && { target_bot_id: effectiveTargetBotId }),
+        ...(effectiveTargetBotName !== undefined && { target_bot_name: effectiveTargetBotName }),
       },
     });
   }
@@ -1092,11 +1272,20 @@ export class HubService {
     this.socketAlive.set(freshNode.nodeId, true);
     this.touchNodeLastSeen(freshNode.nodeId);
 
+    let liveTargetBotName = freshNode.targetBotName;
+    if (freshNode.targetBotId !== undefined) {
+      const liveBot = this.ctx.get('bots')?.getBot(freshNode.targetBotId);
+      if (liveBot !== undefined) {
+        liveTargetBotName = liveBot.name;
+      }
+    }
     const authOkFrame: PeerWsFrame = {
       type: 'auth_ok',
       nodeId: freshNode.nodeId,
       displayName: freshNode.displayName,
       allowedTools: [...freshNode.allowedTools],
+      ...(freshNode.targetBotId !== undefined && { targetBotId: freshNode.targetBotId }),
+      ...(liveTargetBotName !== undefined && { targetBotName: liveTargetBotName }),
       serverTime: Date.now(),
     };
     this.safeSendFrame(ws, authOkFrame);
@@ -1209,6 +1398,166 @@ export class HubService {
       });
     }
     return { delivered, messageId };
+  }
+
+  /**
+   * 依据 Mode A 隔离会话 ID（`ses_peer_<targetBotId>_<nodeId>`）反向查找匹配的活跃友机节点记录。
+   * @param sessionId 会话 ID。
+   * @param botId 可选当前会话绑定的机器人 ID。
+   * @returns 匹配的活跃节点记录或 undefined。
+   */
+  resolveNodeForPeerSession(sessionId: string, botId?: string): PeerNodeRecord | undefined {
+    const cleanSid = sessionId.trim();
+    if (!cleanSid.startsWith('ses_peer_')) return undefined;
+
+    for (const node of this.nodesById.values()) {
+      if (node.status !== 'active') {
+        continue;
+      }
+      if (node.targetBotId !== undefined && buildModeAPeerSessionId(node.targetBotId, node.nodeId) === cleanSid) {
+        return node;
+      }
+      if (
+        botId !== undefined
+        && botId.trim().length > 0
+        && (node.targetBotId === undefined || node.targetBotId === botId.trim())
+        && buildModeAPeerSessionId(botId.trim(), node.nodeId) === cleanSid
+      ) {
+        return node;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * 向指定友机节点推送 Mode A 终态完整回复帧（`chat_reply`，支持 AI 助手回复与主机负责人随时插话）。
+   * 严格校验节点活跃态与发信 Worker 归属（允许节点绑定的 `workerId` 或 `targetBotId` 的独占助手，阻断无关 Worker 越权）。
+   * @param input 目标节点、正文、发送角色/名称及可选请求关联字段（`#783`）。
+   * @returns 是否实时发出及投递消息 ID。
+   */
+  sendChatReplyToPeer(input: SendChatReplyToPeerInput): { readonly delivered: boolean; readonly messageId: string } {
+    const nodeId = scaffoldMod.validatePeerNodeId(input.nodeId);
+    const node = this.nodesById.get(nodeId);
+    if (node === undefined) {
+      throw new typesMod.PeerNodeError(404, 'NODE_NOT_FOUND', `未找到友机节点：${nodeId}`);
+    }
+    if (node.status !== 'active') {
+      throw new typesMod.PeerNodeError(403, 'NODE_INACTIVE', `友机节点 ${nodeId} 当前状态为 ${node.status}，禁止发送消息`);
+    }
+    if (typeof input.text !== 'string' || input.text.trim().length === 0) {
+      throw new typesMod.PeerNodeError(400, 'BAD_INPUT', '发送消息正文 text 不能为空');
+    }
+
+    if (input.requireFromWorker !== undefined) {
+      const cleanExpectedWorker = input.requireFromWorker.trim();
+      let targetExclusiveWorker: string | undefined;
+      if (node.targetBotId !== undefined) {
+        targetExclusiveWorker = this.ctx.get('relay')?.getExclusiveHelperInfo(node.targetBotId)?.workerId;
+      }
+      const matchesNodeWorker = cleanExpectedWorker.length > 0 && cleanExpectedWorker === node.workerId;
+      const matchesExclusiveHelper =
+        cleanExpectedWorker.length > 0
+        && targetExclusiveWorker !== undefined
+        && cleanExpectedWorker === targetExclusiveWorker;
+      if (!matchesNodeWorker && !matchesExclusiveHelper) {
+        throw new security.SecurityError('SEC-01', 403, '消息发送方 Worker 与友机节点绑定身份不一致');
+      }
+    }
+
+    const cleanText = input.text.trim();
+    const now = Date.now();
+    const messageId = `prpl_${crypto.randomUUID()}`;
+    const effectiveBotId = input.botId?.trim() || node.targetBotId || '';
+    let defaultSenderName = node.targetBotName || '远程助手';
+    if (input.sender === 'owner') {
+      defaultSenderName = '主机负责人';
+    }
+    const senderName = input.senderName.trim() || defaultSenderName;
+
+    let resolvedRequestId = input.requestId?.trim();
+    if ((resolvedRequestId === undefined || resolvedRequestId.length === 0) && input.replyToMessageId !== undefined) {
+      resolvedRequestId = this.consumeRelayRequestId(input.replyToMessageId);
+    }
+
+    let auditSenderLabel = `AI (${senderName})`;
+    if (input.sender === 'owner') {
+      auditSenderLabel = `Owner (${senderName})`;
+    }
+    scaffoldMod.appendDailyChatMarkdown({
+      baseDir: this.getNodeAuditDir(nodeId),
+      senderLabel: auditSenderLabel,
+      text: cleanText,
+      timestamp: now,
+    });
+
+    const frame: PeerWsChatReplyFrame = {
+      type: 'chat_reply',
+      id: messageId,
+      ...(resolvedRequestId !== undefined && resolvedRequestId.length > 0 && { requestId: resolvedRequestId }),
+      botId: effectiveBotId,
+      text: cleanText,
+      sender: input.sender,
+      senderName,
+      timestamp: now,
+      ...(input.replyToMessageId !== undefined && { replyToMessageId: input.replyToMessageId }),
+    };
+
+    const sock = this.activeSockets.get(nodeId);
+    let delivered = false;
+    if (sock !== undefined && sock.readyState === 1) {
+      delivered = this.safeSendFrame(sock, frame);
+    }
+
+    if (!delivered && input.enqueueIfOffline !== false) {
+      const queue = this.pendingChatOut.get(nodeId) ?? [];
+      if (queue.length >= MAX_QUEUED_CHAT_OUT) {
+        queue.shift();
+      }
+      queue.push(frame);
+      this.pendingChatOut.set(nodeId, queue);
+    }
+
+    if (!this.disposed) {
+      this.ctx.emit('peer-node/chat-out', {
+        nodeId,
+        text: cleanText,
+        delivered,
+        timestamp: now,
+      });
+    }
+    return { delivered, messageId };
+  }
+
+  /**
+   * 登记 Relay 协同消息 ID 到 Spoke `chat_send` 请求 ID 的有界关联表（最多保留 1000 条）。
+   * @param relayMessageId Relay 协同消息主键 ID。
+   * @param requestId Spoke 发来的请求追踪 ID。
+   */
+  private rememberRelayRequestId(relayMessageId: string, requestId: string): void {
+    this.relayRequestIdByMessageId.delete(relayMessageId);
+    this.relayRequestIdByMessageId.set(relayMessageId, requestId);
+    if (this.relayRequestIdByMessageId.size > 1000) {
+      const oldest = this.relayRequestIdByMessageId.keys().next().value;
+      if (oldest !== undefined) {
+        this.relayRequestIdByMessageId.delete(oldest);
+      }
+    }
+  }
+
+  /**
+   * 按 Relay 协同消息 ID 取出并消费关联的 Spoke `requestId`。
+   * @param relayMessageId Relay 协同消息主键 ID。
+   * @returns 关联的 `requestId` 或 undefined。
+   */
+  private consumeRelayRequestId(relayMessageId: string): string | undefined {
+    const key = relayMessageId.trim();
+    if (key.length === 0) return undefined;
+
+    const hit = this.relayRequestIdByMessageId.get(key);
+    if (hit !== undefined) {
+      this.relayRequestIdByMessageId.delete(key);
+    }
+    return hit;
   }
 
   /**
@@ -1545,6 +1894,11 @@ export class HubService {
       return;
     }
 
+    if (frame.type === 'chat_send') {
+      void this.handleChatSendFrame(currentNode, ws, frame).catch(() => undefined);
+      return;
+    }
+
     if (frame.type === 'tool_res') {
       this.handleToolResultFrame(nodeId, frame);
     }
@@ -1606,6 +1960,198 @@ export class HubService {
         text: cleanText,
         timestamp: ts,
       });
+    }
+  }
+
+  /**
+   * 处理 Spoke 发来的 Mode A `chat_send` 对话请求帧：
+   * 1. 严格锁定 Hub 侧为该节点强绑定的 `targetBotId`（绝不信任 Spoke 传来的 `botId` 或 `sessionId`）；
+   * 2. 立即回传轻量非流式 `chat_status`（`已送达远程，处理中…`）；
+   * 3. 强制按确定性会话 ID `ses_peer_<targetBotId>_<nodeId>` 隔离每个好友，并为消息加注 `[<displayName>]` 身份前缀；
+   * 4. 双轨执行：目标 Bot 为独占外部 AI（`exclusive_bots`）时镜像落库并入队 Relay；否则以严格访客 `TurnPolicy` 调内部 LLM 并回推 `chat_reply`。
+   * @param node 已认证的友机节点记录。
+   * @param ws 当前活跃 WebSocket 连接。
+   * @param rawFrame 解析后的 `chat_send` 报文对象。
+   */
+  private async handleChatSendFrame(
+    node: PeerNodeRecord,
+    ws: PeerSocketLike,
+    rawFrame: Record<string, unknown>,
+  ): Promise<void> {
+    if (typeof rawFrame.text !== 'string' || rawFrame.text.trim().length === 0) return;
+
+    const ts = Date.now();
+    let requestId = `preq_${crypto.randomUUID()}`;
+    if (typeof rawFrame.requestId === 'string' && rawFrame.requestId.trim().length > 0) {
+      requestId = rawFrame.requestId.trim().slice(0, 128);
+    }
+
+    if (!this.allowChatInByRate(node.nodeId, ts)) {
+      const rateLimitFrame: PeerWsChatStatusFrame = {
+        type: 'chat_status',
+        requestId,
+        status: 'failed',
+        message: '发送频率过高，请稍后再试',
+        timestamp: ts,
+      };
+      this.safeSendFrame(ws, rateLimitFrame);
+      return;
+    }
+
+    //G 严格采用 Hub 节点记录中强绑定的 targetBotId，绝不信任 Spoke 传入的 botId 越权跳转其他机器人。
+    const pinnedBotId = node.targetBotId?.trim() ?? '';
+    if (pinnedBotId.length === 0) {
+      const unboundFrame: PeerWsChatStatusFrame = {
+        type: 'chat_status',
+        requestId,
+        status: 'failed',
+        message: '远程主机尚未为该友机绑定目标机器人',
+        timestamp: ts,
+      };
+      this.safeSendFrame(ws, unboundFrame);
+      return;
+    }
+
+    const botsSvc = this.ctx.get('bots');
+    const targetBot = botsSvc?.getBot(pinnedBotId);
+    if (botsSvc === undefined || targetBot === undefined) {
+      const missingBotFrame: PeerWsChatStatusFrame = {
+        type: 'chat_status',
+        requestId,
+        status: 'failed',
+        message: '远程目标机器人当前不可用',
+        botId: pinnedBotId,
+        timestamp: ts,
+      };
+      this.safeSendFrame(ws, missingBotFrame);
+      return;
+    }
+
+    const cleanText = rawFrame.text.trim().slice(0, 64_000);
+    const taggedText = `[${node.displayName}] ${cleanText}`;
+    const peerSessionId = buildModeAPeerSessionId(targetBot.id, node.nodeId);
+
+    //M 1. 立即回传轻量非流式处理中状态帧（不推 token 流）。
+    const statusFrame: PeerWsChatStatusFrame = {
+      type: 'chat_status',
+      requestId,
+      status: 'processing',
+      message: '已送达远程，处理中…',
+      botId: targetBot.id,
+      timestamp: ts,
+    };
+    this.safeSendFrame(ws, statusFrame);
+
+    scaffoldMod.appendDailyChatMarkdown({
+      baseDir: this.getNodeAuditDir(node.nodeId),
+      senderLabel: `Friend (${node.displayName})`,
+      text: cleanText,
+      timestamp: ts,
+    });
+
+    const relaySvc = this.ctx.get('relay');
+    const exclusiveHelper = relaySvc?.getExclusiveHelperInfo(targetBot.id);
+    const routedWorkerId = exclusiveHelper?.workerId ?? node.workerId;
+
+    if (!this.disposed) {
+      this.ctx.emit('peer-node/chat-in', {
+        nodeId: node.nodeId,
+        workerId: routedWorkerId,
+        text: taggedText,
+        timestamp: ts,
+      });
+    }
+
+    //M 2. 路径 1：目标 Bot 由外部协同 AI（exclusive_bots）独占接管 → 镜像入独立好友会话 + 入队 Relay。
+    if (exclusiveHelper !== undefined && relaySvc !== undefined) {
+      try {
+        const enqueued = await relaySvc.enqueueInbound({
+          toWorker: exclusiveHelper.workerId,
+          fromWorker: `peer:${node.nodeId}`,
+          sessionId: peerSessionId,
+          text: taggedText,
+          direction: 'inbound',
+          createdAt: ts,
+        });
+        this.rememberRelayRequestId(String(enqueued.id), requestId);
+
+        await botsSvc.mirrorInboundMessage({
+          sessionId: peerSessionId,
+          bot: targetBot.id,
+          text: taggedText,
+          from: `peer:${node.nodeId}`,
+          channel: 'peer',
+          workspace: targetBot.workspace,
+          createdAt: ts,
+          relayPending: {
+            workerId: exclusiveHelper.workerId,
+            displayName: exclusiveHelper.displayName,
+            matchedPrefix: 'peer_mode_a',
+            relayMessageId: enqueued.id,
+            forwardedAt: ts,
+          },
+        });
+      } catch {
+        const failFrame: PeerWsChatStatusFrame = {
+          type: 'chat_status',
+          requestId,
+          status: 'failed',
+          message: '远程协同队列转发失败，请稍后重试',
+          botId: targetBot.id,
+          timestamp: Date.now(),
+        };
+        this.safeSendFrame(ws, failFrame);
+      }
+      return;
+    }
+
+    //M 3. 路径 2：目标 Bot 为普通内部 LLM 机器人 → 以严格访客 TurnPolicy（无 Bash、无私有基因）执行并推回完整终态回复。
+    try {
+      const llmRes = await botsSvc.receiveMessage({
+        bot: targetBot.id,
+        sessionId: peerSessionId,
+        text: taggedText,
+        from: `peer:${node.nodeId}`,
+        workspace: targetBot.workspace,
+        turnPolicy: {
+          role: 'guest',
+          privateContext: false,
+          memoryScopes: [`peer:${node.nodeId}`],
+          toolAllowlist: ['memory_search', 'load_skill'],
+        },
+      });
+      const finalReply = llmRes.reply.trim();
+      if (finalReply.length > 0) {
+        this.sendChatReplyToPeer({
+          nodeId: node.nodeId,
+          botId: targetBot.id,
+          text: finalReply,
+          sender: 'assistant',
+          senderName: targetBot.name,
+          requestId,
+          enqueueIfOffline: true,
+        });
+        return;
+      }
+      const emptyFrame: PeerWsChatStatusFrame = {
+        type: 'chat_status',
+        requestId,
+        status: 'failed',
+        message: '远程助手未返回有效回复，请稍后重试',
+        botId: targetBot.id,
+        timestamp: Date.now(),
+      };
+      this.safeSendFrame(ws, emptyFrame);
+    } catch {
+      const errFrame: PeerWsChatStatusFrame = {
+        type: 'chat_status',
+        requestId,
+        status: 'failed',
+        message: '远程助手处理失败，请稍后重试',
+        botId: targetBot.id,
+        timestamp: Date.now(),
+      };
+      this.safeSendFrame(ws, errFrame);
     }
   }
 

@@ -5154,6 +5154,8 @@ export async function createPeerNode(params: {
   readonly nodeId: string;
   readonly displayName?: string;
   readonly workerId?: string;
+  readonly targetBotId?: string;
+  readonly targetBotName?: string;
   readonly allowedTools?: readonly types.PeerToolName[];
 }): Promise<types.PeerNodeSummary> {
   const res = await requestJson<{ readonly ok: boolean; readonly node: types.PeerNodeSummary }>('./api/peer/nodes', {
@@ -5208,6 +5210,8 @@ export async function fetchPeerInvites(abortSignal?: AbortSignal): Promise<reado
 export async function createPeerInvite(params: {
   readonly nodeId: string;
   readonly publicBaseUrl?: string;
+  readonly targetBotId?: string;
+  readonly targetBotName?: string;
   readonly ttlHours?: number;
   readonly maxUses?: number;
 }): Promise<types.PeerInviteRecord> {

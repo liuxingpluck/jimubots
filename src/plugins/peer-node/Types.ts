@@ -63,6 +63,8 @@ export interface PeerNodeRecord {
   readonly nodeId: string;                                  /** 友机节点唯一 ID（如 friend-alpha） */
   readonly displayName: string;                             /** 友机展示名称 */
   readonly workerId: string;                                /** Hub 侧绑定的外部协同 Worker ID */
+  readonly targetBotId?: string;                            /** Hub 侧强绑定的目标机器人 ID（Mode A 固定路由，防越权跳 Bot） */
+  readonly targetBotName?: string;                          /** Hub 侧强绑定的目标机器人展示名 */
   readonly peerToken: string;                               /** 兼容保留字段（新记录置空，明文不落盘） */
   readonly credentials?: readonly PeerNodeCredential[];     /** 哈希化独立凭证列表（支持单次吊销与轮换） */
   readonly status: PeerNodeStatus;                          /** 当前启停状态（active / paused / revoked） */
@@ -77,6 +79,8 @@ export interface PeerNodeSummary {
   readonly nodeId: string;                           /** 友机节点唯一 ID */
   readonly displayName: string;                      /** 友机展示名称 */
   readonly workerId: string;                         /** 绑定的外部协同 Worker ID */
+  readonly targetBotId?: string;                     /** 可选强绑定的目标机器人 ID */
+  readonly targetBotName?: string;                   /** 可选强绑定的目标机器人展示名 */
   readonly status: PeerNodeStatus;                   /** 当前状态（active / paused / revoked） */
   readonly allowedTools: readonly PeerToolName[];    /** 授权开放工具清单 */
   readonly createdAt: number;                        /** 创建毫秒时间戳 */
@@ -90,6 +94,8 @@ export interface PeerNodeSummary {
 export interface PeerInviteRecord {
   readonly code: string;              /** 32 位以上加密随机一次性邀请码 */
   readonly nodeId: string;            /** 目标友机节点 ID */
+  readonly targetBotId?: string;      /** 可选邀请携带的目标机器人 ID */
+  readonly targetBotName?: string;    /** 可选邀请携带的目标机器人展示名 */
   readonly publicBaseUrl: string;     /** 对外暴露的 Hub 公开访问根地址 */
   readonly inviteUrl: string;         /** 完整可分享的一键导入链接 */
   readonly expiresAt: number;         /** 失效截止毫秒时间戳 */
@@ -105,6 +111,8 @@ export interface PeerWsAuthOkFrame {
   readonly nodeId: string;                           /** 已核验的节点 ID */
   readonly displayName: string;                      /** 节点展示名 */
   readonly allowedTools: readonly PeerToolName[];    /** Hub 侧下发的允许工具白名单 */
+  readonly targetBotId?: string;                     /** 可选 Hub 强绑定的目标机器人 ID */
+  readonly targetBotName?: string;                   /** 可选 Hub 强绑定的目标机器人展示名 */
   readonly serverTime: number;                       /** 服务端毫秒时间戳 */
 }
 
@@ -166,6 +174,39 @@ export interface PeerWsToolResFrame {
   readonly truncated?: boolean;    /** 输出是否发生截断 */
 }
 
+/** 友机主聊天框发往 Hub 的 Mode A 对话请求帧（Spoke → Hub）。 */
+export interface PeerWsChatSendFrame {
+  readonly type: 'chat_send';      /** 帧类型标识 */
+  readonly requestId: string;      /** 请求唯一追踪 ID */
+  readonly text: string;           /** 好友发送的消息正文 */
+  readonly timestamp: number;      /** 发送毫秒时间戳 */
+  readonly sessionId?: string;     /** Spoke 本地会话 ID（Hub 侧严格忽略并强制采用 ses_peer_<targetBotId>_<nodeId>） */
+  readonly botId?: string;         /** 仅作诊断字段，Hub 侧绝对不信任并强制使用节点强绑定的 targetBotId */
+}
+
+/** Hub 回推给友机的非流式处理状态帧（Hub → Spoke）。 */
+export interface PeerWsChatStatusFrame {
+  readonly type: 'chat_status';                  /** 帧类型标识 */
+  readonly requestId: string;                    /** 关联请求追踪 ID */
+  readonly status: 'processing' | 'failed';      /** 状态枚举（处理中 / 失败） */
+  readonly message: string;                      /** 轻量中文状态说明（如「已送达远程，处理中…」） */
+  readonly botId?: string;                       /** Hub 侧实际路由的目标机器人 ID */
+  readonly timestamp: number;                    /** 状态生成毫秒时间戳 */
+}
+
+/** Hub 回推给友机的完整终态回复帧（Hub → Spoke，支持 AI 回复与负责人随时插话）。 */
+export interface PeerWsChatReplyFrame {
+  readonly type: 'chat_reply';               /** 帧类型标识 */
+  readonly id: string;                       /** 唯一消息 ID（用于断线重连去重） */
+  readonly requestId?: string;               /** 可选关联的原 chat_send 请求 ID */
+  readonly botId: string;                    /** Hub 侧目标机器人 ID */
+  readonly text: string;                     /** 完整回复正文 */
+  readonly sender: 'assistant' | 'owner';    /** 回复者身份（assistant=AI 助手 / owner=主机负责人） */
+  readonly senderName: string;               /** 回复者展示名称 */
+  readonly timestamp: number;                /** 生成毫秒时间戳 */
+  readonly replyToMessageId?: string;        /** 可选关联协同消息 ID */
+}
+
 /** Hub ⇄ Spoke 反向 WebSocket 全量通信帧联合类型。 */
 export type PeerWsFrame =
   | PeerWsAuthOkFrame
@@ -173,6 +214,9 @@ export type PeerWsFrame =
   | PeerWsPongFrame
   | PeerWsChatInFrame
   | PeerWsChatOutFrame
+  | PeerWsChatSendFrame
+  | PeerWsChatStatusFrame
+  | PeerWsChatReplyFrame
   | PeerWsToolReqFrame
   | PeerWsToolCancelFrame
   | PeerWsToolResFrame;
@@ -198,6 +242,8 @@ export interface PeerNodeSpokeYamlConfig {
   readonly node_id: string;                           /** Hub 分配的节点 ID */
   readonly peer_token: string;                        /** Hub 签发的反向 WS 专属凭证 */
   readonly allowed_tools: readonly PeerToolName[];    /** 允许被远端调用的本地工具白名单 */
+  readonly target_bot_id?: string;                    /** 可选 Hub 绑定的目标机器人 ID */
+  readonly target_bot_name?: string;                  /** 可选 Hub 绑定的目标机器人显示名称 */
   readonly workspace_root?: string;                   /** 可选本地覆盖的授权工作区相对或绝对路径 */
 }
 
@@ -242,6 +288,9 @@ export interface SpokeStatusSnapshot {
   readonly mode: 'spoke' | 'unconfigured';           /** 当前运行模式 */
   readonly nodeId: string;                           /** 当前节点 ID（未配置为空串） */
   readonly hubUrl: string;                           /** 目标 Hub 地址（未配置为空串） */
+  readonly targetBotId?: string;                     /** 可选 Hub 绑定的目标机器人 ID */
+  readonly targetBotName?: string;                   /** 可选 Hub 绑定的目标机器人展示名 */
+  readonly remoteBotId?: string;                     /** 可选在本地侧栏合成的远程机器人 ID（remote_<targetBotId>） */
   readonly connected: boolean;                       /** 底层 WS 是否已打开 */
   readonly authenticated: boolean;                   /** 是否已收到 Hub `auth_ok` 握手确认 */
   readonly reconnectAttempts: number;                /** 连续重连尝试次数 */

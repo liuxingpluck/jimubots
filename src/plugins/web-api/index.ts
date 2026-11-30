@@ -30,6 +30,7 @@ import type {
   ThinkingEffort,
 } from '../../types/AgentCore.ts';
 import type { RelayExclusiveHelperInfo, RelayMessageRecord } from '../../types/Collab.ts';
+import type { RemotePeerBotProfile } from '../../types/PeerNode.ts';
 import type { TraceEventItem, TraceRecordPayload } from '../../types/Trace.ts';
 import type {
   EnqueueResult,
@@ -38,6 +39,7 @@ import type {
   QueueSettled,
 } from '../agent-core/SessionQueue.ts';
 import type { SwarmService } from '../collab/index.ts';
+import type {} from '../peer-node/index.ts';
 import type { TraceService } from '../trace/index.ts';
 import type { PluginContract } from '../Contract.ts';
 import * as compressionMod from './Compression.ts';
@@ -70,7 +72,7 @@ export const contract = {
   entry: {
     function: 'apply',
     inject,
-    optionalInject: ['db', 'modelPi', 'trace', 'swarm', 'relay', 'sessionQueue'],
+    optionalInject: ['db', 'modelPi', 'trace', 'swarm', 'relay', 'sessionQueue', 'peerNode'],
     coreServices: ['resources', 'sessions', 'tools'],
   },
   reads: {
@@ -1875,11 +1877,17 @@ export class WebApiService extends cordis.Service {
       this.closeAllSseStreams();
     });
 
-    //M 1. GET /api/bots：返回动态机器人名单（受 SEC-01 requireVerified 保护），自动附带 exclusive_bots 接管元信息。
+    //M 1. GET /api/bots：返回动态机器人名单（受 SEC-01 requireVerified 保护），自动附带 exclusive_bots 与 Spoke 合成远程 Bot。
     app.get('/api/bots', async (req) => {
       security.requireVerified(server.getRequestAuth(req));
       const relaySvc = this.ctx.get('relay');
-      const bots = this.ctx.bots.listBots().map((botItem) => {
+      const bots: Array<
+        ReturnType<typeof this.ctx.bots.listBots>[number] & {
+          readonly exclusiveHelper?: RelayExclusiveHelperInfo;             /** 可选外部 AI 独占接管摘要 */
+          readonly isRemotePeer?: true;                                    /** 可选远程友机机器人标记 */
+          readonly remoteStatus?: RemotePeerBotProfile['remoteStatus'];    /** 可选远程友机连接状态 */
+        }
+      > = this.ctx.bots.listBots().map((botItem) => {
         const exclusiveHelper: RelayExclusiveHelperInfo | undefined = relaySvc?.getExclusiveHelperInfo(botItem.id);
         if (exclusiveHelper === undefined) return botItem;
 
@@ -1888,9 +1896,14 @@ export class WebApiService extends cordis.Service {
           exclusiveHelper,
         };
       });
+      const peerNodeSvc = this.ctx.get('peerNode');
+      const remoteBot = peerNodeSvc?.getRemoteBotProfile();
+      if (remoteBot !== undefined && !bots.some((item) => item.id === remoteBot.id)) {
+        bots.push(remoteBot);
+      }
       return {
         ok: true,    /** 请求成功标志 */
-        bots,        /** 配置中已注册的机器人列表（独占机器人含 exclusiveHelper） */
+        bots,        /** 配置中已注册的机器人列表（独占机器人含 exclusiveHelper，Spoke 含合成远程 Bot） */
       };
     });
 
@@ -2003,6 +2016,50 @@ export class WebApiService extends cordis.Service {
       if (syncBotLookup === undefined && existingAsyncForSync !== undefined) {
         syncBotLookup = existingAsyncForSync.botId;
       }
+
+      //M Spoke 远程机器人主框直发路径（Mode A 非流式：写入本地会话并经反向 WS 发送 chat_send，立即返回处理中回执）。
+      const peerNodeForSync = this.ctx.get('peerNode');
+      const remoteBotForSync = peerNodeForSync?.getRemoteBotProfile();
+      if (
+        peerNodeForSync !== undefined
+        && remoteBotForSync !== undefined
+        && syncBotLookup === remoteBotForSync.id
+      ) {
+        try {
+          let remoteSyncSid: string | undefined;
+          if (requestedSid.length > 0) {
+            remoteSyncSid = requestedSid;
+          }
+          const dispatched = await peerNodeForSync.dispatchRemoteBotChat({
+            sessionId: remoteSyncSid,
+            text: payload.text,
+            from: payload.from,
+            clientMsgId: payload.clientMsgId,
+            owner: serverOwner,
+          });
+          await reply.code(200).send({
+            ok: true,
+            messageId: dispatched.messageId,
+            sessionId: dispatched.sessionId,
+            turnNodeId: '',
+            bot: dispatched.botName,
+            reply: dispatched.statusMessage,
+            status: 'running',
+            steps: 0,
+            toolRecords: [],
+            channel: 'http',
+            routedTo: `remote:${remoteBotForSync.remoteStatus.nodeId}`,
+          });
+          return;
+        } catch (error: unknown) {
+          if (error instanceof security.SecurityError) {
+            throw error;
+          }
+          await reply.code(400).send({ ok: false, error: getErrorMessage(error) });
+          return;
+        }
+      }
+
       const previewBot = this.ctx.bots.getBot(syncBotLookup);
       let previewWs = payload.workspace?.trim() ?? '';
       if (previewWs.length === 0) {
@@ -2176,6 +2233,45 @@ export class WebApiService extends cordis.Service {
       }
       if (botLookupKey === undefined && existingAsync !== undefined) {
         botLookupKey = existingAsync.botId;
+      }
+
+      //M Spoke 远程机器人主框异步直发路径（Mode A 非流式：落本地会话 + 发 chat_send，立即秒回 202 Accepted）。
+      const peerNodeForAsync = this.ctx.get('peerNode');
+      const remoteBotForAsync = peerNodeForAsync?.getRemoteBotProfile();
+      if (
+        peerNodeForAsync !== undefined
+        && remoteBotForAsync !== undefined
+        && botLookupKey === remoteBotForAsync.id
+      ) {
+        try {
+          let explicitSid: string | undefined;
+          if (payload.sessionId !== undefined && payload.sessionId.trim().length > 0) {
+            explicitSid = payload.sessionId.trim();
+          }
+          const dispatched = await peerNodeForAsync.dispatchRemoteBotChat({
+            sessionId: explicitSid,
+            text: payload.text,
+            from: payload.from,
+            clientMsgId: payload.clientMsgId,
+            owner: serverOwner,
+          });
+          await reply.code(202).send({
+            ok: true,
+            accepted: true,
+            sessionId: dispatched.sessionId,
+            botId: dispatched.botId,
+            botName: dispatched.botName,
+            status: 'running',
+            messageId: dispatched.messageId,
+          });
+          return;
+        } catch (error: unknown) {
+          if (error instanceof security.SecurityError) {
+            throw error;
+          }
+          await reply.code(400).send({ ok: false, error: getErrorMessage(error) });
+          return;
+        }
       }
 
       const resolvedBot = this.ctx.bots.getBot(botLookupKey);

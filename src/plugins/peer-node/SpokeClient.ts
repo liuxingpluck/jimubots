@@ -21,10 +21,16 @@ import * as scaffoldMod from './ContextScaffold.ts';
 import * as runnerMod from './SpokeToolRunner.ts';
 import * as typesMod from './Types.ts';
 import type {
+  DispatchRemoteBotChatInput,
+  DispatchRemoteBotChatResult,
+  RemotePeerBotProfile,
+} from '../../types/PeerNode.ts';
+import type {
   PeerContextIndexSnapshot,
   PeerNodeSpokeYamlConfig,
   PeerToolName,
   PeerWsChatInFrame,
+  PeerWsChatSendFrame,
   PeerWsToolReqFrame,
   PeerWsToolResFrame,
   SpokeMessageEntry,
@@ -67,12 +73,42 @@ export interface NormalizedSpokeConfig {
   readonly nodeId: string;                           /** 分配的友机节点 ID */
   readonly peerToken: string;                        /** 反向连接认证令牌 */
   readonly allowedTools: readonly PeerToolName[];    /** 本地与 Hub 交集后的有效工具白名单 */
+  readonly targetBotId?: string;                     /** 可选 Hub 绑定的目标机器人 ID */
+  readonly targetBotName?: string;                   /** 可选 Hub 绑定的目标机器人显示名称 */
   readonly workspaceRoot?: string;                   /** 可选覆盖工作区根目录 */
   readonly kbDirs?: readonly string[];               /** 可选本地策略限定知识库子目录 */
   readonly reconnectMinMs: number;                   /** 重连最小退避间隔毫秒数 */
   readonly reconnectMaxMs: number;                   /** 重连最大退避间隔毫秒数 */
   readonly heartbeatMs: number;                      /** 心跳检测间隔毫秒数 */
   readonly slowProbeMs: number;                      /** 收到 4003 后的慢速探活间隔毫秒数 */
+}
+
+/**
+ * 计算 Spoke 侧栏展示的合成远程机器人 ID（`remote_<targetBotId>`，缺失时回退 `remote_<nodeId>`）。
+ * @param targetBotId 可选 Hub 目标机器人 ID。
+ * @param nodeId Spoke 节点 ID。
+ * @returns 合成远程机器人唯一 ID。
+ */
+export function buildRemotePeerBotId(targetBotId: string | undefined, nodeId: string): string {
+  const cleanTarget = (targetBotId ?? '').trim();
+  if (cleanTarget.length > 0) return `remote_${cleanTarget}`;
+
+  return `remote_${nodeId}`;
+}
+
+/**
+ * 解析 Spoke 侧栏展示的远程机器人显示名称（优先 Hub 下发的 `targetBotName`，缺省回退「远程好友助手」）。
+ * @param targetBotName 可选目标机器人展示名。
+ * @param targetBotId 可选目标机器人 ID。
+ * @returns 显示名称字符串。
+ */
+export function resolveRemotePeerBotName(targetBotName?: string, targetBotId?: string): string {
+  if (typeof targetBotName === 'string' && targetBotName.trim().length > 0) {
+    return targetBotName.trim();
+  }
+  if (typeof targetBotId === 'string' && targetBotId.trim().length > 0) return targetBotId.trim();
+
+  return '远程好友助手';
 }
 
 /** 可注入的 Fetch 函数类型。 */
@@ -92,6 +128,10 @@ export interface ImportSpokeConfigResult {
   readonly ok: boolean;                                 /** 导入成功标志 */
   readonly nodeId: string;                              /** 导入的友机节点 ID */
   readonly hubUrl: string;                              /** 导入的目标 Hub 地址 */
+  readonly botId: string;                               /** 合成的本地远程机器人 ID（如 remote_friend_assistant） */
+  readonly botName: string;                             /** 合成的本地远程机器人显示名称（如 积木好友助手） */
+  readonly targetBotId?: string;                        /** 可选 Hub 目标机器人 ID */
+  readonly targetBotName?: string;                      /** 可选 Hub 目标机器人显示名称 */
   readonly allowedTools: readonly PeerToolName[];       /** 导入后实际生效的允许工具清单 */
   readonly requestedTools?: readonly PeerToolName[];    /** Hub 邀请中请求开放的工具清单 */
   readonly grantedTools?: readonly PeerToolName[];      /** 与本地策略求交集后实际放行的工具清单 */
@@ -595,12 +635,30 @@ export function parseUntrustedSpokePeerSection(rawPeerNode: unknown): PeerNodeSp
   }
 
   const allowedTools = scaffoldMod.normalizeAllowedPeerTools(rawPeerNode.allowed_tools, false);
+  let targetBotId: string | undefined;
+  const rawTargetBotId = rawPeerNode.target_bot_id ?? rawPeerNode.targetBotId;
+  if (typeof rawTargetBotId === 'string' && rawTargetBotId.trim().length > 0) {
+    const cleanTargetId = rawTargetBotId.trim();
+    if (cleanTargetId.length <= 128 && !/[\0\r\n/\\]/u.test(cleanTargetId)) {
+      targetBotId = cleanTargetId;
+    }
+  }
+  let targetBotName: string | undefined;
+  const rawTargetBotName = rawPeerNode.target_bot_name ?? rawPeerNode.targetBotName;
+  if (typeof rawTargetBotName === 'string' && rawTargetBotName.trim().length > 0) {
+    const cleanTargetName = rawTargetBotName.trim();
+    if (cleanTargetName.length <= 120 && !/[\0\r\n]/u.test(cleanTargetName)) {
+      targetBotName = cleanTargetName;
+    }
+  }
   return {
     mode: 'spoke',
     hub_url: rawHubUrl.replace(/\/+$/u, ''),
     node_id: nodeId,
     peer_token: rawToken,
     allowed_tools: [...allowedTools],
+    ...(targetBotId !== undefined && { target_bot_id: targetBotId }),
+    ...(targetBotName !== undefined && { target_bot_name: targetBotName }),
   };
 }
 
@@ -677,6 +735,8 @@ export function resolveSpokeConfigFromSection(
     nodeId: validated.node_id,
     peerToken: validated.peer_token,
     allowedTools: effectiveTools,
+    ...(validated.target_bot_id !== undefined && { targetBotId: validated.target_bot_id }),
+    ...(validated.target_bot_name !== undefined && { targetBotName: validated.target_bot_name }),
     ...(workspaceRoot !== undefined && { workspaceRoot }),
     ...(localPolicy.kbDirs !== undefined && { kbDirs: [...localPolicy.kbDirs] }),
     reconnectMinMs,
@@ -700,6 +760,8 @@ function isSpokeConfigEqual(
   if (prevCfg.hubUrl !== nextCfg.hubUrl) return false;
   if (prevCfg.nodeId !== nextCfg.nodeId) return false;
   if (prevCfg.peerToken !== nextCfg.peerToken) return false;
+  if (prevCfg.targetBotId !== nextCfg.targetBotId) return false;
+  if (prevCfg.targetBotName !== nextCfg.targetBotName) return false;
   if (prevCfg.workspaceRoot !== nextCfg.workspaceRoot) return false;
   if (prevCfg.reconnectMinMs !== nextCfg.reconnectMinMs) return false;
   if (prevCfg.reconnectMaxMs !== nextCfg.reconnectMaxMs) return false;
@@ -715,26 +777,41 @@ function isSpokeConfigEqual(
   return !prevKb.some((d, idx) => nextKb[idx] !== d);
 }
 
+/** 挂起等待远程 Hub 回复的 Spoke 主聊天框请求句柄。 */
+interface PendingRemoteChatEntry {
+  readonly requestId: string;         /** 请求唯一追踪 ID */
+  readonly sessionId: string;         /** Spoke 本地持久化会话 ID */
+  readonly botMessageId?: string;     /** Spoke 本地持久化 bot_messages 主键 ID */
+  readonly botId: string;             /** 合成远程机器人 ID */
+  readonly botName: string;           /** 远程机器人显示名称 */
+  readonly createdAt: number;         /** 发送毫秒时间戳 */
+}
+
 /**
  * 友机端（Spoke）核心客户端：管理反向 WebSocket 出站隧道、本地消息持久化、工具沙箱调用与配置合并导入。
  */
 export class SpokeClient {
-  private readonly ctx: cordis.Context;                                   /** Cordis 上下文句柄 */
-  readonly toolRunner: runnerMod.SpokeToolRunner;                         /** 本地 8 工具沙箱执行器 */
-  private config: NormalizedSpokeConfig | undefined;                      /** 当前生效的 Spoke 连接配置 */
-  private ws: WebSocket | undefined;                                      /** 当前底层出站 WebSocket 实例 */
-  private connected = false;                                              /** WS 是否已处于 OPEN 状态 */
-  private authenticated = false;                                          /** 是否已收到 Hub `auth_ok` 确认 */
-  private stopped = true;                                                 /** 客户端是否处于停止状态 */
-  private reconnectAttempts = 0;                                          /** 连续重连计数 */
-  private reconnectTimer: ReturnType<typeof setTimeout> | undefined;      /** 退避重连定时器 */
-  private heartbeatTimer: ReturnType<typeof setInterval> | undefined;     /** 心跳保活定时器 */
-  private authTimeoutTimer: ReturnType<typeof setTimeout> | undefined;    /** auth_ok 握手超时定时器 */
-  private lastPongAt = 0;                                                 /** 最近一次收到 Hub 活性响应时间戳 */
-  private lastConnectedAt: number | null = null;                          /** 最近认证成功毫秒时间戳 */
-  private lastError = '';                                                 /** 最近一次连接错误摘要 */
-  private messages: SpokeMessageEntry[] = [];                             /** 本地缓存消息流（同步至磁盘 JSONL） */
-  private outboundQueue: PeerWsChatInFrame[] = [];                        /** 断线待发队列 */
+  private readonly ctx: cordis.Context;                                               /** Cordis 上下文句柄 */
+  readonly toolRunner: runnerMod.SpokeToolRunner;                                     /** 本地 8 工具沙箱执行器 */
+  private config: NormalizedSpokeConfig | undefined;                                  /** 当前生效的 Spoke 连接配置 */
+  private ws: WebSocket | undefined;                                                  /** 当前底层出站 WebSocket 实例 */
+  private connected = false;                                                          /** WS 是否已处于 OPEN 状态 */
+  private authenticated = false;                                                      /** 是否已收到 Hub `auth_ok` 确认 */
+  private stopped = true;                                                             /** 客户端是否处于停止状态 */
+  private reconnectAttempts = 0;                                                      /** 连续重连计数 */
+  private reconnectTimer: ReturnType<typeof setTimeout> | undefined;                  /** 退避重连定时器 */
+  private heartbeatTimer: ReturnType<typeof setInterval> | undefined;                 /** 心跳保活定时器 */
+  private authTimeoutTimer: ReturnType<typeof setTimeout> | undefined;                /** auth_ok 握手超时定时器 */
+  private lastPongAt = 0;                                                             /** 最近一次收到 Hub 活性响应时间戳 */
+  private lastConnectedAt: number | null = null;                                      /** 最近认证成功毫秒时间戳 */
+  private lastError = '';                                                             /** 最近一次连接错误摘要 */
+  private messages: SpokeMessageEntry[] = [];                                         /** 本地缓存消息流（同步至磁盘 JSONL） */
+  private outboundQueue: Array<PeerWsChatInFrame | PeerWsChatSendFrame> = [];         /** 断线待发队列 */
+  private readonly pendingRemoteChats = new Map<string, PendingRemoteChatEntry>();    /** requestId → 本地会话关联映射 */
+  private readonly seenRemoteReplyIds = new Set<string>();                            /** 已落库的远程回复 ID 去重集 */
+  private lastRemoteSessionId: string | undefined;                                    /** 最近活跃的远程机器人本地会话 ID */
+  private liveTargetBotId: string | undefined;                                        /** 由 auth_ok 或配置同步的最新目标 Bot ID */
+  private liveTargetBotName: string | undefined;                                      /** 由 auth_ok 或配置同步的最新目标 Bot 名称 */
 
   /**
    * 构造 Spoke 客户端实例并按需加载已有本地历史消息。
@@ -744,6 +821,8 @@ export class SpokeClient {
   constructor(ctx: cordis.Context, initialConfig?: NormalizedSpokeConfig) {
     this.ctx = ctx;
     this.config = initialConfig;
+    this.liveTargetBotId = initialConfig?.targetBotId;
+    this.liveTargetBotName = initialConfig?.targetBotName;
     this.toolRunner = new runnerMod.SpokeToolRunner({
       ctx,
       nodeId: initialConfig?.nodeId,
@@ -907,8 +986,12 @@ export class SpokeClient {
 
     this.stop();
     this.config = nextConfig;
+    this.liveTargetBotId = nextConfig?.targetBotId;
+    this.liveTargetBotName = nextConfig?.targetBotName;
     if (!preserveQueue) {
       this.outboundQueue = [];
+      this.pendingRemoteChats.clear();
+      this.lastRemoteSessionId = undefined;
     }
     this.reconnectAttempts = 0;
     this.lastError = '';
@@ -924,6 +1007,35 @@ export class SpokeClient {
     });
     this.initializeLocalStore(nextConfig.nodeId);
     this.start();
+  }
+
+  /**
+   * 构造供 `GET /api/bots` 自动合成展示的远程机器人公开摘要（未配置 Spoke 时返回 undefined）。
+   * @returns 远程机器人摘要对象或 undefined。
+   */
+  getRemoteBotProfile(): RemotePeerBotProfile | undefined {
+    const cfg = this.config;
+    if (cfg === undefined) return undefined;
+
+    const effectiveTargetBotId = this.liveTargetBotId ?? cfg.targetBotId;
+    const effectiveTargetBotName = resolveRemotePeerBotName(
+      this.liveTargetBotName ?? cfg.targetBotName,
+      effectiveTargetBotId,
+    );
+    const remoteBotId = buildRemotePeerBotId(effectiveTargetBotId, cfg.nodeId);
+    return {
+      id: remoteBotId,
+      name: effectiveTargetBotName,
+      model: `remote/${cfg.nodeId}`,
+      workspace: 'remote',
+      isRemotePeer: true,
+      remoteStatus: {
+        connected: this.connected,
+        authenticated: this.authenticated,
+        nodeId: cfg.nodeId,
+        hubUrl: cfg.hubUrl,
+      },
+    };
   }
 
   /**
@@ -944,11 +1056,24 @@ export class SpokeClient {
     } catch {
       workspaceRootText = '';
     }
+    const effectiveTargetBotId = this.liveTargetBotId ?? cfg?.targetBotId;
+    let effectiveTargetBotName: string | undefined;
+    let remoteBotId: string | undefined;
+    if (cfg !== undefined) {
+      effectiveTargetBotName = resolveRemotePeerBotName(
+        this.liveTargetBotName ?? cfg.targetBotName,
+        effectiveTargetBotId,
+      );
+      remoteBotId = buildRemotePeerBotId(effectiveTargetBotId, cfg.nodeId);
+    }
     return {
       configured: cfg !== undefined,
       mode,
       nodeId: cfg?.nodeId ?? '',
       hubUrl: cfg?.hubUrl ?? '',
+      ...(effectiveTargetBotId !== undefined && { targetBotId: effectiveTargetBotId }),
+      ...(effectiveTargetBotName !== undefined && { targetBotName: effectiveTargetBotName }),
+      ...(remoteBotId !== undefined && { remoteBotId }),
       connected: this.connected,
       authenticated: this.authenticated,
       reconnectAttempts: this.reconnectAttempts,
@@ -1032,6 +1157,128 @@ export class SpokeClient {
     };
     this.recordLocalMessage(this.config.nodeId, entry);
     return { message: entry, sentOverWs };
+  }
+
+  /**
+   * 通过 Spoke 主聊天框发送一条 Mode A 远程机器人对话消息：
+   * 1. 在 Spoke 本地 `bot_sessions` / `bot_messages` 持久化用户消息与轻量非流式等待状态；
+   * 2. 通过反向 WS 发送 `chat_send` 帧至 Hub（断线时自动入队，重连后补发）；
+   * 3. 等待 Hub 回推 `chat_status` 与完整终态 `chat_reply` 后自动落库并刷新主聊天框。
+   * @param input 会话 ID、正文、来源标识与可选幂等消息 ID（`#783`）。
+   * @returns 持久化回执与状态提示文本。
+   */
+  async dispatchRemoteBotChat(input: DispatchRemoteBotChatInput): Promise<DispatchRemoteBotChatResult> {
+    if (this.config === undefined) {
+      throw new typesMod.PeerNodeError(400, 'SPOKE_NOT_CONFIGURED', '尚未配置外部渠道节点连接信息，请先导入邀请配置');
+    }
+    if (typeof input.text !== 'string' || input.text.trim().length === 0) {
+      throw new typesMod.PeerNodeError(400, 'BAD_INPUT', '发送内容不能为空');
+    }
+
+    const remoteBot = this.getRemoteBotProfile()!;
+    const effectiveTargetId = this.liveTargetBotId ?? this.config.targetBotId ?? this.config.nodeId;
+    let targetSessionId = `ses_remote_${effectiveTargetId}`;
+    if (typeof input.sessionId === 'string' && input.sessionId.trim().length > 0) {
+      targetSessionId = input.sessionId.trim();
+    }
+
+    const cleanText = input.text.trim().slice(0, 64_000);
+    const now = Date.now();
+    const requestId = `preq_${crypto.randomUUID()}`;
+    const frame: PeerWsChatSendFrame = {
+      type: 'chat_send',
+      requestId,
+      text: cleanText,
+      timestamp: now,
+      sessionId: targetSessionId,
+    };
+
+    let sentOverWs = false;
+    if (this.ws !== undefined && this.ws.readyState === 1 && this.authenticated) {
+      try {
+        this.ws.send(JSON.stringify(frame));
+        sentOverWs = true;
+      } catch {
+        sentOverWs = false;
+      }
+    }
+
+    if (!sentOverWs) {
+      if (this.outboundQueue.length >= MAX_SPOKE_OUTBOUND_QUEUE) {
+        this.outboundQueue.shift();
+      }
+      this.outboundQueue.push(frame);
+    }
+
+    let statusMessage = '正在连接远程主机，连通后自动送达…';
+    if (sentOverWs) {
+      statusMessage = '已送达远程，处理中…';
+    }
+
+    let persistedMessageId = requestId;
+    const botsSvc = this.ctx.get('bots');
+    if (botsSvc !== undefined) {
+      const mirrored = await botsSvc.mirrorInboundMessage({
+        sessionId: targetSessionId,
+        bot: remoteBot.id,
+        botOverride: {
+          id: remoteBot.id,
+          name: remoteBot.name,
+          model: remoteBot.model,
+          workspace: 'remote',
+        },
+        text: cleanText,
+        from: input.from?.trim() || 'web-ui',
+        channel: 'http',
+        workspace: 'remote',
+        model: remoteBot.model,
+        createdAt: now,
+        clientMsgId: input.clientMsgId,
+        owner: input.owner,
+        relayPending: {
+          workerId: `remote:${this.config.nodeId}`,
+          displayName: remoteBot.name,
+          matchedPrefix: 'remote_peer',
+          description: statusMessage,
+          forwardedAt: now,
+        },
+      });
+      persistedMessageId = mirrored.messageId;
+    }
+
+    this.lastRemoteSessionId = targetSessionId;
+    this.pendingRemoteChats.set(requestId, {
+      requestId,
+      sessionId: targetSessionId,
+      botMessageId: persistedMessageId,
+      botId: remoteBot.id,
+      botName: remoteBot.name,
+      createdAt: now,
+    });
+    if (this.pendingRemoteChats.size > 200) {
+      const oldestKey = this.pendingRemoteChats.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.pendingRemoteChats.delete(oldestKey);
+      }
+    }
+
+    this.recordLocalMessage(this.config.nodeId, {
+      id: requestId,
+      direction: 'outbound',
+      text: cleanText,
+      timestamp: now,
+      delivered: sentOverWs,
+    });
+
+    return {
+      sessionId: targetSessionId,
+      botId: remoteBot.id,
+      botName: remoteBot.name,
+      messageId: persistedMessageId,
+      requestId,
+      sentOverWs,
+      statusMessage,
+    };
   }
 
   /**
@@ -1184,10 +1431,20 @@ export class SpokeClient {
     }
     this.reconnectWithConfig(nextConfig);
 
+    const effectiveBotId = buildRemotePeerBotId(sanitizedPeerNode.target_bot_id, sanitizedPeerNode.node_id);
+    const effectiveBotName = resolveRemotePeerBotName(
+      sanitizedPeerNode.target_bot_name,
+      sanitizedPeerNode.target_bot_id,
+    );
+
     return {
       ok: true,
       nodeId: sanitizedPeerNode.node_id,
       hubUrl: sanitizedPeerNode.hub_url,
+      botId: effectiveBotId,
+      botName: effectiveBotName,
+      ...(sanitizedPeerNode.target_bot_id !== undefined && { targetBotId: sanitizedPeerNode.target_bot_id }),
+      ...(sanitizedPeerNode.target_bot_name !== undefined && { targetBotName: sanitizedPeerNode.target_bot_name }),
       allowedTools: [...effectiveTools],
       requestedTools: hubGrant,
       grantedTools: [...effectiveTools],
@@ -1390,6 +1647,12 @@ export class SpokeClient {
       }
       this.authenticated = true;
       this.lastConnectedAt = Date.now();
+      if (typeof frame.targetBotId === 'string' && frame.targetBotId.trim().length > 0) {
+        this.liveTargetBotId = frame.targetBotId.trim();
+      }
+      if (typeof frame.targetBotName === 'string' && frame.targetBotName.trim().length > 0) {
+        this.liveTargetBotName = frame.targetBotName.trim();
+      }
       this.flushOutboundQueue(sock);
       return;
     }
@@ -1410,6 +1673,16 @@ export class SpokeClient {
       if (typeof frame.callId === 'string' && frame.callId.length > 0) {
         this.toolRunner.cancel(frame.callId);
       }
+      return;
+    }
+
+    if (frame.type === 'chat_status') {
+      await this.handleChatStatusFrame(cfg, frame);
+      return;
+    }
+
+    if (frame.type === 'chat_reply') {
+      await this.handleChatReplyFrame(cfg, frame);
       return;
     }
 
@@ -1444,6 +1717,184 @@ export class SpokeClient {
     if (frame.type === 'tool_req') {
       await this.executeToolRequest(cfg, sock, frame as unknown as PeerWsToolReqFrame);
     }
+  }
+
+  /**
+   * 处理 Hub 推回的非流式处理状态帧（`chat_status`），刷新 Spoke 本地会话轻量状态文案或收敛失败态。
+   * @param cfg 当前 Spoke 配置快照。
+   * @param rawFrame 已解析的 `chat_status` 报文对象。
+   */
+  private async handleChatStatusFrame(
+    cfg: NormalizedSpokeConfig,
+    rawFrame: Record<string, unknown>,
+  ): Promise<void> {
+    let requestId = '';
+    if (typeof rawFrame.requestId === 'string') {
+      requestId = rawFrame.requestId.trim();
+    }
+    let statusVal: 'processing' | 'failed' = 'processing';
+    if (rawFrame.status === 'failed') {
+      statusVal = 'failed';
+    }
+    let statusMsg = '已送达远程，处理中…';
+    if (typeof rawFrame.message === 'string' && rawFrame.message.trim().length > 0) {
+      statusMsg = rawFrame.message.trim().slice(0, 500);
+    }
+    let ts = Date.now();
+    if (typeof rawFrame.timestamp === 'number' && Number.isFinite(rawFrame.timestamp)) {
+      ts = rawFrame.timestamp;
+    }
+
+    const remoteBot = this.getRemoteBotProfile();
+    if (remoteBot === undefined) return;
+
+    let pending: PendingRemoteChatEntry | undefined;
+    if (requestId.length > 0) {
+      pending = this.pendingRemoteChats.get(requestId);
+    }
+    const effectiveTargetId = this.liveTargetBotId ?? cfg.targetBotId ?? cfg.nodeId;
+    const targetSessionId = pending?.sessionId ?? this.lastRemoteSessionId ?? `ses_remote_${effectiveTargetId}`;
+    const botsSvc = this.ctx.get('bots');
+    if (botsSvc === undefined) return;
+
+    if (statusVal === 'processing') {
+      await botsSvc.updateSessionRelayPending({
+        sessionId: targetSessionId,
+        relayPending: {
+          workerId: `remote:${cfg.nodeId}`,
+          displayName: remoteBot.name,
+          matchedPrefix: 'remote_peer',
+          description: statusMsg,
+          forwardedAt: pending?.createdAt ?? ts,
+        },
+      });
+      return;
+    }
+
+    if (requestId.length > 0) {
+      this.pendingRemoteChats.delete(requestId);
+    }
+    await botsSvc.mirrorReplyMessage({
+      sessionId: targetSessionId,
+      botMessageId: pending?.botMessageId,
+      replyText: statusMsg,
+      workerId: `remote:${cfg.nodeId}`,
+      from: `peer-remote:${remoteBot.name}`,
+      channel: 'relay',
+      status: 'failed',
+      repliedAt: ts,
+      createIfMissing: {
+        id: remoteBot.id,
+        name: remoteBot.name,
+        model: remoteBot.model,
+        workspace: 'remote',
+      },
+    });
+  }
+
+  /**
+   * 处理 Hub 推回的完整终态回复帧（`chat_reply`，兼容 AI 助手回复与主机负责人随时插话），
+   * 去重落库至 Spoke 本地 `bot_sessions` / `bot_messages` 并触发 `session/change` 刷新主聊天框。
+   * @param cfg 当前 Spoke 配置快照。
+   * @param rawFrame 已解析的 `chat_reply` 报文对象。
+   */
+  private async handleChatReplyFrame(
+    cfg: NormalizedSpokeConfig,
+    rawFrame: Record<string, unknown>,
+  ): Promise<void> {
+    if (typeof rawFrame.text !== 'string' || rawFrame.text.trim().length === 0) return;
+
+    const replyText = rawFrame.text.trim();
+    let msgId = `prpl_${crypto.randomUUID()}`;
+    if (typeof rawFrame.id === 'string' && rawFrame.id.trim().length > 0) {
+      msgId = rawFrame.id.trim();
+    }
+    if (this.seenRemoteReplyIds.has(msgId)) return;
+
+    this.seenRemoteReplyIds.add(msgId);
+    if (this.seenRemoteReplyIds.size > 500) {
+      const oldest = this.seenRemoteReplyIds.values().next().value;
+      if (oldest !== undefined) {
+        this.seenRemoteReplyIds.delete(oldest);
+      }
+    }
+
+    let requestId = '';
+    if (typeof rawFrame.requestId === 'string') {
+      requestId = rawFrame.requestId.trim();
+    }
+    let senderRole: 'assistant' | 'owner' = 'assistant';
+    if (rawFrame.sender === 'owner') {
+      senderRole = 'owner';
+    }
+    let ts = Date.now();
+    if (typeof rawFrame.timestamp === 'number' && Number.isFinite(rawFrame.timestamp)) {
+      ts = rawFrame.timestamp;
+    }
+
+    const remoteBot = this.getRemoteBotProfile();
+    if (remoteBot === undefined) return;
+
+    let senderName = remoteBot.name;
+    if (senderRole === 'owner') {
+      senderName = '主机负责人';
+    }
+    if (typeof rawFrame.senderName === 'string' && rawFrame.senderName.trim().length > 0) {
+      senderName = rawFrame.senderName.trim().slice(0, 120);
+    }
+
+    let pending: PendingRemoteChatEntry | undefined;
+    if (requestId.length > 0) {
+      pending = this.pendingRemoteChats.get(requestId);
+      this.pendingRemoteChats.delete(requestId);
+    }
+
+    const botsSvc = this.ctx.get('bots');
+    const effectiveTargetId = this.liveTargetBotId ?? cfg.targetBotId ?? cfg.nodeId;
+    let targetSessionId = pending?.sessionId ?? this.lastRemoteSessionId;
+    if (targetSessionId === undefined && botsSvc !== undefined) {
+      const existingList = await botsSvc.listSessions({ botId: remoteBot.id, limit: 1 });
+      if (existingList[0] !== undefined) {
+        targetSessionId = existingList[0].id;
+      }
+    }
+    if (targetSessionId === undefined) {
+      targetSessionId = `ses_remote_${effectiveTargetId}`;
+    }
+    this.lastRemoteSessionId = targetSessionId;
+
+    let replyFrom = `peer-remote:${senderName}`;
+    if (senderRole === 'owner') {
+      replyFrom = `peer-owner:${senderName}`;
+    }
+    if (botsSvc !== undefined) {
+      await botsSvc.mirrorReplyMessage({
+        sessionId: targetSessionId,
+        botMessageId: pending?.botMessageId,
+        replyText,
+        workerId: senderName,
+        from: replyFrom,
+        channel: 'relay',
+        status: 'done',
+        repliedAt: ts,
+        createIfMissing: {
+          id: remoteBot.id,
+          name: remoteBot.name,
+          model: remoteBot.model,
+          workspace: 'remote',
+        },
+      });
+    }
+
+    this.recordLocalMessage(cfg.nodeId, {
+      id: msgId,
+      direction: 'inbound',
+      text: replyText,
+      timestamp: ts,
+      delivered: true,
+      fromWorker: senderName,
+      ...(typeof rawFrame.replyToMessageId === 'string' && { replyToMessageId: rawFrame.replyToMessageId }),
+    });
   }
 
   /**

@@ -171,12 +171,29 @@ export function BotsSidebar(props: BotsSidebarProps): react.JSX.Element {
               </div>
             );
 
+            const isRemotePeer = botProfile.isRemotePeer === true;
+            const remoteOnline =
+              botProfile.remoteStatus?.connected === true && botProfile.remoteStatus.authenticated === true;
+            let remoteDotClass = 'jb-bot-item__remote-dot jb-bot-item__remote-dot--reconnecting';
+            let remoteStatusLabel = '远程主机 · 重连中…';
+            if (remoteOnline) {
+              remoteDotClass = 'jb-bot-item__remote-dot jb-bot-item__remote-dot--online';
+              remoteStatusLabel = '远程主机 · 已连接';
+            }
+            if (botProfile.remoteStatus?.nodeId !== undefined && botProfile.remoteStatus.nodeId.length > 0) {
+              remoteStatusLabel = `${remoteStatusLabel} (${botProfile.remoteStatus.nodeId})`;
+            }
+            let botItemClass = 'jb-bot-item';
+            if (isRemotePeer) {
+              botItemClass = 'jb-bot-item jb-bot-item--remote';
+            }
+
             return (
               <div
                 key={botProfile.id}
                 role="button"
                 tabIndex={0}
-                className="jb-bot-item"
+                className={botItemClass}
                 data-active={isActiveBot}
                 onClick={() => props.onSelectBot(botProfile)}
                 onKeyDown={(ev) => {
@@ -188,42 +205,68 @@ export function BotsSidebar(props: BotsSidebarProps): react.JSX.Element {
               >
                 <span className="jb-bot-item__top">
                   <span className="jb-bot-item__name">
-                    <antd.Popover
-                      open={pickerOpen}
-                      trigger="click"
-                      placement="rightTop"
-                      arrow={false}
-                      styles={{ container: { padding: 8 } }}
-                      onOpenChange={(nextOpen) => {
-                        if (nextOpen) {
-                          setAvatarEditorBotId(botProfile.id);
-                          return;
-                        }
-                        setAvatarEditorBotId(undefined);
-                      }}
-                      content={avatarPickerContent}
-                    >
-                      <button
-                        type="button"
-                        className="jb-bot-avatar"
-                        title="点击自定义机器人图标"
-                        aria-label={`自定义 ${botProfile.name} 图标`}
-                        onClick={(ev) => {
-                          ev.stopPropagation();
-                        }}
+                    {isRemotePeer && (
+                      <span
+                        className="jb-bot-avatar jb-bot-avatar--remote"
+                        title={remoteStatusLabel}
+                        aria-hidden="true"
                       >
-                        {botAvatar}
-                      </button>
-                    </antd.Popover>
+                        <antdIcons.GlobalOutlined />
+                      </span>
+                    )}
+                    {!isRemotePeer && (
+                      <antd.Popover
+                        open={pickerOpen}
+                        trigger="click"
+                        placement="rightTop"
+                        arrow={false}
+                        styles={{ container: { padding: 8 } }}
+                        onOpenChange={(nextOpen) => {
+                          if (nextOpen) {
+                            setAvatarEditorBotId(botProfile.id);
+                            return;
+                          }
+                          setAvatarEditorBotId(undefined);
+                        }}
+                        content={avatarPickerContent}
+                      >
+                        <button
+                          type="button"
+                          className="jb-bot-avatar"
+                          title="点击自定义机器人图标"
+                          aria-label={`自定义 ${botProfile.name} 图标`}
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                          }}
+                        >
+                          {botAvatar}
+                        </button>
+                      </antd.Popover>
+                    )}
                     <span className="jb-bot-item__label">{botProfile.name}</span>
                   </span>
                   <span className="jb-bot-item__right-meta">
                     {activityBadge}
-                    <span className="jb-bot-item__ws">{botProfile.workspace}</span>
+                    {isRemotePeer && (
+                      <span
+                        className="jb-bot-item__remote-badge"
+                        title={remoteStatusLabel}
+                        aria-label={remoteStatusLabel}
+                      >
+                        <span className={remoteDotClass} aria-hidden="true" />
+                        <span>远程</span>
+                      </span>
+                    )}
+                    {!isRemotePeer && <span className="jb-bot-item__ws">{botProfile.workspace}</span>}
                   </span>
                 </span>
 
-                {botProfile.exclusiveHelper !== undefined && (
+                {isRemotePeer && (
+                  <span className="jb-bot-item__model" title={botProfile.remoteStatus?.hubUrl ?? remoteStatusLabel}>
+                    {remoteStatusLabel}
+                  </span>
+                )}
+                {!isRemotePeer && botProfile.exclusiveHelper !== undefined && (
                   <span
                     className="jb-bot-item__takeover"
                     title={
@@ -235,7 +278,7 @@ export function BotsSidebar(props: BotsSidebarProps): react.JSX.Element {
                     <span>被 {botProfile.exclusiveHelper.displayName} 接管</span>
                   </span>
                 )}
-                {botProfile.exclusiveHelper === undefined && (
+                {!isRemotePeer && botProfile.exclusiveHelper === undefined && (
                   <span className="jb-bot-item__model" title={botProfile.model}>
                     {botProfile.model}
                   </span>

@@ -14,6 +14,12 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { JimuHttpServer } from '../../Server.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
+import type {
+  DispatchRemoteBotChatInput,
+  DispatchRemoteBotChatResult,
+  PeerOwnerInterjectEvent,
+  RemotePeerBotProfile,
+} from '../../types/PeerNode.ts';
 import type { PluginContract } from '../Contract.ts';
 import * as scaffoldMod from './ContextScaffold.ts';
 import * as hubMod from './HubService.ts';
@@ -97,7 +103,7 @@ export const contract = {
     ],
     envVars: ['*sanitized'],
     tables: [],
-    events: ['http/register', 'ready', 'config/reloaded', 'channel/send'],
+    events: ['http/register', 'ready', 'config/reloaded', 'channel/send', 'peer-node/owner-interject'],
   },
   writes: {
     tables: [],
@@ -288,6 +294,9 @@ export class PeerNodeService extends cordis.Service {
     ctx.on('channel/send', (payload: unknown) => {
       this.handleChannelSendBridge(payload);
     });
+    ctx.on('peer-node/owner-interject', (payload: PeerOwnerInterjectEvent) => {
+      this.handleOwnerInterjectBridge(payload);
+    });
     ctx.effect(() => {
       return () => {
         this.dispose();
@@ -427,6 +436,23 @@ export class PeerNodeService extends cordis.Service {
   }
 
   /**
+   * 获取本机 Spoke 合成的远程机器人公开摘要（未配置 Spoke 时返回 undefined，供 GET /api/bots 展示）。
+   * @returns 远程机器人摘要或 undefined。
+   */
+  getRemoteBotProfile(): RemotePeerBotProfile | undefined {
+    return this.spoke.getRemoteBotProfile();
+  }
+
+  /**
+   * 通过 Spoke 主聊天框发送一条 Mode A 远程机器人对话消息。
+   * @param input 会话 ID、正文、来源标识与可选幂等消息 ID。
+   * @returns 本地持久化与 WS 派发结果摘要。
+   */
+  async dispatchRemoteBotChat(input: DispatchRemoteBotChatInput): Promise<DispatchRemoteBotChatResult> {
+    return this.spoke.dispatchRemoteBotChat(input);
+  }
+
+  /**
    * 导入邀请 URL 或 YAML 并合并进本机配置后热重连。
    * @param input 导入配置入参。
    * @returns 导入结果摘要。
@@ -472,6 +498,30 @@ export class PeerNodeService extends cordis.Service {
     }
 
     try {
+      const nodeSummary = this.hub.getNodeSummary(rawNodeId);
+      if (nodeSummary !== undefined && nodeSummary.targetBotId !== undefined) {
+        const relaySvc = this.ctx.get('relay');
+        const exclusiveInfo = relaySvc?.getExclusiveHelperInfo(nodeSummary.targetBotId);
+        let senderName = nodeSummary.targetBotName ?? '远程助手';
+        if (fromWorker !== undefined && fromWorker.trim().length > 0) {
+          senderName = fromWorker.trim();
+        }
+        if (exclusiveInfo !== undefined && exclusiveInfo.workerId === fromWorker) {
+          senderName = exclusiveInfo.displayName;
+        }
+        this.hub.sendChatReplyToPeer({
+          nodeId: rawNodeId,
+          botId: nodeSummary.targetBotId,
+          text,
+          sender: 'assistant',
+          senderName,
+          requireFromWorker,
+          replyToMessageId,
+          enqueueIfOffline: true,
+        });
+        return;
+      }
+
       this.hub.sendToPeer({
         nodeId: rawNodeId,
         text,
@@ -482,6 +532,32 @@ export class PeerNodeService extends cordis.Service {
       });
     } catch {
       //G 节点已被吊销/暂停、不存在或发信 Worker 归属不匹配时静默阻断而不打断主 Relay。
+    }
+  }
+
+  /**
+   * 桥接 Hub 桌面端负责人在 Mode A 隔离会话（`ses_peer_<targetBotId>_<nodeId>`）内的直接插话，
+   * 精确推送给对应友机 `chat_reply`（`sender: 'owner'`），绝不串发至其他好友节点。
+   * @param payload 负责人插话事件载荷（命中时置 `handled = true`）。
+   */
+  private handleOwnerInterjectBridge(payload: PeerOwnerInterjectEvent): void {
+    const matchedNode = this.hub.resolveNodeForPeerSession(payload.sessionId, payload.botId);
+    if (matchedNode === undefined) return;
+
+    try {
+      const sent = this.hub.sendChatReplyToPeer({
+        nodeId: matchedNode.nodeId,
+        botId: matchedNode.targetBotId ?? payload.botId,
+        text: payload.text,
+        sender: 'owner',
+        senderName: payload.senderName || '主机负责人',
+        enqueueIfOffline: true,
+      });
+      payload.handled = true;
+      payload.targetNodeId = matchedNode.nodeId;
+      payload.delivered = sent.delivered;
+    } catch {
+      //G 节点异常时保持未处理状态由上游回退。
     }
   }
 
@@ -744,6 +820,8 @@ export class PeerNodeService extends cordis.Service {
           nodeId: readOptionalString(body.nodeId) ?? '',
           displayName: readOptionalString(body.displayName),
           workerId: readOptionalString(body.workerId),
+          targetBotId: readOptionalString(body.targetBotId),
+          targetBotName: readOptionalString(body.targetBotName),
           allowedTools,
         });
         await reply.code(201).send({ ok: true, node: created });
@@ -846,6 +924,43 @@ export class PeerNodeService extends cordis.Service {
         const invite = this.hub.createInvite({
           nodeId: readOptionalString(body.nodeId) ?? '',
           publicBaseUrl: baseUrl,
+          targetBotId: readOptionalString(body.targetBotId),
+          targetBotName: readOptionalString(body.targetBotName),
+          ttlHours,
+          maxUses,
+        });
+        await reply.code(201).send({ ok: true, invite });
+      } catch (err: unknown) {
+        await this.sendRouteError(err, reply);
+      }
+    });
+
+    app.post('/api/peer/nodes/:nodeId/invite', { bodyLimit: PEER_ROUTE_BODY_LIMIT }, async (req, reply) => {
+      const auth = server.getRequestAuth(req);
+      security.requireBossAdmin(auth);
+      try {
+        const params = req.params as { readonly nodeId?: string };
+        let body: Record<string, unknown> = {};
+        if (checks.isRecord(req.body)) {
+          body = req.body;
+        }
+        let baseUrl = inferRequestBaseUrl(this.ctx, server);
+        if (typeof body.publicBaseUrl === 'string' && body.publicBaseUrl.trim().length > 0) {
+          baseUrl = body.publicBaseUrl;
+        }
+        let ttlHours: number | undefined;
+        if (typeof body.ttlHours === 'number') {
+          ttlHours = body.ttlHours;
+        }
+        let maxUses: number | undefined;
+        if (typeof body.maxUses === 'number') {
+          maxUses = body.maxUses;
+        }
+        const invite = this.hub.createInvite({
+          nodeId: params.nodeId ?? '',
+          publicBaseUrl: baseUrl,
+          targetBotId: readOptionalString(body.targetBotId),
+          targetBotName: readOptionalString(body.targetBotName),
           ttlHours,
           maxUses,
         });

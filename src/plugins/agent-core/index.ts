@@ -96,7 +96,13 @@ export const contract = {
       'turnPolicy',
     ],
     spawnsSessions: ['front', 'background', 'guest'],
-    events: ['session/change', 'trace/record', 'session-queue/changed', 'session-queue/settled'],
+    events: [
+      'session/change',
+      'trace/record',
+      'session-queue/changed',
+      'session-queue/settled',
+      'peer-node/owner-interject',
+    ],
     services: ['bots', 'modelPi', 'contextFit', 'genes', 'sessionQueue', 'subsessions'],
   },
   exits: {

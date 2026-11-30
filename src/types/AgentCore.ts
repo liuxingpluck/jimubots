@@ -9,7 +9,7 @@ import type { SessionMessage, SessionMeta } from '../utils/SessionHelpers.ts';
 export type BotSessionKind = 'front' | 'background' | 'guest';
 
 /** 入站消息与会话来源渠道标识。 */
-export type MessageChannel = 'feishu' | 'http';
+export type MessageChannel = 'feishu' | 'http' | 'peer';
 
 /** 支持的模型思考强度档位。 */
 export type ThinkingEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
