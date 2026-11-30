@@ -5,6 +5,7 @@
  * - 严格复用 SEC-01 角色与会话归属隔离边界（匿名 401、guest/worker_relay 403、member 禁导出 peer_*
  *   及未授权工作区/他人会话），并输出严格防头注入的下载响应头。
  */
+import * as channelHelpers from '../../utils/ChannelHelpers.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import type { SessionMeta } from '../../utils/SessionHelpers.ts';
@@ -796,7 +797,8 @@ export function assertSessionAccessAllowed(input: AssertSessionAccessInput): voi
     input.storedKind === 'guest'
     || input.memKind === 'guest'
     || input.asyncKind === 'guest'
-    || trimmedId.startsWith('peer_');
+    || trimmedId.startsWith('peer_')
+    || channelHelpers.isPeerSessionId(trimmedId);
   if (isGuestOrPeer) {
     security.requireBossAdmin(input.auth);
     return;

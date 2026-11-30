@@ -2083,6 +2083,7 @@ export class HubService {
           channel: 'peer',
           workspace: targetBot.workspace,
           createdAt: ts,
+          owner: { ownerRole: 'boss_admin' },
           relayPending: {
             workerId: exclusiveHelper.workerId,
             displayName: exclusiveHelper.displayName,
@@ -2113,6 +2114,7 @@ export class HubService {
         text: taggedText,
         from: `peer:${node.nodeId}`,
         workspace: targetBot.workspace,
+        owner: { ownerRole: 'boss_admin' },
         turnPolicy: {
           role: 'guest',
           privateContext: false,

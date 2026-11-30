@@ -23,8 +23,20 @@ interface RedlineRule {
   readonly reason: string;                              /** 中文可读拦截说明 */
 }
 
-/** 非主人受限角色集合（命中时绝不允许 AI 自动放行）。 */
-const NON_OWNER_ACTOR_ROLES = new Set<string>(['guest', 'worker_relay', 'anonymous']);
+/** 允许参与 JEV AI 自动放行评估的主人级角色严格白名单（缺省/undefined/member/guest 一律强制转人工）。 */
+export const AI_AUTO_ALLOWED_ACTOR_ROLES: ReadonlySet<string> = new Set<string>(['owner', 'boss_admin']);
+
+/**
+ * 判断调用方角色是否命中 JEV AI 自动放行严格白名单（仅显式 `owner` / `boss_admin` 放行）。
+ * @param actorRole 可选触发者角色标识。
+ * @returns 允许参与 AI 自动放行返回 true，其余（含 undefined / member / guest）返回 false。
+ */
+export function isAiAutoAllowedActorRole(actorRole: string | undefined): boolean {
+  if (typeof actorRole !== 'string') return false;
+
+  const normalized = actorRole.trim().toLowerCase();
+  return normalized.length > 0 && AI_AUTO_ALLOWED_ACTOR_ROLES.has(normalized);
+}
 
 /** 匹配 POSIX 根目录毁灭性删除（`rm -rf /` / `--no-preserve-root`）。 */
 const RM_RF_ROOT_RE = new RegExp(
@@ -35,16 +47,19 @@ const RM_RF_ROOT_RE = new RegExp(
   'iu',
 );
 
-/** 匹配 Windows 注册表写入或开机自启键（`reg add` / `HKCU\...\Run` / `HKLM\...\Run`）。 */
+/** 匹配 Windows 注册表写入或开机自启键（`reg add` / `HKCU:\...\Run` / `HKLM\...\Run`）。 */
 const WINDOWS_REG_RUN_RE = new RegExp(
   [
     '(?:\\breg(?:\\.exe)?\\s+add\\b|',
-    '\\b(?:hkcu|hklm|hkey_current_user|hkey_local_machine)\\\\[^\\r\\n]*\\\\run(?:once)?\\b)',
+    '\\b(?:hkcu|hklm|hkey_current_user|hkey_local_machine):?\\\\[^\\r\\n]*\\\\run(?:once)?\\b)',
   ].join(''),
   'iu',
 );
 
-/** Layer-1 确定性硬红线规则清单（先检不可逆系统破坏 hard_block，再检高危配置/凭据/穿越 force_human）。 */
+/** 零宽字符正则（评估前剥离以防 Unicode 视觉混淆绕过路径红线）。 */
+const ZERO_WIDTH_CHARS_RE = /[\u200B-\u200D\uFEFF]/gu;
+
+/** Layer-1 确定性硬红线规则清单（先检不可逆系统破坏 hard_block，再检高危配置/脚本/凭据/穿越 force_human）。 */
 const HARD_REDLINE_RULES: readonly RedlineRule[] = [
   {
     ruleId: 'redline_rm_rf_root',
@@ -95,6 +110,30 @@ const HARD_REDLINE_RULES: readonly RedlineRule[] = [
     reason: '命中硬红线（涉及 SSH 密钥目录 .ssh），强制转人工审批',
   },
   {
+    ruleId: 'redline_package_json',
+    verdict: 'force_human',
+    pattern: /(?:^|[\s"'=\\/,:])package\.json(?:$|[\s"'\\/:,;])/iu,
+    reason: '命中硬红线（涉及项目脚本配置 package.json，可影响测试/构建命令执行链），强制转人工审批',
+  },
+  {
+    ruleId: 'redline_bunfig_toml',
+    verdict: 'force_human',
+    pattern: /(?:^|[\s"'=\\/,:])bunfig\.toml(?:$|[\s"'\\/:,;])/iu,
+    reason: '命中硬红线（涉及 Bun 运行时配置 bunfig.toml，可注入预加载脚本），强制转人工审批',
+  },
+  {
+    ruleId: 'redline_npmrc',
+    verdict: 'force_human',
+    pattern: /(?:^|[\s"'=\\/,:])\.npmrc(?:$|[\s"'\\/:,;])/iu,
+    reason: '命中硬红线（涉及包管理器凭据与脚本配置 .npmrc），强制转人工审批',
+  },
+  {
+    ruleId: 'redline_git_hooks',
+    verdict: 'force_human',
+    pattern: /(?:^|[\s"'=\\/,:])\.git[\\/]hooks(?:$|[\\/]|[\s"':,;])/iu,
+    reason: '命中硬红线（涉及 Git 钩子目录 .git/hooks/，可触发自动代码执行），强制转人工审批',
+  },
+  {
     ruleId: 'redline_windows_registry_run',
     verdict: 'force_human',
     pattern: WINDOWS_REG_RUN_RE,
@@ -126,18 +165,39 @@ const HARD_REDLINE_RULES: readonly RedlineRule[] = [
  * @returns 红线评估结论（`pass` / `force_human` / `hard_block`）。
  */
 export function evaluateApprovalRedline(input: EvaluateApprovalRedlineInput): ApprovalRedlineResult {
+  const combinedText = [input.kind, input.workspace, input.summary, input.detail]
+    .join('\n')
+    .normalize('NFKC')
+    .replace(ZERO_WIDTH_CHARS_RE, '');
+
+  //G 1. 最先执行不可逆破坏命令（hard_block）硬拦截，无论触发者角色是否明确均立即阻断。
+  for (const rule of HARD_REDLINE_RULES) {
+    if (rule.verdict === 'hard_block' && rule.pattern.test(combinedText)) {
+      return {
+        verdict: rule.verdict,
+        ruleId: rule.ruleId,
+        reason: rule.reason,
+      };
+    }
+  }
+
+  //G 2. C1 严格角色白名单：仅显式 `owner` / `boss_admin` 允许进入 AI 自动放行评估，`member` / `guest` / `undefined` 一律转人工。
   const normalizedRole = (input.actorRole ?? '').trim().toLowerCase();
-  if (normalizedRole.length > 0 && NON_OWNER_ACTOR_ROLES.has(normalizedRole)) {
+  if (!isAiAutoAllowedActorRole(normalizedRole)) {
+    let reason = '命中硬红线（缺少明确主人角色标识，默认禁止 AI 自动放行），强制转人工审批';
+    if (normalizedRole.length > 0) {
+      reason = `命中硬红线（非主人角色 ${normalizedRole} 禁止 AI 自动放行），强制转人工审批`;
+    }
     return {
       verdict: 'force_human',
       ruleId: 'redline_non_owner_actor',
-      reason: `命中硬红线（非主人角色 ${normalizedRole} 禁止 AI 自动放行），强制转人工审批`,
+      reason,
     };
   }
 
-  const combinedText = [input.kind, input.workspace, input.summary, input.detail].join('\n');
+  //G 3. 执行高危配置/脚本/凭据/穿越类 `force_human` 硬红线检查。
   for (const rule of HARD_REDLINE_RULES) {
-    if (rule.pattern.test(combinedText)) {
+    if (rule.verdict === 'force_human' && rule.pattern.test(combinedText)) {
       return {
         verdict: rule.verdict,
         ruleId: rule.ruleId,

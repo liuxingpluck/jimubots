@@ -190,6 +190,7 @@ impl BackendTarget {
 pub struct ShellConfig {
     pub paths: PortablePaths,
     pub data_dir_path: PathBuf,
+    pub runtime_dir_path: PathBuf,
     pub updates_dir_path: PathBuf,
     pub config_file_path: PathBuf,
     pub webview2_dir_path: PathBuf,
@@ -324,83 +325,267 @@ fn parse_valid_port(raw: &str) -> Result<u16, String> {
     Ok(port)
 }
 
-/// 解析数据目录绝对路径：CLI `--data` > `JIMUBOTS_DATA_DIR` > 同级 `jimubotsData`。
+/// 宿主操作系统类型（可注入纯函数，便于跨平台单测覆盖全部分支）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostOs {
+    Windows,
+    MacOs,
+    Linux,
+}
+
+/// 数据目录来源标识。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataDirSource {
+    Cli,
+    Env,
+    PortableSibling,
+    MacBesideApp,
+    MacAppSupport,
+    LinuxXdg,
+    WindowsLocalAppData,
+    DevProbe,
+}
+
+/// 跨平台数据目录解析入参（纯函数接口）。
+pub struct DataDirProbe<'a> {
+    pub cli_data: Option<&'a Path>,
+    pub env_data: Option<&'a str>,
+    pub exe_dir: &'a Path,
+    pub cwd: &'a Path,
+    pub os: HostOs,
+    pub home: Option<&'a Path>,
+    pub xdg_data_home: Option<&'a Path>,
+    pub local_app_data: Option<&'a Path>,
+    pub appimage: bool,
+    pub dev_candidates: &'a [PathBuf],
+    pub is_writable_dir: &'a dyn Fn(&Path) -> bool,
+}
+
+/// 跨平台数据目录与热更新 runtime 目录解析结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedDataDir {
+    pub data_dir: PathBuf,
+    pub runtime_dir: PathBuf,
+    pub source: DataDirSource,
+}
+
+fn absolutize_data_path(path: PathBuf, cwd: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else {
+        cwd.join(path)
+    }
+}
+
+fn is_macos_translocated(exe_dir: &Path) -> bool {
+    exe_dir
+        .components()
+        .any(|c| c.as_os_str() == "AppTranslocation")
+}
+
+fn current_host_os() -> HostOs {
+    if cfg!(target_os = "windows") {
+        HostOs::Windows
+    } else if cfg!(target_os = "macos") {
+        HostOs::MacOs
+    } else {
+        HostOs::Linux
+    }
+}
+
+/// 真实写权限探针：目录存在时创建临时探针文件并立即删除；目录不存在时探测最近现存祖先目录。
+pub fn probe_dir_writable(dir: &Path) -> bool {
+    let mut cursor = Some(dir);
+    while let Some(d) = cursor {
+        if d.is_dir() {
+            let probe = d.join(format!(".jimubots-write-probe-{}", std::process::id()));
+            let ok = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&probe)
+                .is_ok();
+            let _ = fs::remove_file(&probe);
+            return ok;
+        }
+        cursor = d.parent();
+    }
+    false
+}
+
+#[cfg(debug_assertions)]
+fn collect_debug_dev_data_candidates(exe_dir: &Path) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(raw_env) = std::env::var_os("JIMUBOTS_DEV_DATA_CANDIDATES") {
+        for candidate in std::env::split_paths(&raw_env) {
+            if candidate.is_absolute() {
+                candidates.push(candidate);
+            }
+        }
+    }
+    if let Some(parent) = exe_dir.parent() {
+        candidates.push(parent.join(DEFAULT_DATA_DIR_NAME));
+    }
+    candidates
+}
+
+#[cfg(not(debug_assertions))]
+fn collect_debug_dev_data_candidates(_exe_dir: &Path) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// 跨平台解析数据目录与热更新 runtime 目录：
+/// 1. CLI `--data` 与 `JIMUBOTS_DATA_DIR` 永远最高优先；
+/// 2. Windows 便携同级 `jimubotsData`（含 `config.yaml` 或 `exe_dir` 可写）100% 保持原行为；
+/// 3. macOS `.app` 在同级便携目录不可写或处于 AppTranslocation 时自动回退 `~/Library/Application Support/JimuBots/jimubotsData`；
+/// 4. Linux AppImage 或只读 `exe_dir` 自动回退 `$XDG_DATA_HOME/jimubots` 或 `~/.local/share/jimubots`；
+/// 5. 当 `exe_dir` 不可写（macOS `.app` / Linux AppImage / 只读安装目录）时，热更新 `runtime_dir` 自动回退至 `<data_dir>/runtime`。
+pub fn resolve_data_dir_for(probe: &DataDirProbe<'_>) -> Result<ResolvedDataDir, String> {
+    let bundle = macos_app_bundle_dirs(probe.exe_dir);
+    let exe_writable = bundle.is_none() && !probe.appimage && (probe.is_writable_dir)(probe.exe_dir);
+    let runtime_for = |data: &Path| {
+        if exe_writable {
+            probe.exe_dir.join("runtime")
+        } else {
+            data.join("runtime")
+        }
+    };
+    let done = |data: PathBuf, source: DataDirSource| {
+        Ok(ResolvedDataDir {
+            runtime_dir: runtime_for(&data),
+            data_dir: data,
+            source,
+        })
+    };
+
+    if let Some(path) = probe.cli_data {
+        let text = path.to_string_lossy();
+        if has_parent_traversal(&text) {
+            return Err(format!("数据目录禁止包含 `..`：{text}"));
+        }
+        return done(absolutize_data_path(path.to_path_buf(), probe.cwd), DataDirSource::Cli);
+    }
+
+    if let Some(raw_env) = probe.env_data.map(str::trim).filter(|s| !s.is_empty()) {
+        if has_parent_traversal(raw_env) {
+            return Err(format!("JIMUBOTS_DATA_DIR 禁止包含 `..`：{raw_env}"));
+        }
+        return done(absolutize_data_path(PathBuf::from(raw_env), probe.cwd), DataDirSource::Env);
+    }
+
+    let sibling_default = probe.exe_dir.join(DEFAULT_DATA_DIR_NAME);
+    if sibling_default.join(CONFIG_FILE_NAME).is_file() {
+        return done(sibling_default, DataDirSource::PortableSibling);
+    }
+
+    // macOS `.app/Contents/MacOS/` 打包态：未触发 AppTranslocation 且同级存在可写 `jimubotsData` 时优先便携模式，
+    // 否则在 macOS 上自动回退 `~/Library/Application Support/JimuBots/jimubotsData`（绝不写入签名包内部）。
+    if let Some(bundle_dirs) = bundle.as_ref() {
+        let beside_app_data = bundle_dirs.bundle_parent.join(DEFAULT_DATA_DIR_NAME);
+        let beside_present =
+            beside_app_data.join(CONFIG_FILE_NAME).is_file() || beside_app_data.is_dir();
+        if !is_macos_translocated(probe.exe_dir)
+            && beside_present
+            && (probe.is_writable_dir)(&beside_app_data)
+        {
+            return done(beside_app_data, DataDirSource::MacBesideApp);
+        }
+        if probe.os == HostOs::MacOs {
+            let home_dir = probe
+                .home
+                .ok_or_else(|| "无法解析 HOME，无法定位 ~/Library/Application Support".to_string())?;
+            return done(
+                home_dir
+                    .join("Library")
+                    .join("Application Support")
+                    .join("JimuBots")
+                    .join(DEFAULT_DATA_DIR_NAME),
+                DataDirSource::MacAppSupport,
+            );
+        }
+    }
+
+    // 仅开发构建（debug_assertions）允许从 JIMUBOTS_DEV_DATA_CANDIDATES / 父目录发现已有 config.yaml，
+    // release 构建零硬编码且不向上探测开发目录。
+    #[cfg(debug_assertions)]
+    for candidate in probe.dev_candidates.iter().filter(|c| c.is_absolute()) {
+        if candidate.join(CONFIG_FILE_NAME).is_file() {
+            return done(candidate.clone(), DataDirSource::DevProbe);
+        }
+    }
+
+    match probe.os {
+        HostOs::Windows => {
+            if (probe.is_writable_dir)(probe.exe_dir) {
+                return done(sibling_default, DataDirSource::PortableSibling);
+            }
+            if let Some(local_app_data) = probe.local_app_data {
+                return done(
+                    local_app_data.join("JimuBots").join(DEFAULT_DATA_DIR_NAME),
+                    DataDirSource::WindowsLocalAppData,
+                );
+            }
+            done(sibling_default, DataDirSource::PortableSibling)
+        }
+        HostOs::MacOs => {
+            if exe_writable {
+                return done(sibling_default, DataDirSource::PortableSibling);
+            }
+            let home_dir = probe
+                .home
+                .ok_or_else(|| "无法解析 HOME，无法定位 ~/Library/Application Support".to_string())?;
+            done(
+                home_dir
+                    .join("Library")
+                    .join("Application Support")
+                    .join("JimuBots")
+                    .join(DEFAULT_DATA_DIR_NAME),
+                DataDirSource::MacAppSupport,
+            )
+        }
+        HostOs::Linux => {
+            if exe_writable {
+                return done(sibling_default, DataDirSource::PortableSibling);
+            }
+            let xdg_base = probe
+                .xdg_data_home
+                .filter(|p| p.is_absolute())
+                .map(Path::to_path_buf)
+                .or_else(|| probe.home.map(|h| h.join(".local").join("share")))
+                .ok_or_else(|| "无法解析 XDG_DATA_HOME 或 HOME，无法定位用户数据目录".to_string())?;
+            done(xdg_base.join("jimubots"), DataDirSource::LinuxXdg)
+        }
+    }
+}
+
+/// 解析数据目录绝对路径：CLI `--data` > `JIMUBOTS_DATA_DIR` > 同级便携 `jimubotsData` > 平台用户目录回退。
 pub fn resolve_data_dir(
     cli_data: Option<&Path>,
     env_data: Option<&str>,
     exe_dir: &Path,
     cwd: &Path,
 ) -> Result<PathBuf, String> {
-    if let Some(path) = cli_data {
-        let text = path.to_string_lossy();
-        if has_parent_traversal(&text) {
-            return Err(format!("数据目录禁止包含 `..`：{text}"));
-        }
-        return Ok(if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            cwd.join(path)
-        });
-    }
-
-    if let Some(raw_env) = env_data {
-        let trimmed = raw_env.trim();
-        if !trimmed.is_empty() {
-            if has_parent_traversal(trimmed) {
-                return Err(format!("JIMUBOTS_DATA_DIR 禁止包含 `..`：{trimmed}"));
-            }
-            let p = PathBuf::from(trimmed);
-            return Ok(if p.is_absolute() { p } else { cwd.join(p) });
-        }
-    }
-
-    let sibling_default = exe_dir.join(DEFAULT_DATA_DIR_NAME);
-    if sibling_default.join(CONFIG_FILE_NAME).is_file() {
-        return Ok(sibling_default);
-    }
-
-    // macOS `.app/Contents/MacOS/` 打包态：优先探测与 `*.app` 同级的便携 `jimubotsData`，
-    // 避免向签名应用包内部写数据（Windows 路径绝不命中此分支，保持 100% 行为不变）。
-    if let Some(bundle_dirs) = macos_app_bundle_dirs(exe_dir) {
-        let beside_app_data = bundle_dirs.bundle_parent.join(DEFAULT_DATA_DIR_NAME);
-        if beside_app_data.join(CONFIG_FILE_NAME).is_file() || beside_app_data.is_dir() {
-            return Ok(beside_app_data);
-        }
-        #[cfg(target_os = "macos")]
-        {
-            if bundle_dirs.bundle_parent == Path::new("/Applications") {
-                if let Some(home_dir) = std::env::var_os("HOME").map(PathBuf::from) {
-                    return Ok(home_dir
-                        .join("Library")
-                        .join("Application Support")
-                        .join("JimuBots")
-                        .join(DEFAULT_DATA_DIR_NAME));
-                }
-            }
-            return Ok(beside_app_data);
-        }
-    }
-
-    // 若从仓库开发产物目录（如 <aidata>/source/jimubots/dist/）直接双击启动且同级无 config.yaml，
-    // 自动向上探测同级数据目录（<repo>/jimubotsData 或 <aidata>/AIJMBots/jimubotsData），避免误建空数据目录。
-    let mut probe_candidates: Vec<PathBuf> = Vec::new();
-    if let Some(parent1) = exe_dir.parent() {
-        probe_candidates.push(parent1.join(DEFAULT_DATA_DIR_NAME));
-        probe_candidates.push(parent1.join("AIJMBots").join(DEFAULT_DATA_DIR_NAME));
-        if let Some(parent2) = parent1.parent() {
-            probe_candidates.push(parent2.join("AIJMBots").join(DEFAULT_DATA_DIR_NAME));
-            if let Some(parent3) = parent2.parent() {
-                probe_candidates.push(parent3.join("AIJMBots").join(DEFAULT_DATA_DIR_NAME));
-            }
-        }
-    }
-    for candidate in probe_candidates {
-        if candidate.join(CONFIG_FILE_NAME).is_file() {
-            return Ok(candidate);
-        }
-    }
-
-    Ok(sibling_default)
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let appimage = std::env::var_os("APPIMAGE").is_some();
+    let dev_candidates = collect_debug_dev_data_candidates(exe_dir);
+    let probe = DataDirProbe {
+        cli_data,
+        env_data,
+        exe_dir,
+        cwd,
+        os: current_host_os(),
+        home: home.as_deref(),
+        xdg_data_home: xdg_data_home.as_deref(),
+        local_app_data: local_app_data.as_deref(),
+        appimage,
+        dev_candidates: &dev_candidates,
+        is_writable_dir: &probe_dir_writable,
+    };
+    resolve_data_dir_for(&probe).map(|resolved| resolved.data_dir)
 }
 
 /// 剥离 YAML 行内 `#` 注释（保留引号内字符）。
@@ -580,14 +765,30 @@ pub fn macos_app_bundle_dirs(exe_dir: &Path) -> Option<MacOsBundleDirs> {
     })
 }
 
-/// 定位后端启动目标：
-/// 1. 优先同级 `runtime/jimubots-server(.exe)`；
-/// 2. 其次兼容回退同级 `jimubots-server(.exe)`（含 macOS `Contents/MacOS/jimubots-server`）；
-/// 3. macOS `.app` 应用包内依次探测 `Contents/Resources/runtime/`、`Contents/Resources/` 与 `.app` 同级 `runtime/`；
-/// 4. 开发态无编译产物时回退 `bun src/Main.ts`。
-pub fn discover_backend_target(exe_dir: &Path, cwd: &Path) -> BackendTarget {
+/// 定位后端启动目标（支持优先探测可写热更新 `runtime_dir`）：
+/// 1. 若提供了独立热更新 `runtime_dir`（如 macOS `.app` / Linux AppImage 回退到 `<data_dir>/runtime`），优先其内二进制；
+/// 2. 其次探测同级 `runtime/jimubots-server(.exe)`；
+/// 3. 其次兼容回退同级 `jimubots-server(.exe)`（含 macOS `Contents/MacOS/jimubots-server`）；
+/// 4. macOS `.app` 应用包内依次探测 `Contents/Resources/runtime/`、`Contents/Resources/` 与 `.app` 同级 `runtime/`；
+/// 5. 仅开发构建（`debug_assertions`）无编译产物时回退 `bun src/Main.ts`。
+pub fn discover_backend_target_with_runtime(
+    exe_dir: &Path,
+    cwd: &Path,
+    runtime_dir: Option<&Path>,
+) -> BackendTarget {
     let exe_name = expected_backend_binary_name();
-    let runtime_bin = exe_dir.join("runtime").join(&exe_name);
+    let exe_runtime_dir = exe_dir.join("runtime");
+
+    if let Some(custom_runtime) = runtime_dir {
+        if custom_runtime != exe_runtime_dir {
+            let custom_bin = custom_runtime.join(&exe_name);
+            if custom_bin.is_file() {
+                return BackendTarget::Binary(custom_bin);
+            }
+        }
+    }
+
+    let runtime_bin = exe_runtime_dir.join(&exe_name);
     if runtime_bin.is_file() {
         return BackendTarget::Binary(runtime_bin);
     }
@@ -615,6 +816,7 @@ pub fn discover_backend_target(exe_dir: &Path, cwd: &Path) -> BackendTarget {
         }
     }
 
+    #[cfg(debug_assertions)]
     for start_dir in [cwd, exe_dir] {
         let mut cursor = Some(start_dir);
         for _ in 0..7 {
@@ -638,11 +840,19 @@ pub fn discover_backend_target(exe_dir: &Path, cwd: &Path) -> BackendTarget {
         }
     }
 
+    #[cfg(not(debug_assertions))]
+    let _ = cwd;
+
     BackendTarget::Missing(format!(
-        "未找到 {exe_name}（已探测 {} 与 {}），也未找到开发态 src/Main.ts",
+        "未找到 {exe_name}（已探测 {} 与 {}）",
         clean_path_string(&runtime_bin),
         clean_path_string(&sibling_bin)
     ))
+}
+
+/// 定位后端启动目标（向后兼容旧签名，内部委托 `discover_backend_target_with_runtime`）。
+pub fn discover_backend_target(exe_dir: &Path, cwd: &Path) -> BackendTarget {
+    discover_backend_target_with_runtime(exe_dir, cwd, None)
 }
 
 /// 解析真实可直接执行的 Bun 二进制路径，绕开 Windows 下无法被 `shell:false` 拉起的 `bun.cmd`。
@@ -704,17 +914,46 @@ fn discover_bun_executable() -> String {
     )
 }
 
-/// 在 Tauri/WebView2 初始化之前完成便携目录创建与环境变量锁定，确保 100% 零写 `C:\`。
+/// 在 Tauri/WebView2 初始化之前完成便携目录创建与环境变量锁定，确保 Windows 便携态零写 `C:\` 且 macOS/Linux 只读包安全回退。
 pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
-        .or_else(| | std::env::current_dir().ok())
+        .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
     let cwd = std::env::current_dir().unwrap_or_else(|_| exe_dir.clone());
     let env_data = std::env::var("JIMUBOTS_DATA_DIR").ok();
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let appimage = std::env::var_os("APPIMAGE").is_some();
+    let dev_candidates = collect_debug_dev_data_candidates(&exe_dir);
 
-    let data_dir = resolve_data_dir(cli.data_dir.as_deref(), env_data.as_deref(), &exe_dir, &cwd)?;
+    let resolved = resolve_data_dir_for(&DataDirProbe {
+        cli_data: cli.data_dir.as_deref(),
+        env_data: env_data.as_deref(),
+        exe_dir: &exe_dir,
+        cwd: &cwd,
+        os: current_host_os(),
+        home: home.as_deref(),
+        xdg_data_home: xdg_data_home.as_deref(),
+        local_app_data: local_app_data.as_deref(),
+        appimage,
+        dev_candidates: &dev_candidates,
+        is_writable_dir: &probe_dir_writable,
+    })?;
+    let data_dir = resolved.data_dir;
+    let runtime_dir = resolved.runtime_dir;
+
+    if let Err(err) = fs::create_dir_all(&data_dir) {
+        return Err(format!(
+            "数据目录无法创建：{} ({err})。请使用 --data 或 JIMUBOTS_DATA_DIR 指定可写目录",
+            clean_path_string(&data_dir)
+        ));
+    }
+
     let updates_dir = data_dir.join(UPDATES_DIR_NAME);
     let config_path = data_dir.join(CONFIG_FILE_NAME);
     let cache_dir = data_dir.join("cache");
@@ -728,7 +967,6 @@ pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
     let log_file = logs_dir.join("shell-backend.log");
 
     for dir in [
-        &data_dir,
         &updates_dir,
         &cache_dir,
         &webview2_dir,
@@ -752,13 +990,17 @@ pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
     let xdg_config_str = clean_path_string(&xdg_config_dir);
     let log_file_str = clean_path_string(&log_file);
 
-    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &webview2_str);
-    std::env::set_var("TEMP", &tmp_str);
-    std::env::set_var("TMP", &tmp_str);
-    std::env::set_var("XDG_CACHE_HOME", &xdg_cache_str);
-    std::env::set_var("XDG_DATA_HOME", &xdg_data_str);
-    std::env::set_var("XDG_CONFIG_HOME", &xdg_config_str);
-    std::env::set_var("CARGO_BUILD_JOBS", "2");
+    // 仅在 Windows 便携态重定向 WebView2 / TEMP / XDG 缓存到 data_dir；
+    // Linux 保留系统 XDG 变量以免破坏 GTK 主题与桌面集成。
+    #[cfg(windows)]
+    {
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &webview2_str);
+        std::env::set_var("TEMP", &tmp_str);
+        std::env::set_var("TMP", &tmp_str);
+        std::env::set_var("XDG_CACHE_HOME", &xdg_cache_str);
+        std::env::set_var("XDG_DATA_HOME", &xdg_data_str);
+        std::env::set_var("XDG_CONFIG_HOME", &xdg_config_str);
+    }
 
     // Linux 虚拟机（VMware SVGA / VirtualBox / KVM）与部分 NVIDIA/Wayland 驱动下，
     // WebKitGTK 2.42+ 默认开启 DMABUF 硬件渲染会导致窗口纯黑屏；在初始化 GTK/WebKit 前默认禁用
@@ -782,7 +1024,7 @@ pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
 
     let port = resolve_effective_port(cli.port, &config_path);
     let control_port = resolve_shell_control_port(&config_path);
-    let backend_target = discover_backend_target(&exe_dir, &cwd);
+    let backend_target = discover_backend_target_with_runtime(&exe_dir, &cwd, Some(&runtime_dir));
 
     let paths = PortablePaths {
         exe_dir: exe_dir_str,
@@ -802,6 +1044,7 @@ pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
     Ok(ShellConfig {
         paths,
         data_dir_path: data_dir,
+        runtime_dir_path: runtime_dir,
         updates_dir_path: updates_dir,
         config_file_path: config_path,
         webview2_dir_path: webview2_dir,
@@ -1858,13 +2101,18 @@ impl BackendSupervisor {
         }
     }
 
-    fn legacy_root_binary_path(&self) -> PathBuf {
-        PathBuf::from(&self.config.paths.exe_dir).join(expected_backend_binary_name())
+    fn legacy_root_binary_path(&self) -> Option<PathBuf> {
+        let exe_dir = PathBuf::from(&self.config.paths.exe_dir);
+        if self.config.runtime_dir_path == exe_dir.join("runtime") {
+            Some(exe_dir.join(expected_backend_binary_name()))
+        } else {
+            None
+        }
     }
 
     fn target_binary_path(&self) -> PathBuf {
-        PathBuf::from(&self.config.paths.exe_dir)
-            .join("runtime")
+        self.config
+            .runtime_dir_path
             .join(expected_backend_binary_name())
     }
 
@@ -2133,9 +2381,9 @@ impl BackendSupervisor {
                 self.record_hot_update_failure(pending_path, failed_path, last_error_path, &msg, ver, bid);
                 return Err(msg);
             }
-        } else if legacy_root_path.is_file() {
+        } else if let Some(ref legacy_path) = legacy_root_path.as_ref().filter(|p| p.is_file()) {
             // 老平铺布局首次热更新迁移到 runtime/：先将根目录旧 exe 备份到 runtime/*.prev 以保障可回滚。
-            if let Err(err) = rename_file_with_retry(&legacy_root_path, &prev_path) {
+            if let Err(err) = rename_file_with_retry(legacy_path, &prev_path) {
                 let _ = remove_file_with_retry(&staging_path);
                 let _ = self.spawn_backend(effective_port);
                 let msg = format!("迁移根目录旧版主服务为 runtime/.prev 失败：{err}");
@@ -2150,7 +2398,7 @@ impl BackendSupervisor {
             let _ = remove_file_with_retry(&staging_path);
             if had_prev {
                 let restore_dest = if migrated_from_legacy_root {
-                    &legacy_root_path
+                    legacy_root_path.as_deref().unwrap_or(&target_path)
                 } else {
                     &target_path
                 };
@@ -2170,8 +2418,10 @@ impl BackendSupervisor {
 
         match launch_res {
             Ok(()) => {
-                if legacy_root_path.is_file() {
-                    let _ = remove_file_with_retry(&legacy_root_path);
+                if let Some(ref legacy_path) = legacy_root_path {
+                    if legacy_path.is_file() {
+                        let _ = remove_file_with_retry(legacy_path);
+                    }
                 }
                 let _ = remove_file_with_retry(pending_path);
                 let _ = remove_file_with_retry(&candidate_path);
@@ -2196,13 +2446,13 @@ impl BackendSupervisor {
                 let _ = remove_file_with_retry(&target_path);
                 let rollback_note = if had_prev {
                     let restore_dest = if migrated_from_legacy_root {
-                        &legacy_root_path
+                        legacy_root_path.as_deref().unwrap_or(&target_path)
                     } else {
-                        &target_path
+                        target_path.as_path()
                     };
                     match rename_file_with_retry(&prev_path, restore_dest) {
                         Ok(()) => {
-                            self.set_backend_target(BackendTarget::Binary(restore_dest.clone()));
+                            self.set_backend_target(BackendTarget::Binary(restore_dest.to_path_buf()));
                             "已自动从 .prev 回滚并恢复旧版"
                         }
                         Err(rb_err) => {
@@ -2753,8 +3003,11 @@ mod tests {
 
     #[test]
     fn resolve_data_dir_respects_priority_and_rejects_parent_dir() {
-        let exe_dir = PathBuf::from("/opt/jimubots");
-        let cwd = PathBuf::from("/work");
+        let tmp_root = temp_test_dir("resolve-data-cross-platform");
+        let exe_dir = tmp_root.join("portable-win");
+        let cwd = tmp_root.join("cwd");
+        fs::create_dir_all(&exe_dir).expect("create exe dir");
+        fs::create_dir_all(&cwd).expect("create cwd");
 
         // 1. CLI --data 优先
         let d1 = resolve_data_dir(Some(Path::new("myData")), Some("envData"), &exe_dir, &cwd)
@@ -2765,22 +3018,143 @@ mod tests {
         let d2 = resolve_data_dir(None, Some("envData"), &exe_dir, &cwd).expect("env data");
         assert_eq!(d2, cwd.join("envData"));
 
-        // 3. 默认同级 jimubotsData
-        let d3 = resolve_data_dir(None, None, &exe_dir, &cwd).expect("default sibling data");
-        assert_eq!(d3, exe_dir.join("jimubotsData"));
+        // 3. Windows 可写 exe_dir 默认同级 jimubotsData，且 runtime 保持 exe_dir/runtime（100% 向后兼容）
+        let win_resolved = resolve_data_dir_for(&DataDirProbe {
+            cli_data: None,
+            env_data: None,
+            exe_dir: &exe_dir,
+            cwd: &cwd,
+            os: HostOs::Windows,
+            home: Some(Path::new("C:/Users/example")),
+            xdg_data_home: None,
+            local_app_data: Some(Path::new("C:/Users/example/AppData/Local")),
+            appimage: false,
+            dev_candidates: &[],
+            is_writable_dir: &|_| true,
+        })
+        .expect("windows portable sibling");
+        assert_eq!(win_resolved.data_dir, exe_dir.join("jimubotsData"));
+        assert_eq!(win_resolved.runtime_dir, exe_dir.join("runtime"));
+        assert_eq!(win_resolved.source, DataDirSource::PortableSibling);
 
         // 4. 拦截目录穿越
         assert!(resolve_data_dir(Some(Path::new("a/../b")), None, &exe_dir, &cwd).is_err());
 
-        // 5. 从 <root>/source/jimubots/dist/ 无参双击启动且同级无 config.yaml 时，自动发现 <root>/AIJMBots/jimubotsData
-        let tmp_root = temp_test_dir("resolve-data-ancestor");
-        let dist_dir = tmp_root.join("source").join("jimubots").join("dist");
-        let real_data = tmp_root.join("AIJMBots").join("jimubotsData");
-        fs::create_dir_all(&dist_dir).expect("create dist dir");
-        fs::create_dir_all(&real_data).expect("create real data dir");
-        fs::write(real_data.join("config.yaml"), "server:\n  port: 30186\n").expect("write cfg");
-        let discovered = resolve_data_dir(None, None, &dist_dir, &dist_dir).expect("discover ancestor data");
-        assert_eq!(discovered, real_data);
+        // 5. macOS `.app` 只读/AppTranslocation 回退 ~/Library/Application Support/JimuBots/jimubotsData，
+        //    热更新 runtime_dir 自动回退至 <data_dir>/runtime（绝不写签名包内部）
+        let mac_home = tmp_root.join("mac-home");
+        let translocated_exe = tmp_root
+            .join("AppTranslocation")
+            .join("ABCD")
+            .join("d")
+            .join("JimuBots.app")
+            .join("Contents")
+            .join("MacOS");
+        let mac_resolved = resolve_data_dir_for(&DataDirProbe {
+            cli_data: None,
+            env_data: None,
+            exe_dir: &translocated_exe,
+            cwd: &cwd,
+            os: HostOs::MacOs,
+            home: Some(&mac_home),
+            xdg_data_home: None,
+            local_app_data: None,
+            appimage: false,
+            dev_candidates: &[],
+            is_writable_dir: &|_| false,
+        })
+        .expect("macos app support fallback");
+        let expected_mac_data = mac_home
+            .join("Library")
+            .join("Application Support")
+            .join("JimuBots")
+            .join("jimubotsData");
+        assert_eq!(mac_resolved.data_dir, expected_mac_data);
+        assert_eq!(mac_resolved.runtime_dir, expected_mac_data.join("runtime"));
+        assert_eq!(mac_resolved.source, DataDirSource::MacAppSupport);
+
+        // 6. Linux AppImage / 只读 exe_dir 优先回退 $XDG_DATA_HOME/jimubots，否则 ~/.local/share/jimubots，
+        //    且热更新 runtime_dir 自动回退至 <data_dir>/runtime
+        let linux_home = tmp_root.join("linux-home");
+        let linux_xdg = tmp_root.join("linux-xdg-data");
+        let appimage_exe = tmp_root.join("mount-appimage").join("usr").join("bin");
+        let linux_xdg_resolved = resolve_data_dir_for(&DataDirProbe {
+            cli_data: None,
+            env_data: None,
+            exe_dir: &appimage_exe,
+            cwd: &cwd,
+            os: HostOs::Linux,
+            home: Some(&linux_home),
+            xdg_data_home: Some(&linux_xdg),
+            local_app_data: None,
+            appimage: true,
+            dev_candidates: &[],
+            is_writable_dir: &|_| true,
+        })
+        .expect("linux xdg fallback");
+        assert_eq!(linux_xdg_resolved.data_dir, linux_xdg.join("jimubots"));
+        assert_eq!(
+            linux_xdg_resolved.runtime_dir,
+            linux_xdg.join("jimubots").join("runtime")
+        );
+        assert_eq!(linux_xdg_resolved.source, DataDirSource::LinuxXdg);
+
+        let linux_home_resolved = resolve_data_dir_for(&DataDirProbe {
+            cli_data: None,
+            env_data: None,
+            exe_dir: &appimage_exe,
+            cwd: &cwd,
+            os: HostOs::Linux,
+            home: Some(&linux_home),
+            xdg_data_home: None,
+            local_app_data: None,
+            appimage: false,
+            dev_candidates: &[],
+            is_writable_dir: &|_| false,
+        })
+        .expect("linux home share fallback");
+        let expected_linux_share = linux_home.join(".local").join("share").join("jimubots");
+        assert_eq!(linux_home_resolved.data_dir, expected_linux_share);
+        assert_eq!(
+            linux_home_resolved.runtime_dir,
+            expected_linux_share.join("runtime")
+        );
+
+        // 7. 仅 debug 构建通过显式 dev_candidates 探测开发数据目录（零硬编码目录名）
+        #[cfg(debug_assertions)]
+        {
+            let dev_data = tmp_root.join("custom-dev-data");
+            fs::create_dir_all(&dev_data).expect("create dev data");
+            fs::write(dev_data.join("config.yaml"), "server:\n  port: 30186\n")
+                .expect("write dev cfg");
+            let dev_resolved = resolve_data_dir_for(&DataDirProbe {
+                cli_data: None,
+                env_data: None,
+                exe_dir: &exe_dir,
+                cwd: &cwd,
+                os: HostOs::Windows,
+                home: None,
+                xdg_data_home: None,
+                local_app_data: None,
+                appimage: false,
+                dev_candidates: std::slice::from_ref(&dev_data),
+                is_writable_dir: &|_| true,
+            })
+            .expect("debug dev candidate probe");
+            assert_eq!(dev_resolved.data_dir, dev_data);
+            assert_eq!(dev_resolved.source, DataDirSource::DevProbe);
+        }
+
+        // 8. discover_backend_target_with_runtime 优先热更新 <data_dir>/runtime 内的后端二进制
+        let custom_rt = tmp_root.join("user-data").join("runtime");
+        fs::create_dir_all(&custom_rt).expect("create custom runtime");
+        let custom_bin = custom_rt.join(expected_backend_binary_name());
+        fs::write(&custom_bin, b"updated-backend").expect("write custom backend");
+        assert_eq!(
+            discover_backend_target_with_runtime(&appimage_exe, &cwd, Some(&custom_rt)),
+            BackendTarget::Binary(custom_bin)
+        );
+
         let _ = fs::remove_dir_all(&tmp_root);
     }
 
@@ -3209,6 +3583,7 @@ mod tests {
         let cfg = ShellConfig {
             paths,
             data_dir_path: data_dir,
+            runtime_dir_path: runtime_dir,
             updates_dir_path: updates_dir,
             config_file_path: config_path,
             webview2_dir_path: webview2_dir,

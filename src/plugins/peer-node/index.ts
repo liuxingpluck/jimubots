@@ -542,7 +542,10 @@ export class PeerNodeService extends cordis.Service {
    */
   private handleOwnerInterjectBridge(payload: PeerOwnerInterjectEvent): void {
     const matchedNode = this.hub.resolveNodeForPeerSession(payload.sessionId, payload.botId);
-    if (matchedNode === undefined) return;
+    if (matchedNode === undefined) {
+      payload.errorMessage = '远程友机节点未在线、已暂停或已吊销，无法转发消息';
+      return;
+    }
 
     try {
       const sent = this.hub.sendChatReplyToPeer({
@@ -556,8 +559,13 @@ export class PeerNodeService extends cordis.Service {
       payload.handled = true;
       payload.targetNodeId = matchedNode.nodeId;
       payload.delivered = sent.delivered;
-    } catch {
-      //G 节点异常时保持未处理状态由上游回退。
+    } catch (error: unknown) {
+      //G 节点异常时保持未处理状态并回传失败说明，由上游记录失败态（严禁回退触发 AI 推理）。
+      let reason = '向友机节点转发消息失败';
+      if (error instanceof Error && error.message.trim().length > 0) {
+        reason = error.message.trim();
+      }
+      payload.errorMessage = reason;
     }
   }
 

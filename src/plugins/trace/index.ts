@@ -1074,7 +1074,10 @@ function assertTraceRouteAllowed(
     throw new security.SecurityError('SEC-01', 403, '当前角色无权访问事件轨迹接口');
   }
   const cleanSessionId = targetSessionId?.trim() ?? '';
-  if ((cleanSessionId.startsWith('peer_') || sessionInfo?.kind === 'guest') && rawAuth.role !== 'boss_admin') {
+  if (
+    (cleanSessionId.startsWith('peer_') || cleanSessionId.startsWith('ses_peer_') || sessionInfo?.kind === 'guest')
+    && rawAuth.role !== 'boss_admin'
+  ) {
     throw new security.SecurityError('SEC-01', 403, '访客隔离会话轨迹仅允许管理员查看或清理');
   }
   if (rawAuth.role === 'boss_admin') return;

@@ -620,11 +620,11 @@ export class ApprovalService extends cordis.Service {
       };
     }
 
-    //M Layer-2 JEV AI 自动放行/拦截漏斗：仅在 ai_auto 模式 + Layer-1 硬红线通过 + 非 guest 角色下生效。
+    //M Layer-2 JEV AI 自动放行/拦截漏斗：仅在 ai_auto 模式 + Layer-1 硬红线通过 + 严格主人白名单角色（owner / boss_admin）下生效。
     if (
       effectiveMode === 'ai_auto'
       && redlineResult.verdict === 'pass'
-      && actorRole !== 'guest'
+      && redlines.isAiAutoAllowedActorRole(actorRole)
       && decisionResult !== undefined
       && !decisionResult.fallback
     ) {
@@ -1029,6 +1029,10 @@ export class ApprovalService extends cordis.Service {
     const turnPolicy = activeSession.getMeta<unknown>('turnPolicy');
     if (checks.isRecord(turnPolicy) && typeof turnPolicy.role === 'string' && turnPolicy.role.trim().length > 0) {
       return turnPolicy.role.trim().toLowerCase();
+    }
+    const activeActorRole = activeSession.getMeta<unknown>('activeActorRole');
+    if (typeof activeActorRole === 'string' && activeActorRole.trim().length > 0) {
+      return activeActorRole.trim().toLowerCase();
     }
     return undefined;
   }

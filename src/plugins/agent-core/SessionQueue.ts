@@ -8,6 +8,7 @@
  */
 import * as crypto from 'node:crypto';
 import * as cordis from 'cordis';
+import * as channelHelpers from '../../utils/ChannelHelpers.ts';
 import * as checks from '../../utils/Checks.ts';
 import type * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
@@ -164,6 +165,7 @@ export interface CancelPendingInput {
 export interface CancelPendingResult {
   readonly stopMarkerId: number;               /** stop 标记行 ID（持久化的 stopEpoch） */
   readonly cancelledIds: readonly number[];    /** 被作废的 pending 项 ID 列表 */
+  readonly abortedInFlight?: boolean;          /** 是否同时标记中止了已认领但尚未完成的在途批次（B1 停止竞态保护） */
 }
 
 /** 查询会话队列项单对象入参（`#783`）。 */
@@ -195,11 +197,98 @@ const MAX_CLAIM_KEY_LENGTH = 191;
 /** 终态集合（用于判断队列项是否已到达终态）。 */
 const TERMINAL_STATUSES = new Set<QueueItemStatus>(['done', 'dead', 'cancelled']);
 
+/** `claimNext` / `settleBatch` 瞬时数据库错误退避重试间隔（毫秒，B3 防静默吞错与永久挂起）。 */
+const DB_RETRY_DELAYS_MS = [20, 50, 100] as const;
+
+/** `claimNext` 连续失败后的兜底延迟重拉间隔（毫秒）。 */
+const REKICK_AFTER_CLAIM_ERROR_MS = 250;
+
 /** 单次执行内部返回值（携带可选原始 Bots 结果或异常供本进程等待者消费）。 */
 interface ExecuteBatchResult {
   readonly outcome: QueueOutcome;                   /** 可持久化终态结果摘要 */
   readonly receiveResult?: ReceiveMessageResult;    /** 成功执行时的完整 Bots 返回对象 */
   readonly error?: unknown;                         /** 抛错时的原始异常引用 */
+  readonly cancelled?: boolean;                     /** 是否因停止竞态在启动前作废为 cancelled */
+}
+
+/** 队列项本进程等待者登记结构（含项快照以便卸载时安全结算不永久悬垂）。 */
+interface QueueWaiterEntry {
+  readonly item: QueueItem;                             /** 目标队列项快照 */
+  readonly resolve: (settled: QueueSettled) => void;    /** 终态兑现回调 */
+}
+
+/** 正在执行的单会话停止信号跟踪状态（消除 claimNext 与 session.run 间的 B1 停止竞态）。 */
+interface ActiveBatchAbortState {
+  readonly stopEpoch: number;    /** 认领时捕获的会话停止代次 */
+  aborted: boolean;              /** 是否已收到 cancelPending 中止信号 */
+  reason: string;                /** 停止原因说明 */
+}
+
+/**
+ * 合并同一批次内多条队列项的单轮安全隔离策略（遵循最小权限原则：最严格策略优先）。
+ * @param batch 待执行的队列项批次。
+ * @returns 合并后的 `TurnPolicy` 或 undefined。
+ */
+function mergeRestrictiveTurnPolicies(batch: readonly QueueItem[]): TurnPolicy | undefined {
+  const policies: TurnPolicy[] = [];
+  for (const entry of batch) {
+    if (entry.input.turnPolicy !== undefined) {
+      policies.push(entry.input.turnPolicy);
+    }
+  }
+  if (policies.length === 0) return undefined;
+  if (policies.length === 1) return policies[0];
+
+  let role: TurnPolicy['role'] = 'owner';
+  let privateContext = true;
+  const mergedScopes = new Set<string>();
+  let intersectedTools: Set<string> | undefined;
+
+  for (const policy of policies) {
+    if (policy.role === 'guest') {
+      role = 'guest';
+    }
+    if (!policy.privateContext) {
+      privateContext = false;
+    }
+    if (policy.memoryScopes !== undefined) {
+      for (const scope of policy.memoryScopes) {
+        if (scope.trim().length > 0) {
+          mergedScopes.add(scope.trim());
+        }
+      }
+    }
+    if (policy.toolAllowlist !== undefined) {
+      const currentSet = new Set(policy.toolAllowlist.map((name) => name.trim()).filter((name) => name.length > 0));
+      if (intersectedTools === undefined) {
+        intersectedTools = currentSet;
+        continue;
+      }
+      for (const existing of [...intersectedTools]) {
+        if (!currentSet.has(existing)) {
+          intersectedTools.delete(existing);
+        }
+      }
+    }
+  }
+
+  return {
+    role,
+    privateContext,
+    ...(mergedScopes.size > 0 && { memoryScopes: [...mergedScopes] }),
+    ...(intersectedTools !== undefined && { toolAllowlist: [...intersectedTools] }),
+  };
+}
+
+/**
+ * 轻量异步延迟辅助（用于瞬时 DB 异常退避重试）。
+ * @param ms 等待毫秒数。
+ */
+async function sleepMs(ms: number): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref();
+  });
 }
 
 /**
@@ -503,19 +592,21 @@ function buildReturnInput(childItem: QueueItem, outcome: QueueOutcome): EnqueueI
       from: `subsession:${childItem.sessionId}`,
       ...(childItem.input.owner !== undefined && { owner: childItem.input.owner }),
       ...(childItem.input.actor !== undefined && { actor: childItem.input.actor }),
+      ...(childItem.input.turnPolicy !== undefined && { turnPolicy: childItem.input.turnPolicy }),
     },
   };
 }
 
 /**
- * 判断中断项是否可能走外部 Relay 派发（`@@` 点名或 `exclusive_bots` 独占机器人）：
- * 命中时采用 S7 `uncertain` 策略不自动重放，杜绝向外部 AI 重复派单。
+ * 判断中断项是否可能走外部 Relay 或 Mode A 友机插话派发（`@@` 点名、`exclusive_bots` 或 `ses_peer_*`）：
+ * 命中时采用 S7 `uncertain` 策略不自动重放，杜绝向外部 AI 或友机重复派单。
  * @param ctx Cordis 上下文。
  * @param queueItem 待分类队列项。
- * @returns 属于 Relay 可路由消息返回 true。
+ * @returns 属于 Relay/Peer 外部副作用可路由消息返回 true。
  */
 function isRelayRoutable(ctx: cordis.Context, queueItem: QueueItem): boolean {
   if (queueItem.kind !== 'user' || queueItem.origin.channel === 'feishu') return false;
+  if (channelHelpers.isPeerSessionId(queueItem.sessionId)) return true;
   if (queueItem.input.text.trimStart().startsWith('@@')) return true;
 
   const relaySvc = ctx.get('relay');
@@ -533,14 +624,19 @@ function isRelayRoutable(ctx: cordis.Context, queueItem: QueueItem): boolean {
  * 会话持久化 FIFO 队列服务：保障跨重启不丢消息、全局幂等去重、后台结果原子回流与停止作废。
  */
 export class SessionQueueService extends cordis.Service {
-  private nextId = 1;                                                                      /** 主键单调游标 */
-  private readonly writeLock = new sessionHelpers.SerialKeyQueue();                        /** 全表写串行锁 */
-  private readonly draining = new Set<string>();                                           /** 单飞排空中会话集合 */
-  private readonly rekick = new Set<string>();                                             /** drain 期间新到项标记 */
-  private readonly waiters = new Map<number, Array<(settled: QueueSettled) => void>>();    /** 项 ID → 本进程等待回调 */
-  private readonly activeKinds = new Map<string, QueueItemKind>();                         /** 会话当前正在执行的项类型 */
-  private recovered = false;                                                               /** 启动恢复已执行标志（防重复触发） */
-  private disposed = false;                                                                /** 服务已卸载标志 */
+  private nextId = 1;                                                                 /** 主键单调游标 */
+  private readonly writeLock = new sessionHelpers.SerialKeyQueue();                   /** 全表写串行锁 */
+  private readonly recoverLock = new sessionHelpers.SerialKeyQueue();                 /** 会话串行恢复锁（B4） */
+  private readonly sessionRecovered = new Set<string>();                              /** 已完成本进程恢复会话集合 */
+  private readonly draining = new Set<string>();                                      /** 单飞排空中会话集合 */
+  private readonly rekick = new Set<string>();                                        /** drain 期间新到项标记 */
+  private readonly waiters = new Map<number, QueueWaiterEntry[]>();                   /** 项 ID → 本进程等待回调 */
+  private readonly activeKinds = new Map<string, QueueItemKind>();                    /** 会话当前执行项类型 */
+  private readonly stopEpochs = new Map<string, number>();                            /** 会话内存单调停止代次（B1） */
+  private readonly activeAborts = new Map<string, ActiveBatchAbortState>();           /** 会话在途批次中止句柄 */
+  private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();    /** DB 异常延迟重拉定时器 */
+  private recovered = false;                                                          /** 启动恢复已执行标志 */
+  private disposed = false;                                                           /** 服务已卸载标志 */
 
   /**
    * 注册启动恢复钩子、结果轮防递归门禁与卸载清理回调。
@@ -563,6 +659,22 @@ export class SessionQueueService extends cordis.Service {
     ctx.effect(() => {
       return () => {
         this.disposed = true;
+        for (const timer of this.retryTimers.values()) {
+          clearTimeout(timer);
+        }
+        this.retryTimers.clear();
+        for (const [itemId, entries] of [...this.waiters.entries()]) {
+          this.waiters.delete(itemId);
+          for (const entry of entries) {
+            const outcome = buildStoppedOutcome(entry.item, 'service_disposed');
+            entry.resolve({
+              item: { ...entry.item, status: 'cancelled', input: { text: '' }, outcome },
+              outcome,
+              delivered: true,
+              recovered: false,
+            });
+          }
+        }
       };
     });
   }
@@ -688,7 +800,25 @@ export class SessionQueueService extends cordis.Service {
    */
   async cancelPending(input: CancelPendingInput): Promise<CancelPendingResult> {
     const cleanSessionId = input.sessionId.trim();
-    if (cleanSessionId.length === 0) return { stopMarkerId: 0, cancelledIds: [] };
+    if (cleanSessionId.length === 0) {
+      return { stopMarkerId: 0, cancelledIds: [], abortedInFlight: false };
+    }
+
+    //G B1 停止竞态守卫：先同步递增停止代次并标记在途批次中止，杜绝 claimNext -> session.run 窗口漏停。
+    const nextEpoch = this.getStopEpoch(cleanSessionId) + 1;
+    this.stopEpochs.set(cleanSessionId, nextEpoch);
+    let abortedInFlight = false;
+    const activeAbort = this.activeAborts.get(cleanSessionId);
+    if (activeAbort !== undefined) {
+      activeAbort.aborted = true;
+      activeAbort.reason = input.reason;
+      abortedInFlight = true;
+    }
+    const liveMemSession = this.ctx.sessions.get(cleanSessionId);
+    if (liveMemSession !== undefined && liveMemSession.row.state === 'running') {
+      liveMemSession.stop(input.reason);
+      abortedInFlight = true;
+    }
 
     const now = Date.now();
     const txResult = await this.writeLock.run(WRITE_KEY, () =>
@@ -735,7 +865,34 @@ export class SessionQueueService extends cordis.Service {
     return {
       stopMarkerId: txResult.stopMarkerId,
       cancelledIds: txResult.pendingRows.map((row) => row.id),
+      abortedInFlight,
     };
+  }
+
+  /**
+   * 读取指定会话的当前内存停止代次（默认为 0）。
+   * @param sessionId 目标会话 ID。
+   * @returns 单调递增的停止代次整数。
+   */
+  private getStopEpoch(sessionId: string): number {
+    return this.stopEpochs.get(sessionId) ?? 0;
+  }
+
+  /**
+   * 登记单会话失败后的延迟重拉定时器（防 `claimNext` 瞬时 DB 异常导致 pending 项永久搁浅）。
+   * @param sessionId 目标会话 ID。
+   */
+  private scheduleDelayedRekick(sessionId: string): void {
+    if (this.disposed || this.retryTimers.has(sessionId)) return;
+
+    const timer = setTimeout(() => {
+      this.retryTimers.delete(sessionId);
+      if (!this.disposed) {
+        this.kick(sessionId);
+      }
+    }, REKICK_AFTER_CLAIM_ERROR_MS);
+    timer.unref();
+    this.retryTimers.set(sessionId, timer);
   }
 
   /**
@@ -745,6 +902,12 @@ export class SessionQueueService extends cordis.Service {
   private kick(sessionId: string): void {
     if (this.disposed) return;
 
+    const existingTimer = this.retryTimers.get(sessionId);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+      this.retryTimers.delete(sessionId);
+    }
+
     if (this.draining.has(sessionId)) {
       this.rekick.add(sessionId);
       return;
@@ -752,8 +915,11 @@ export class SessionQueueService extends cordis.Service {
 
     this.draining.add(sessionId);
     void this.drainLoop(sessionId)
-      .catch(() => {
-        //G drainLoop 内部已收敛业务错误，此处兜底吞掉卸载竞态异常避免未捕获拒绝。
+      .catch((error: unknown) => {
+        if (!this.disposed) {
+          console.warn(`[sessionQueue] drainLoop 未预期异常(${sessionId})：${sessionHelpers.getErrorSummary(error)}`);
+          this.scheduleDelayedRekick(sessionId);
+        }
       })
       .finally(() => {
         this.draining.delete(sessionId);
@@ -764,26 +930,38 @@ export class SessionQueueService extends cordis.Service {
   }
 
   /**
-   * 同会话严格串行循环：认领队头批次 → 轮次边界执行 → 事务结算并拉起回传父会话，直至无 pending。
+   * 同会话严格串行循环：先确保本会话完成启动残留恢复（B4），再认领队头批次 → 停止竞态核验（B1）→ 执行 → 带退避重试结算（B3）。
    * @param sessionId 目标会话 ID。
    */
   private async drainLoop(sessionId: string): Promise<void> {
+    await this.ensureSessionRecovered(sessionId);
+
     for (;;) {
       if (this.disposed) return;
 
-      const batch = await this.claimNext(sessionId);
-      if (batch.length === 0) return;
+      const claimed = await this.claimNextWithRetry(sessionId);
+      if (claimed === undefined || claimed.batch.length === 0) return;
 
-      for (const claimedItem of batch) {
+      for (const claimedItem of claimed.batch) {
         await this.emitChangeSafe(claimedItem);
       }
-      const executed = await this.executeBatch(batch);
+
+      const head = claimed.batch[0];
+      const stopCheck = await this.checkStoppedBeforeRun(sessionId, head.id, claimed.claimEpoch);
+      let executed: ExecuteBatchResult = {
+        outcome: buildStoppedOutcome(head, stopCheck.reason),
+        cancelled: true,
+      };
+      if (!stopCheck.stopped) {
+        executed = await this.executeBatch(claimed.batch, claimed.claimEpoch);
+      }
       if (this.disposed) return;
 
-      await this.settleBatch({
-        batch,
+      await this.settleBatchWithRetry({
+        batch: claimed.batch,
         outcome: executed.outcome,
         recovered: false,
+        cancelled: executed.cancelled === true,
         receiveResult: executed.receiveResult,
         error: executed.error,
       });
@@ -791,20 +969,89 @@ export class SessionQueueService extends cordis.Service {
   }
 
   /**
-   * 事务内认领指定会话的队头批次（`user` 认领 1 条，连续 `result` 最多合并 5 条）并递增 `attempts`。
+   * 带退避重试地认领队头批次；若持续抛错则记录告警并预约延迟重拉，绝不静默搁浅 pending 项（B3）。
    * @param sessionId 目标会话 ID。
-   * @returns 本次认领到的队列项数组。
+   * @returns 认领结果，或持久异常返回 undefined。
    */
-  private async claimNext(sessionId: string): Promise<QueueItem[]> {
+  private async claimNextWithRetry(
+    sessionId: string,
+  ): Promise<{ readonly batch: QueueItem[]; readonly claimEpoch: number } | undefined> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= DB_RETRY_DELAYS_MS.length; attempt += 1) {
+      if (this.disposed) return undefined;
+
+      try {
+        return await this.claimNext(sessionId);
+      } catch (error: unknown) {
+        lastError = error;
+        if (attempt < DB_RETRY_DELAYS_MS.length) {
+          await sleepMs(DB_RETRY_DELAYS_MS[attempt]);
+        }
+      }
+    }
+    if (!this.disposed) {
+      console.warn(`[sessionQueue] claimNext 重试后仍失败(${sessionId})：${sessionHelpers.getErrorSummary(lastError)}`);
+      this.scheduleDelayedRekick(sessionId);
+    }
+    return undefined;
+  }
+
+  /**
+   * 在进入 `executeBatch` 前复核内存停止代次与持久化 `stop` 标记，彻底封死 `claimNext` 到 `session.run` 之间的 B1 竞态窗口。
+   * @param sessionId 目标会话 ID。
+   * @param headItemId 当前批次队头项 ID。
+   * @param claimEpoch 认领时刻捕获的停止代次。
+   * @returns 是否已在认领后被停止及原因。
+   */
+  private async checkStoppedBeforeRun(
+    sessionId: string,
+    headItemId: number,
+    claimEpoch: number,
+  ): Promise<{ readonly stopped: boolean; readonly reason: string }> {
+    if (this.getStopEpoch(sessionId) !== claimEpoch) {
+      return { stopped: true, reason: 'stopped_before_run' };
+    }
+    try {
+      const stopReason = await this.writeLock.run(WRITE_KEY, async () => {
+        const stopRows = await this.ctx.db.findMany(qs.sessionQueueTable, {
+          where: { sessionId, kind: 'stop' },
+          orderBy: 'id',
+          orderDir: 'desc',
+          limit: 1,
+        });
+        const latestStop = stopRows[0];
+        if (latestStop !== undefined && latestStop.id > headItemId) {
+          const parsed = parseOutcome(latestStop.outcomeJson);
+          return parsed?.reason ?? 'stopped_before_run';
+        }
+        return undefined;
+      });
+      if (stopReason !== undefined) return { stopped: true, reason: stopReason };
+    } catch {
+      //G 仅复核异常时再二次校验内存 epoch；不影响主流程。
+    }
+    if (this.getStopEpoch(sessionId) !== claimEpoch) {
+      return { stopped: true, reason: 'stopped_before_run' };
+    }
+    return { stopped: false, reason: '' };
+  }
+
+  /**
+   * 事务内认领指定会话的队头批次（`user` 认领 1 条，连续 `result` 最多合并 5 条）并递增 `attempts`，同时捕获当前停止代次。
+   * @param sessionId 目标会话 ID。
+   * @returns 本次认领到的队列项数组与停止代次。
+   */
+  private async claimNext(sessionId: string): Promise<{ readonly batch: QueueItem[]; readonly claimEpoch: number }> {
     return this.writeLock.run(WRITE_KEY, () =>
       this.ctx.db.transaction(async (tx) => {
+        const claimEpoch = this.getStopEpoch(sessionId);
         const rows = await tx.findMany(qs.sessionQueueTable, {
           where: { sessionId, status: 'pending' },
           orderBy: 'id',
           limit: MAX_MERGED_RESULTS,
         });
         const picked = pickClaimBatch(rows);
-        if (picked.length === 0) return [];
+        if (picked.length === 0) return { batch: [], claimEpoch };
 
         const now = Date.now();
         const claimedItems: QueueItem[] = [];
@@ -817,25 +1064,40 @@ export class SessionQueueService extends cordis.Service {
           );
           claimedItems.push(toQueueItem({ ...row, status: 'processing', attempts: nextAttempts, updatedAt: now }));
         }
-        return claimedItems;
+        return { batch: claimedItems, claimEpoch };
       }),
     );
   }
 
   /**
-   * 在轮次边界执行已认领批次；`receiveMessage` 抛错直接收敛为 `dead(error)` 不重试。
+   * 在轮次边界执行已认领批次；注册在途停止句柄并透传保守合并的 `turnPolicy`（B1 / B2），抛错收敛为 `dead(error)`。
    * @param batch 本次认领的队列项批次。
+   * @param claimEpoch 认领时刻捕获的停止代次。
    * @returns 终态结果与可选进程内原始返回值/异常。
    */
-  private async executeBatch(batch: readonly QueueItem[]): Promise<ExecuteBatchResult> {
+  private async executeBatch(batch: readonly QueueItem[], claimEpoch: number): Promise<ExecuteBatchResult> {
     const head = batch[0];
+    const abortState: ActiveBatchAbortState = {
+      stopEpoch: claimEpoch,
+      aborted: this.getStopEpoch(head.sessionId) !== claimEpoch,
+      reason: 'stopped_before_run',
+    };
+    this.activeAborts.set(head.sessionId, abortState);
     this.activeKinds.set(head.sessionId, head.kind);
     try {
+      if (abortState.aborted) {
+        return {
+          outcome: buildStoppedOutcome(head, abortState.reason),
+          cancelled: true,
+        };
+      }
       let effectiveText = head.input.text;
       if (head.kind === 'result') {
         const mergedResults = batch.map((entry) => formatResultText(entry)).join('\n\n');
         effectiveText = `${mergedResults}\n请把以上结果整理成给用户的回复：先说结论，简短。这一轮不要再派子会话。`;
       }
+      const effectiveTurnPolicy = mergeRestrictiveTurnPolicies(batch);
+      let abortedBeforeRun = false;
       const receiveResult = await this.ctx.bots.receiveMessage({
         text: effectiveText,
         bot: head.input.bot,
@@ -851,10 +1113,27 @@ export class SessionQueueService extends cordis.Service {
         traceEnabled: head.input.traceEnabled,
         owner: head.input.owner,
         actor: toAuthContext(head.input.actor),
-        turnPolicy: head.input.turnPolicy,
+        turnPolicy: effectiveTurnPolicy,
         messageId: head.messageId,
         clientMsgId: head.origin.clientMsgId,
+        shouldAbort: () => {
+          const stopped =
+            this.disposed
+            || abortState.aborted
+            || this.getStopEpoch(head.sessionId) !== abortState.stopEpoch;
+          if (stopped) {
+            abortedBeforeRun = true;
+          }
+          return stopped;
+        },
       });
+      if (abortedBeforeRun && receiveResult.status === 'stopped') {
+        return {
+          outcome: buildStoppedOutcome(head, abortState.reason),
+          receiveResult,
+          cancelled: true,
+        };
+      }
       const outcome: QueueOutcome = {
         ok: receiveResult.ok,
         status: receiveResult.status,
@@ -872,17 +1151,92 @@ export class SessionQueueService extends cordis.Service {
       };
     } finally {
       this.activeKinds.delete(head.sessionId);
+      if (this.activeAborts.get(head.sessionId) === abortState) {
+        this.activeAborts.delete(head.sessionId);
+      }
     }
   }
 
   /**
-   * 事务内结算批次终态（清空 `payload_json = '{}'`），并在同一事务为带 `returnTo` 的项写入父会话 `result` 项。
-   * @param params 批次、结果摘要、恢复标记与可选进程内结果/异常。
+   * 带退避重试执行 `settleBatch`；若数据库持续失败，强行落定内存等待者并尝试标记行失败，绝不让同步 HTTP/飞书调用永久挂起（B3）。
+   * @param params 批次、结果摘要、恢复/取消标记与可选进程内结果/异常。
+   */
+  private async settleBatchWithRetry(params: {
+    readonly batch: readonly QueueItem[];             /** 已执行或恢复分类的批次 */
+    readonly outcome: QueueOutcome;                   /** 批次终态结果 */
+    readonly recovered: boolean;                      /** 是否由重启恢复触发 */
+    readonly cancelled?: boolean;                     /** 是否因停止竞态作废为 cancelled */
+    readonly receiveResult?: ReceiveMessageResult;    /** 可选完整 Bots 返回结果 */
+    readonly error?: unknown;                         /** 可选原始异常 */
+  }): Promise<void> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= DB_RETRY_DELAYS_MS.length; attempt += 1) {
+      try {
+        await this.settleBatch(params);
+        return;
+      } catch (error: unknown) {
+        lastError = error;
+        if (attempt < DB_RETRY_DELAYS_MS.length && !this.disposed) {
+          await sleepMs(DB_RETRY_DELAYS_MS[attempt]);
+        }
+      }
+    }
+
+    const head = params.batch[0];
+    const settleErrMsg = `队列结算持久化失败：${sessionHelpers.getErrorSummary(lastError)}`;
+    console.warn(`[sessionQueue] settleBatch 连续失败(${head.sessionId})：${settleErrMsg}`);
+    const fallbackOutcome = buildDeadOutcome(head, 'error', settleErrMsg);
+
+    //G 兜底尝试将滞留 processing 行标记为 dead，避免长期卡死；无论 DB 是否成功，必须唤醒所有等待者防永久挂起。
+    try {
+      const now = Date.now();
+      await this.writeLock.run(WRITE_KEY, async () => {
+        for (const queueItem of params.batch) {
+          await this.ctx.db.updateWhere(
+            qs.sessionQueueTable,
+            {
+              status: 'dead',
+              payloadJson: '{}',
+              outcomeJson: JSON.stringify(fallbackOutcome),
+              updatedAt: now,
+            },
+            { id: queueItem.id },
+          );
+        }
+      });
+    } catch {
+      //G DB 彻底不可用时静默继续，优先保证内存等待者立刻收敛。
+    }
+
+    for (const queueItem of params.batch) {
+      let itemOutcome: QueueOutcome = fallbackOutcome;
+      if (queueItem.id !== head.id) {
+        itemOutcome = { ...fallbackOutcome, mergedInto: head.id };
+      }
+      const deadItem: QueueItem = {
+        ...queueItem,
+        status: 'dead',
+        input: { text: '' },
+        outcome: itemOutcome,
+      };
+      this.finishItem({
+        item: deadItem,
+        outcome: itemOutcome,
+        recovered: params.recovered,
+        error: params.error ?? lastError,
+      });
+    }
+  }
+
+  /**
+   * 事务内结算批次终态（清空 `payload_json = '{}'`），并在同一事务为带 `returnTo` 的非取消项写入父会话 `result` 项。
+   * @param params 批次、结果摘要、恢复/取消标记与可选进程内结果/异常。
    */
   private async settleBatch(params: {
     readonly batch: readonly QueueItem[];             /** 已执行或恢复分类的批次 */
     readonly outcome: QueueOutcome;                   /** 批次终态结果 */
     readonly recovered: boolean;                      /** 是否由重启恢复触发 */
+    readonly cancelled?: boolean;                     /** 是否因停止竞态作废为 cancelled */
     readonly receiveResult?: ReceiveMessageResult;    /** 可选完整 Bots 返回结果 */
     readonly error?: unknown;                         /** 可选原始异常 */
   }): Promise<void> {
@@ -890,6 +1244,9 @@ export class SessionQueueService extends cordis.Service {
     let terminalStatus: QueueItemStatus = 'done';
     if (params.outcome.deadReason !== undefined) {
       terminalStatus = 'dead';
+    }
+    if (params.cancelled === true) {
+      terminalStatus = 'cancelled';
     }
     const now = Date.now();
     const returnedParents = await this.writeLock.run(WRITE_KEY, () =>
@@ -910,7 +1267,7 @@ export class SessionQueueService extends cordis.Service {
             },
             { id: queueItem.id },
           );
-          if (queueItem.returnTo.length === 0) {
+          if (terminalStatus === 'cancelled' || queueItem.returnTo.length === 0) {
             continue;
           }
           const backSaved = await this.insertInTx(tx, buildReturnInput(queueItem, itemOutcome), now);
@@ -1042,7 +1399,28 @@ export class SessionQueueService extends cordis.Service {
   }
 
   /**
-   * 进程启动 `ready` 恢复：先按会话分类处置残留 `processing` 批次，再作废超时 `pending` 并拉起剩余会话排空。
+   * 确保指定会话在本进程内首次排空或全局启动恢复前，严格串行完成残留 `processing` 批次分类恢复（B4 杜绝跳过恢复与 FIFO 倒置）。
+   * @param sessionId 目标会话 ID。
+   */
+  private async ensureSessionRecovered(sessionId: string): Promise<void> {
+    if (this.disposed || this.sessionRecovered.has(sessionId)) return;
+
+    await this.recoverLock.run(sessionId, async () => {
+      if (this.disposed || this.sessionRecovered.has(sessionId)) return;
+
+      const orphanRows = await this.ctx.db.findMany(qs.sessionQueueTable, {
+        where: { sessionId, status: 'processing' },
+        orderBy: 'id',
+      });
+      if (orphanRows.length > 0) {
+        await this.recoverBatch(orphanRows.map((row) => toQueueItem(row)));
+      }
+      this.sessionRecovered.add(sessionId);
+    });
+  }
+
+  /**
+   * 进程启动 `ready` 恢复：按会话串行协同处置全部残留 `processing` 批次（绝不因 `draining` 跳过），再作废超时 `pending` 并拉起剩余会话排空。
    */
   private async recover(): Promise<void> {
     if (this.disposed || this.recovered) return;
@@ -1056,7 +1434,7 @@ export class SessionQueueService extends cordis.Service {
       for (const batch of groupItemsBySession(orphanRows.map((row) => toQueueItem(row)))) {
         if (this.disposed) return;
 
-        await this.recoverBatch(batch);
+        await this.ensureSessionRecovered(batch[0].sessionId);
       }
 
       if (this.disposed) return;
@@ -1090,7 +1468,6 @@ export class SessionQueueService extends cordis.Service {
    */
   private async recoverBatch(batch: readonly QueueItem[]): Promise<void> {
     const head = batch[0];
-    if (this.draining.has(head.sessionId)) return;
 
     const stored = await this.ctx.bots.getMessage(head.messageId);
     if (stored === undefined) {
@@ -1218,7 +1595,7 @@ export class SessionQueueService extends cordis.Service {
         list = [];
         this.waiters.set(params.item.id, list);
       }
-      list.push(resolve);
+      list.push({ item: params.item, resolve });
     });
   }
 
@@ -1245,8 +1622,8 @@ export class SessionQueueService extends cordis.Service {
       ...(params.error !== undefined && { error: params.error }),
     };
     if (callbacks !== undefined) {
-      for (const resolveFn of callbacks) {
-        resolveFn(settledPayload);
+      for (const waiterEntry of callbacks) {
+        waiterEntry.resolve(settledPayload);
       }
     }
     if (!this.disposed) {

@@ -187,13 +187,11 @@ bunTest.describe('V08044 macOS 适配、零泄露导出与 CI 工作流验收', 
       //M 构造隔离的泄露样本（采用动态拼接以遵守 JM007 与自身零泄露约束）。
       const leakyDir = path.join(sandboxDir, 'leaky-tree');
       const leakedLines = [
-        `win_root=${['F:', 'ai' + 'data', 'source'].join('\\')}`,
         `win_home=${['C:', 'Users', 'devhost', 'notes.txt'].join('\\')}`,
         `win_cjk_home=${['C:', 'Users', '张三', 'notes.txt'].join('\\')}`,
         `mac_home=${['', 'Users', 'alice', 'workspace'].join('/')}`,
         `linux_home=${['', 'home', 'devhost', 'work'].join('/')}`,
-        `lan_host=http://${['192', '168', '200', '130'].join('.')}:30186`,
-        `dsh_ca=${['dsh-desktop', 'ca'].join('-')}`,
+        `lan_host=http://${['192', '168', '10', '130'].join('.')}:30186`,
         `gh_tok=${['ghp', 'AbCdEfGhIjKlMnOpQrSt123456'].join('_')}`,
         `gh_pat=${['github', 'pat', '11XYZ9876543210RealProdToken'].join('_')}`,
         `aws_ak=${['AKIA', 'IOSFODNN7EXAMPLE'].join('')}`,
@@ -203,14 +201,12 @@ bunTest.describe('V08044 macOS 适配、零泄露导出与 CI 工作流验收', 
       ].join('\n');
       writeTreeFile({ rootDir: leakyDir, relativePath: 'notes/leaked.txt', content: leakedLines });
 
-      const leakyScan = exportScript.scanDirectoryForLeaks({ rootDir: leakyDir });
+      const leakyScan = exportScript.scanDirectoryForLeaks({ rootDir: leakyDir, noLocalRules: true });
       const ruleIds = new Set(leakyScan.hits.map((hit) => hit.ruleId));
-      assert.equal(ruleIds.has('host-aidata-path'), true);
       assert.equal(ruleIds.has('host-win-user-path'), true);
       assert.equal(ruleIds.has('host-mac-user-path'), true);
       assert.equal(ruleIds.has('host-linux-user-path'), true);
       assert.equal(ruleIds.has('internal-lan-subnet'), true);
-      assert.equal(ruleIds.has('internal-dsh-ca'), true);
       assert.equal(ruleIds.has('secret-ghp-token'), true);
       assert.equal(ruleIds.has('secret-github-pat'), true);
       assert.equal(ruleIds.has('secret-aws-access-key'), true);

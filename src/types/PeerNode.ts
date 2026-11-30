@@ -31,6 +31,7 @@ export interface PeerOwnerInterjectEvent {
   handled: boolean;                  /** 若命中有效活跃友机节点则由 peer-node 置为 true */
   targetNodeId?: string;             /** 命中的友机节点 ID */
   delivered?: boolean;               /** 是否已即时经反向 WS 发出 */
+  errorMessage?: string;             /** 未命中活跃节点或投递失败时的明确可读原因 */
 }
 
 /** Spoke 侧经主聊天框发送远程机器人消息入参（遵循 `#783`）。 */

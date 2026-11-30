@@ -635,22 +635,8 @@ export function parseUntrustedSpokePeerSection(rawPeerNode: unknown): PeerNodeSp
   }
 
   const allowedTools = scaffoldMod.normalizeAllowedPeerTools(rawPeerNode.allowed_tools, false);
-  let targetBotId: string | undefined;
-  const rawTargetBotId = rawPeerNode.target_bot_id ?? rawPeerNode.targetBotId;
-  if (typeof rawTargetBotId === 'string' && rawTargetBotId.trim().length > 0) {
-    const cleanTargetId = rawTargetBotId.trim();
-    if (cleanTargetId.length <= 128 && !/[\0\r\n/\\]/u.test(cleanTargetId)) {
-      targetBotId = cleanTargetId;
-    }
-  }
-  let targetBotName: string | undefined;
-  const rawTargetBotName = rawPeerNode.target_bot_name ?? rawPeerNode.targetBotName;
-  if (typeof rawTargetBotName === 'string' && rawTargetBotName.trim().length > 0) {
-    const cleanTargetName = rawTargetBotName.trim();
-    if (cleanTargetName.length <= 120 && !/[\0\r\n]/u.test(cleanTargetName)) {
-      targetBotName = cleanTargetName;
-    }
-  }
+  const targetBotId = sanitizeRemoteTargetBotId(rawPeerNode.target_bot_id ?? rawPeerNode.targetBotId);
+  const targetBotName = sanitizeRemoteTargetBotName(rawPeerNode.target_bot_name ?? rawPeerNode.targetBotName);
   return {
     mode: 'spoke',
     hub_url: rawHubUrl.replace(/\/+$/u, ''),
@@ -660,6 +646,36 @@ export function parseUntrustedSpokePeerSection(rawPeerNode: unknown): PeerNodeSp
     ...(targetBotId !== undefined && { target_bot_id: targetBotId }),
     ...(targetBotName !== undefined && { target_bot_name: targetBotName }),
   };
+}
+
+/**
+ * 严格校验远程目标机器人 ID（供 YAML 导入与 `auth_ok` 帧共用，拦截路径分隔符、控制符、`..` 与空白注入）。
+ * @param raw 待校验的原始目标机器人 ID。
+ * @returns 合法的净化后 ID 或 undefined。
+ */
+export function sanitizeRemoteTargetBotId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+
+  const clean = raw.trim();
+  if (clean.length === 0 || clean.length > 128) return undefined;
+  if (/[\0\r\n/\\\s]/u.test(clean) || clean.includes('..')) return undefined;
+
+  return clean;
+}
+
+/**
+ * 严格校验远程目标机器人展示名称（供 YAML 导入与 `auth_ok` 帧共用，阻断控制字符与超长文本）。
+ * @param raw 待校验的原始展示名称。
+ * @returns 合法的净化后名称或 undefined。
+ */
+export function sanitizeRemoteTargetBotName(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+
+  const clean = raw.trim();
+  if (clean.length === 0 || clean.length > 120) return undefined;
+  if (/[\0\r\n]/u.test(clean)) return undefined;
+
+  return clean;
 }
 
 /**
@@ -1647,11 +1663,13 @@ export class SpokeClient {
       }
       this.authenticated = true;
       this.lastConnectedAt = Date.now();
-      if (typeof frame.targetBotId === 'string' && frame.targetBotId.trim().length > 0) {
-        this.liveTargetBotId = frame.targetBotId.trim();
+      const validatedTargetBotId = sanitizeRemoteTargetBotId(frame.targetBotId);
+      if (validatedTargetBotId !== undefined) {
+        this.liveTargetBotId = validatedTargetBotId;
       }
-      if (typeof frame.targetBotName === 'string' && frame.targetBotName.trim().length > 0) {
-        this.liveTargetBotName = frame.targetBotName.trim();
+      const validatedTargetBotName = sanitizeRemoteTargetBotName(frame.targetBotName);
+      if (validatedTargetBotName !== undefined) {
+        this.liveTargetBotName = validatedTargetBotName;
       }
       this.flushOutboundQueue(sock);
       return;
@@ -1668,6 +1686,9 @@ export class SpokeClient {
       }
       return;
     }
+
+    //G A8 安全红线：未收到 Hub `auth_ok` 完成认证前，严禁处理 `tool_req` 等任何业务/工具控制帧。
+    if (!this.authenticated) return;
 
     if (frame.type === 'tool_cancel') {
       if (typeof frame.callId === 'string' && frame.callId.length > 0) {

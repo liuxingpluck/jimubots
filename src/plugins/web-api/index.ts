@@ -1997,6 +1997,7 @@ export class WebApiService extends cordis.Service {
           || memSessionForSync !== undefined
           || existingAsyncForSync !== undefined
           || requestedSid.startsWith('peer_')
+          || channelHelpers.isPeerSessionId(requestedSid)
         ) {
           this.assertTenantSessionAccess({
             auth: requestAuth,
@@ -2209,8 +2210,13 @@ export class WebApiService extends cordis.Service {
       if (existingKind === 'guest' || targetSessionId.startsWith('peer_')) {
         throw new security.SecurityError('SEC-01', 403, 'PeerApi 访客隔离会话禁止经常规异步对话接口续聊');
       }
-      //G P0-1：续聊已有会话前必须通过多租户归属与工作区校验，阻断跨租户会话劫持。
-      if (existingStored !== undefined || memSession !== undefined || existingAsync !== undefined) {
+      //G P0-1：续聊已有会话或 Mode A 友机隔离会话前必须通过多租户归属与工作区校验，阻断跨租户会话劫持。
+      if (
+        existingStored !== undefined
+        || memSession !== undefined
+        || existingAsync !== undefined
+        || channelHelpers.isPeerSessionId(targetSessionId)
+      ) {
         this.assertTenantSessionAccess({
           auth: requestAuth,
           sessionId: targetSessionId,
@@ -2593,7 +2599,10 @@ export class WebApiService extends cordis.Service {
       const memSession = this.ctx.sessions.get(sessionId);
       const asyncRun = this.asyncRuns.get(sessionId);
       if (record === undefined && memSession === undefined && asyncRun === undefined) {
-        if (sessionId.trim().startsWith('peer_') && requestAuth.role !== 'boss_admin') {
+        if (
+          (sessionId.trim().startsWith('peer_') || channelHelpers.isPeerSessionId(sessionId.trim()))
+          && requestAuth.role !== 'boss_admin'
+        ) {
           security.requireBossAdmin(requestAuth);
         }
         await reply.code(404).send({ ok: false, error: 'session_not_found' });
@@ -2703,8 +2712,11 @@ export class WebApiService extends cordis.Service {
         return;
       }
 
-      //G 对 member 访问 peer_* 统一返回 404，与无权/不存在会话保持完全一致的状态码与错误体，消除存在性 Oracle。
-      if (requestAuth.role === 'member' && sessionId.startsWith('peer_')) {
+      //G 对 member 访问 peer_* / ses_peer_* 统一返回 404，与无权/不存在会话保持完全一致的状态码与错误体，消除存在性 Oracle。
+      if (
+        requestAuth.role === 'member'
+        && (sessionId.startsWith('peer_') || channelHelpers.isPeerSessionId(sessionId))
+      ) {
         await reply.code(404).send({ ok: false, error: 'session_not_found' });
         return;
       }
@@ -2773,7 +2785,10 @@ export class WebApiService extends cordis.Service {
       const memSession = this.ctx.sessions.get(sessionId);
       const asyncRun = this.asyncRuns.get(sessionId);
       if (storedSession === undefined && memSession === undefined && asyncRun === undefined) {
-        if (sessionId.startsWith('peer_') && requestAuth.role !== 'boss_admin') {
+        if (
+          (sessionId.startsWith('peer_') || channelHelpers.isPeerSessionId(sessionId))
+          && requestAuth.role !== 'boss_admin'
+        ) {
           security.requireBossAdmin(requestAuth);
         }
         if (requestAuth.role !== 'boss_admin') {
@@ -2849,7 +2864,10 @@ export class WebApiService extends cordis.Service {
       const memSession = this.ctx.sessions.get(sessionId);
       const asyncRun = this.asyncRuns.get(sessionId);
       if (storedSession === undefined && memSession === undefined && asyncRun === undefined) {
-        if (sessionId.startsWith('peer_') && requestAuth.role !== 'boss_admin') {
+        if (
+          (sessionId.startsWith('peer_') || channelHelpers.isPeerSessionId(sessionId))
+          && requestAuth.role !== 'boss_admin'
+        ) {
           security.requireBossAdmin(requestAuth);
         }
       }
@@ -2936,7 +2954,10 @@ export class WebApiService extends cordis.Service {
       const storedSession = await this.ctx.bots.getSession(sessionId);
       const asyncRun = this.asyncRuns.get(sessionId);
       if (memSession === undefined && storedSession === undefined && asyncRun === undefined) {
-        if (sessionId.startsWith('peer_') && requestAuth.role !== 'boss_admin') {
+        if (
+          (sessionId.startsWith('peer_') || channelHelpers.isPeerSessionId(sessionId))
+          && requestAuth.role !== 'boss_admin'
+        ) {
           security.requireBossAdmin(requestAuth);
         }
         await reply.code(404).send({ ok: false, error: 'session_not_found' });
@@ -2962,7 +2983,7 @@ export class WebApiService extends cordis.Service {
             sessionId,
             reason: stopReason,
           });
-          if (cancelRes.cancelledIds.length > 0) {
+          if (cancelRes.cancelledIds.length > 0 || cancelRes.abortedInFlight === true) {
             stopped = true;
           }
         } catch {
@@ -3175,7 +3196,10 @@ export class WebApiService extends cordis.Service {
       const storedSession = await this.ctx.bots.getSession(sessionId);
       const asyncRun = this.asyncRuns.get(sessionId);
       if (memSession === undefined && storedSession === undefined && asyncRun === undefined) {
-        if (sessionId.startsWith('peer_') && requestAuth.role !== 'boss_admin') {
+        if (
+          (sessionId.startsWith('peer_') || channelHelpers.isPeerSessionId(sessionId))
+          && requestAuth.role !== 'boss_admin'
+        ) {
           security.requireBossAdmin(requestAuth);
         }
         await reply.code(404).send({ ok: false, error: 'session_not_found' });
@@ -3228,7 +3252,10 @@ export class WebApiService extends cordis.Service {
       const storedSession = await this.ctx.bots.getSession(sessionId);
       const asyncRun = this.asyncRuns.get(sessionId);
       if (memSession === undefined && storedSession === undefined && asyncRun === undefined) {
-        if (sessionId.startsWith('peer_') && requestAuth.role !== 'boss_admin') {
+        if (
+          (sessionId.startsWith('peer_') || channelHelpers.isPeerSessionId(sessionId))
+          && requestAuth.role !== 'boss_admin'
+        ) {
           security.requireBossAdmin(requestAuth);
         }
         await reply.code(404).send({ ok: false, error: 'session_not_found' });

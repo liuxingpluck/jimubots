@@ -228,7 +228,7 @@ void test.describe('SEC-05 外联拉取防 SSRF、运维端口封禁与媒体 32
       'http://localhost:30086/api/health',
       'http://[::1]:30185/',
       'http://[::ffff:127.0.0.1]:30186/',
-      'http://192.168.200.1:30086/api/health',
+      'http://192.168.1.10:30086/api/health',
     ];
     for (const url of ssrfPayloads) {
       assert.throws(() => security.validateOutboundUrl(url), /SEC-05/u, `应当拒绝 SSRF 地址：${url}`);
@@ -240,7 +240,7 @@ void test.describe('SEC-05 外联拉取防 SSRF、运维端口封禁与媒体 32
       'http://localhost:11434/v1',
       'http://[::1]:3425/v1',
       'http://[::ffff:127.0.0.1]:3425/v1',
-      'http://192.168.200.1:8000/v1',
+      'http://192.168.1.10:8000/v1',
       'http://10.0.0.12:8080/v1',
       'http://172.16.1.10:8080/v1',
     ];

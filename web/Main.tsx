@@ -4196,6 +4196,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const activeSessionReplyAcksRef = react.useRef<readonly types.SessionReplyAckRef[]>([]);
   activeSessionReplyAcksRef.current = activeSessionReplyAcks;
   const pendingOptimisticAckIdsRef = react.useRef<Set<string>>(new Set());
+  const replyAckFetchSeqRef = react.useRef<number>(0);
   const pendingJumpTargetRef = react.useRef<replyAckDrawer.JumpToReplyTarget | undefined>(undefined);
   const pendingJumpLoadedSessionRef = react.useRef<string | undefined>(undefined);
   const pendingJumpTimerRef = react.useRef<number | undefined>(undefined);
@@ -7238,11 +7239,13 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     }
   }, []);
 
-  /** 拉取全局未读 AI 回复列表及当前激活会话的气泡已读引用（过滤仍在途的乐观已读项防回弹）。 */
+  /** 拉取全局未读 AI 回复列表及当前激活会话的气泡已读引用（单调序号防旧轮询回弹，并过滤仍在途的乐观已读项）。 */
   const refreshUnackedReplies = react.useCallback(
     async (options?: { readonly silent?: boolean; readonly sessionId?: string }): Promise<void> => {
       if (!replyAckEnabledRef.current) return;
 
+      const fetchSeq = replyAckFetchSeqRef.current + 1;
+      replyAckFetchSeqRef.current = fetchSeq;
       const isSilent = options?.silent === true;
       if (!isSilent) {
         setLoadingUnackedReplies(true);
@@ -7253,6 +7256,8 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           limit: 100,
           sessionId: targetSid,
         });
+        if (fetchSeq !== replyAckFetchSeqRef.current) return;
+
         if (!result.available) {
           setUnackedReplies([]);
           setUnackedTotalCount(0);
@@ -7282,11 +7287,13 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         setActiveSessionReplyAcks(mergedSessionRefs);
         setReplyAckError(undefined);
       } catch (err: unknown) {
+        if (fetchSeq !== replyAckFetchSeqRef.current) return;
+
         if (!isSilent) {
           setReplyAckError(`拉取待阅回复失败：${sharedUi.getReadableError(err)}`);
         }
       } finally {
-        if (!isSilent) {
+        if (!isSilent && fetchSeq === replyAckFetchSeqRef.current) {
           setLoadingUnackedReplies(false);
         }
       }
@@ -7307,6 +7314,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           await refreshUnackedReplies({ sessionId: activeSessionIdRef.current });
           return;
         }
+        replyAckFetchSeqRef.current += 1;
         setReplyAckDrawerOpen(false);
         setUnackedReplies([]);
         setUnackedTotalCount(0);
@@ -7328,6 +7336,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
    */
   const handleAckSingleReply = react.useCallback(
     async (messageId: string, acked: boolean, sessionId?: string): Promise<void> => {
+      replyAckFetchSeqRef.current += 1;
       const optimistic = replyAckDrawer.applyOptimisticReplyAck({
         unackedReplies: unackedRepliesRef.current,
         unackedTotalCount: unackedTotalCountRef.current,
@@ -7378,6 +7387,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
   /** 一键将全部未读 AI 回复标为已读。 */
   const handleAckAllReplies = react.useCallback(async (): Promise<void> => {
+    replyAckFetchSeqRef.current += 1;
     setAckingAllReplies(true);
     try {
       const res = await api.ackAllReplies();

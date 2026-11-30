@@ -213,6 +213,10 @@ function getSessionActorRole(session: Session): string | undefined {
   if (checks.isRecord(turnPolicy) && typeof turnPolicy.role === 'string' && turnPolicy.role.trim().length > 0) {
     return turnPolicy.role.trim().toLowerCase();
   }
+  const activeActorRole = session.getMeta<unknown>('activeActorRole');
+  if (typeof activeActorRole === 'string' && activeActorRole.trim().length > 0) {
+    return activeActorRole.trim().toLowerCase();
+  }
   return undefined;
 }
 

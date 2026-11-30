@@ -10,6 +10,7 @@ import * as crypto from 'node:crypto';
 import * as cordis from 'cordis';
 import type { JimuHttpServer } from '../../Server.ts';
 import type { Tools, ToolSpec } from '../../Tools.ts';
+import * as channelHelpers from '../../utils/ChannelHelpers.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
@@ -17,6 +18,7 @@ import type { SessionOwnerMeta } from './Bots.ts';
 import * as schema from './BotsSchema.ts';
 import * as sessionQueueMod from './SessionQueue.ts';
 import type { QueueSettled } from './SessionQueue.ts';
+import type { TurnPolicy } from './TurnPolicy.ts';
 
 declare module 'cordis' {
   interface Context {
@@ -327,6 +329,9 @@ export class SubSessionsService extends cordis.Service {
     if (cleanParentId.length === 0) {
       throw new Error('参数 parentSessionId 不能为空');
     }
+    if (cleanParentId.startsWith('peer_') || channelHelpers.isPeerSessionId(cleanParentId)) {
+      throw new security.SecurityError('SEC-01', 403, '友机/访客隔离会话禁止派发后台子会话');
+    }
     const cleanTask = input.task.trim();
     if (cleanTask.length === 0) {
       throw new Error('参数 task 必须为非空字符串');
@@ -339,6 +344,16 @@ export class SubSessionsService extends cordis.Service {
       ...(memParent?.row.meta ?? {}),
     };
     const parentAllowedWs = this.ctx.bots.getSessionAllowedWorkspaces(cleanParentId, parentStored);
+    let inheritedTurnPolicy: TurnPolicy | undefined = this.ctx.bots.getActiveTurnPolicy(cleanParentId);
+    if (
+      inheritedTurnPolicy === undefined
+      && (parentStored?.kind === 'guest' || memParent?.row.kind === 'guest' || input.actor?.role === 'guest')
+    ) {
+      inheritedTurnPolicy = {
+        role: 'guest',
+        privateContext: false,
+      };
+    }
 
     let inheritedOwner: SessionOwnerMeta | undefined;
     let ownerUserId: string | undefined;
@@ -488,6 +503,7 @@ export class SubSessionsService extends cordis.Service {
           text: cleanTask,
           ...(inheritedOwner !== undefined && { owner: inheritedOwner }),
           ...(projectedActor !== undefined && { actor: projectedActor }),
+          ...(inheritedTurnPolicy !== undefined && { turnPolicy: inheritedTurnPolicy }),
         },
       });
     }
@@ -498,6 +514,7 @@ export class SubSessionsService extends cordis.Service {
         notifyOnComplete,
         owner: inheritedOwner,
         actor: inheritedActor,
+        turnPolicy: inheritedTurnPolicy,
       });
     }
 
@@ -628,8 +645,8 @@ export class SubSessionsService extends cordis.Service {
     }
     if (auth.role === 'boss_admin') return;
 
-    if (parentSessionId.startsWith('peer_')) {
-      throw new security.SecurityError('SEC-01', 403, '当前成员无权访问访客隔离会话');
+    if (parentSessionId.startsWith('peer_') || channelHelpers.isPeerSessionId(parentSessionId)) {
+      throw new security.SecurityError('SEC-01', 403, '当前成员无权访问访客或友机隔离会话');
     }
     const stored = await this.ctx.bots.getSession(parentSessionId);
     const mem = this.ctx.sessions.get(parentSessionId);
@@ -845,8 +862,9 @@ export class SubSessionsService extends cordis.Service {
     readonly notifyOnComplete: boolean;        /** 完成后是否发桌面原生通知 */
     readonly owner?: SessionOwnerMeta;         /** 从父会话继承的只读归属元信息 */
     readonly actor?: security.AuthContext;     /** 从父会话或请求继承的鉴权与工作区白名单上下文 */
+    readonly turnPolicy?: TurnPolicy;          /** 从父会话继承的单轮安全隔离策略 */
   }): Promise<void> {
-    const { record, task, notifyOnComplete, owner, actor } = input;
+    const { record, task, notifyOnComplete, owner, actor, turnPolicy } = input;
     let finalRecord: SubSessionRecord;
 
     try {
@@ -859,6 +877,7 @@ export class SubSessionsService extends cordis.Service {
         text: task,
         ...(owner !== undefined && { owner }),
         ...(actor !== undefined && { actor }),
+        ...(turnPolicy !== undefined && { turnPolicy }),
       });
 
       const finishedAt = Date.now();

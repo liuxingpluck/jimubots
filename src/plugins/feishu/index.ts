@@ -1156,7 +1156,7 @@ function toBotChatAttachments(attachments: readonly FeishuInboundAttachment[]): 
   return converted;
 }
 
-/** 匹配 Windows 盘符绝对路径（如 `F:\aidata\source\file.ts` 或 `C:/Users/boss/a.png`）。 */
+/** 匹配 Windows 盘符绝对路径。 */
 const WINDOWS_ABS_PATH_RE = /\b[A-Za-z]:(?:[\\/][^\\/\s"'<>()|*?`]+)+/gu;
 
 /** 匹配常见 POSIX 宿主机绝对路径（保留前导分隔符且绝不误伤 HTTP/HTTPS URL）。 */

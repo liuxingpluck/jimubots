@@ -272,6 +272,7 @@ export interface ReceiveMessageInput {
   readonly turnPolicy?: TurnPolicy;                    /** 可选单轮安全隔离策略（非主人访客/非受信群边界控制） */
   readonly messageId?: string;                         /** 可选队列层预分配消息主键 ID（格式 msg_<12位hex>） */
   readonly clientMsgId?: string;                       /** 可选客户端幂等消息 ID（随用户消息写入轨迹） */
+  readonly shouldAbort?: () => boolean;                /** 可选队列层轮次启动前中止检查回调（消除 B1 停止竞态） */
 }
 
 /** 更新单会话持久调试录制开关入参（单对象入参 `#783`）。 */
@@ -2504,6 +2505,24 @@ export class BotsService extends cordis.Service {
   }
 
   /**
+   * 查询指定会话当前生效的单轮隔离策略（供后台子会话派发继承最小权限边界）。
+   * @param sessionId 目标会话 ID。
+   * @returns 当前生效的 `TurnPolicy` 或 undefined。
+   */
+  getActiveTurnPolicy(sessionId: string): TurnPolicy | undefined {
+    const cleanSid = sessionId.trim();
+    if (cleanSid.length === 0) return undefined;
+
+    const activePolicy = this.activeTurnPolicies.get(cleanSid);
+    if (activePolicy !== undefined) return activePolicy;
+
+    const memSession = this.ctx.sessions.get(cleanSid);
+    if (memSession !== undefined) return turnPolicyMod.readSessionTurnPolicy(memSession);
+
+    return undefined;
+  }
+
+  /**
    * 接收一条用户消息：校验文本/类型/机器人/工作区 -> 按 sessionId 串行排队 -> 落盘并执行四关口循环。
    * @param input 入站消息载荷（单对象入参 `#783`）。
    * @returns 最终回复、本轮节点 turnNodeId 与持久化标识。
@@ -2593,12 +2612,26 @@ export class BotsService extends cordis.Service {
     }
 
     //M Mode A 负责人随时插话：当主控端负责人在 `ses_peer_<targetBotId>_<nodeId>` 会话中直接发消息（非 `@@` 外部指令、非友机入站），
-    //M 直接经 `peer-node/owner-interject` 转发给该特定友机并原地记档，严格隔离其他好友且不触发 AI 自言自语。
+    //M 直接经 `peer-node/owner-interject` 转发给该特定友机并原地记档；若友机离线/暂停/吊销或转发失败，严禁回退触发全权限主人 AI 轮次（A1 封口）。
     if (
       channelHelpers.isPeerSessionId(targetSessionId)
       && messageChannel !== 'peer'
       && !cleanText.startsWith('@@')
     ) {
+      if (sender.startsWith('subsession:')) {
+        return {
+          ok: false,
+          messageId: validatedMessageId ?? `msg_${crypto.randomBytes(6).toString('hex')}`,
+          sessionId: targetSessionId,
+          turnNodeId: '',
+          bot: bot.name,
+          reply: 'Mode A 友机隔离会话禁止由后台子会话结果触发负责人插话或主人 AI 执行',
+          status: 'failed',
+          steps: existingSession?.steps ?? 0,
+          toolRecords: [],
+          channel: messageChannel,
+        };
+      }
       const interjectEvent: PeerOwnerInterjectEvent = {
         sessionId: targetSessionId,
         botId: bot.id,
@@ -2636,6 +2669,44 @@ export class BotsService extends cordis.Service {
           routedTo: `peer:${interjectEvent.targetNodeId ?? ''}`,
         };
       }
+
+      const failMessage =
+        interjectEvent.errorMessage?.trim()
+        || '远程友机节点未在线、已暂停或已吊销，消息未能送达（已拦截本地 AI 执行）';
+      const mirroredFailed = await this.mirrorInboundMessage({
+        sessionId: targetSessionId,
+        bot: bot.id,
+        text: cleanText,
+        from: sender,
+        channel: 'http',
+        workspace: wsInfo.name,
+        model: overrideModel,
+        attachments: normalizedAttachments,
+        initialState: 'failed',
+        owner: input.owner,
+        messageId: validatedMessageId,
+        clientMsgId: cleanClientMsgId,
+      });
+      await this.mirrorReplyMessage({
+        sessionId: targetSessionId,
+        botMessageId: mirroredFailed.messageId,
+        replyText: failMessage,
+        from: 'system:peer-interject',
+        channel: 'http',
+        status: 'failed',
+      });
+      return {
+        ok: false,
+        messageId: mirroredFailed.messageId,
+        sessionId: targetSessionId,
+        turnNodeId: '',
+        bot: bot.name,
+        reply: failMessage,
+        status: 'failed',
+        steps: existingSession?.steps ?? 0,
+        toolRecords: [],
+        channel: messageChannel,
+      };
     }
 
     //M Web / HTTP 聊天入口支持 `@@agr` / `@@萧何` / `@@韩信` / `@@周小灵` 直接点名外部协同 AI，
@@ -2691,8 +2762,48 @@ export class BotsService extends cordis.Service {
       }
     }
 
+    //G A1 纵深封口：任何非友机入站消息（含未命中外部助手的 `@@` 文本）均严禁在 `ses_peer_*` 会话内回落到全权限主人 AI 推理。
+    if (channelHelpers.isPeerSessionId(targetSessionId) && messageChannel !== 'peer') {
+      const failMessage = 'Mode A 友机隔离会话禁止回退执行本地全权限 AI 推理';
+      const mirroredFailed = await this.mirrorInboundMessage({
+        sessionId: targetSessionId,
+        bot: bot.id,
+        text: cleanText,
+        from: sender,
+        channel: 'http',
+        workspace: wsInfo.name,
+        model: overrideModel,
+        attachments: normalizedAttachments,
+        initialState: 'failed',
+        owner: input.owner,
+        messageId: validatedMessageId,
+        clientMsgId: cleanClientMsgId,
+      });
+      await this.mirrorReplyMessage({
+        sessionId: targetSessionId,
+        botMessageId: mirroredFailed.messageId,
+        replyText: failMessage,
+        from: 'system:peer-interject',
+        channel: 'http',
+        status: 'failed',
+      });
+      return {
+        ok: false,
+        messageId: mirroredFailed.messageId,
+        sessionId: targetSessionId,
+        turnNodeId: '',
+        bot: bot.name,
+        reply: failMessage,
+        status: 'failed',
+        steps: existingSession?.steps ?? 0,
+        toolRecords: [],
+        channel: messageChannel,
+      };
+    }
+
     const parsedDebugTag = parseInlineTraceDebugTag(cleanText);
     const traceDebugEnabled = parsedDebugTag.enabled || input.debug === true;
+    const effectiveActorRole = input.turnPolicy?.role ?? input.actor?.role;
     //M 同 sessionId 请求在队列内严格串行执行，避免并发写穿状态或消息轨迹乱序。
     return this.sessionQueue.run(targetSessionId, async () => {
       return this.processMessageLocked({
@@ -2712,8 +2823,10 @@ export class BotsService extends cordis.Service {
         traceEnabled: input.traceEnabled,             /** 可选新建会话时直接持久化开启调试录制 */
         owner: input.owner,                           /** 服务端依据 requestAuth 注入的只读新建会话归属信息 */
         turnPolicy: input.turnPolicy,                 /** 可选单轮安全隔离策略 */
+        actorRole: effectiveActorRole,                /** 可选本轮核验触发者角色（供 JEV 严格白名单校验） */
         messageId: validatedMessageId,                /** 可选队列层预分配消息主键 ID */
         clientMsgId: cleanClientMsgId,                /** 可选客户端幂等消息 ID */
+        shouldAbort: input.shouldAbort,               /** 可选队列层轮次启动前中止检查回调 */
       });
     });
   }
@@ -3613,6 +3726,10 @@ export class BotsService extends cordis.Service {
     security.requireVerified(params.actor);
     if (params.actor.role === 'boss_admin') return;
 
+    if (channelHelpers.isPeerSessionId(params.sessionId)) {
+      throw new security.SecurityError('SEC-01', 403, '仅管理员可访问或插话 Mode A 友机隔离会话');
+    }
+
     if (params.actor.role !== 'member' && params.actor.role !== 'guest') {
       throw new security.SecurityError('SEC-01', 403, '当前角色无权发起或续聊会话');
     }
@@ -3831,6 +3948,13 @@ export class BotsService extends cordis.Service {
       }
 
       const session = this.resolveOrRestoreSession(cleanSessionId, effectiveModel, effectiveKind, existingStored);
+      if (
+        existingStored === undefined
+        && channelHelpers.isPeerSessionId(cleanSessionId)
+        && !Object.hasOwn(session.row.meta, 'ownerRole')
+      ) {
+        session.setMeta('ownerRole', 'boss_admin');
+      }
       if (existingStored === undefined && input.owner !== undefined) {
         const hasExistingOwner =
           Object.hasOwn(session.row.meta, 'ownerUserId')
@@ -3887,6 +4011,9 @@ export class BotsService extends cordis.Service {
       let initialMsgStatus = 'pending';
       if (effectiveState === 'done') {
         initialMsgStatus = 'done';
+      }
+      if (effectiveState === 'failed') {
+        initialMsgStatus = 'failed';
       }
 
       await this.ctx.db.transaction(async (tx) => {
@@ -4502,10 +4629,29 @@ export class BotsService extends cordis.Service {
     readonly traceEnabled?: boolean;                     /** 可选新建会话时写入 meta.traceEnabled 并同步开启录制 */
     readonly owner?: SessionOwnerMeta;                   /** 可选服务端依据 requestAuth 注入的只读归属元信息 */
     readonly turnPolicy?: TurnPolicy;                    /** 可选单轮安全隔离策略 */
+    readonly actorRole?: string;                         /** 可选本轮核验触发者角色（仅当轮内存生效） */
     readonly messageId?: string;                         /** 可选队列层预分配消息主键 ID */
     readonly clientMsgId?: string;                       /** 可选客户端幂等消息 ID */
+    readonly shouldAbort?: () => boolean;                /** 可选队列层轮次启动前中止检查回调 */
   }): Promise<ReceiveMessageResult> {
     const existingStored = await this.getSession(params.sessionId);
+    const messageChannel = resolveChannelFromSender(params.sender);
+    const messageId = params.messageId ?? `msg_${crypto.randomBytes(6).toString('hex')}`;
+    if (params.shouldAbort?.() === true) {
+      return {
+        ok: false,
+        messageId,
+        sessionId: params.sessionId,
+        turnNodeId: '',
+        bot: params.bot.name,
+        reply: '',
+        status: 'stopped',
+        steps: existingStored?.steps ?? 0,
+        toolRecords: [],
+        channel: messageChannel,
+      };
+    }
+
     let effectiveKind: BotSessionKind = normalizeSessionKind(params.requestedKind, 'front');
     if (existingStored !== undefined) {
       if (params.requestedKind !== undefined && params.requestedKind !== existingStored.kind) {
@@ -4517,6 +4663,13 @@ export class BotsService extends cordis.Service {
     const effectiveModel = params.overrideModel ?? params.bot.model;
     const wasCached = this.ctx.sessions.get(params.sessionId) !== undefined;
     const session = this.resolveOrRestoreSession(params.sessionId, effectiveModel, effectiveKind, existingStored);
+    if (
+      existingStored === undefined
+      && channelHelpers.isPeerSessionId(params.sessionId)
+      && !Object.hasOwn(session.row.meta, 'ownerRole')
+    ) {
+      session.setMeta('ownerRole', 'boss_admin');
+    }
     //G 仅在新建会话首次落盘且尚未写入归属元信息时，由服务端依据 requestAuth 写入只读归属字段（不可覆写）。
     if (existingStored === undefined && params.owner !== undefined) {
       const hasExistingOwner =
@@ -4579,10 +4732,8 @@ export class BotsService extends cordis.Service {
       guardFrontSessionMeta(session.row.meta);
     }
 
-    const messageChannel = resolveChannelFromSender(params.sender);
     const turnStartIndex = session.messages.length;
     const stepsBeforeTurn = session.row.steps;
-    const messageId = params.messageId ?? `msg_${crypto.randomBytes(6).toString('hex')}`;
     const now = Date.now();
     const effectiveTaskId = params.taskId || existingStored?.taskId || '';
 
@@ -4639,6 +4790,13 @@ export class BotsService extends cordis.Service {
     if (params.turnPolicy !== undefined) {
       this.activeTurnPolicies.set(session.row.id, params.turnPolicy);
       session.setMeta('turnPolicy', params.turnPolicy);
+    }
+    const resolvedTurnActorRole = (params.turnPolicy?.role ?? params.actorRole ?? '').trim().toLowerCase();
+    if (resolvedTurnActorRole.length > 0) {
+      session.setMeta('activeActorRole', resolvedTurnActorRole);
+    }
+    if (resolvedTurnActorRole.length === 0) {
+      delete session.row.meta.activeActorRole;
     }
     const genesSvc = genesMod.mountGenes({ ctx: this.ctx });
     this.turnGeneBundles.set(session.row.id, genesSvc.loadBotGenes({ botId: params.bot.id }));
@@ -4701,11 +4859,51 @@ export class BotsService extends cordis.Service {
         session.messages[turnStartIndex] = nextUserMsg;
       }
 
+      if (params.shouldAbort?.() === true) {
+        delete session.row.meta.turnPolicy;
+        delete session.row.meta.activeActorRole;
+        session.row.state = 'stopped';
+        const stopAt = Date.now();
+        await this.ctx.db.transaction(async (tx) => {
+          const stopMetaJson = await this.serializePersistMetaInTx(tx, session);
+          await tx.updateWhere(
+            schema.botSessionsTable,
+            {
+              state: 'stopped',
+              metaJson: stopMetaJson,
+              updatedAt: stopAt,
+            },
+            { id: session.row.id },
+          );
+          await tx.updateWhere(
+            schema.botMessagesTable,
+            {
+              status: 'stopped',
+              updatedAt: stopAt,
+            },
+            { id: messageId },
+          );
+        });
+        return {
+          ok: false,
+          messageId,
+          sessionId: session.row.id,
+          turnNodeId: '',
+          bot: params.bot.name,
+          reply: '',
+          status: 'stopped',
+          steps: session.row.steps,
+          toolRecords: [],
+          channel: messageChannel,
+        };
+      }
+
       if (session.row.state === 'running') {
         session.row.state = 'idle';
       }
       const finalRow = await session.run();
       delete session.row.meta.turnPolicy;
+      delete session.row.meta.activeActorRole;
       const turnMessages = session.messages.slice(turnStartIndex);
       const toolRecords = extractToolRecords(turnMessages);
       const doneAt = Date.now();
@@ -4831,6 +5029,7 @@ export class BotsService extends cordis.Service {
       };
     } catch (error: unknown) {
       delete session.row.meta.turnPolicy;
+      delete session.row.meta.activeActorRole;
       //G 异常兜底：即使关口钩子强抛未捕获错误，也要在事务内合并最新 traceEnabled 后原子回写 failed，避免永久卡死。
       const errSummary = sessionHelpers.getErrorSummary(error);
       session.row.reply = errSummary;
@@ -4894,6 +5093,7 @@ export class BotsService extends cordis.Service {
       this.activeTurnChannels.delete(session.row.id);
       this.activeTurnPolicies.delete(session.row.id);
       delete session.row.meta.turnPolicy;
+      delete session.row.meta.activeActorRole;
       this.activeTurnBotIds.delete(session.row.id);
       this.turnGeneBundles.delete(session.row.id);
       this.sessionPrompts.delete(session.row.id);
