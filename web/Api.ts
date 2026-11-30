@@ -1581,6 +1581,87 @@ export async function decideApproval(params: types.DecideApprovalParams): Promis
   return decidePayload.approval;
 }
 
+/**
+ * 读取节点级审批放行模式配置（GET ./api/approvals/settings；服务端未挂载或非管理员时温和降级为 manual）。
+ * @param abortSignal 可选取消请求信号。
+ * @returns 审批模式配置快照。
+ */
+export async function fetchApprovalSettings(abortSignal?: AbortSignal): Promise<types.ApprovalSettings> {
+  try {
+    const res = await requestJson<{
+      readonly ok?: boolean;
+      readonly mode?: string;
+      readonly source?: 'db' | 'config';
+      readonly configDefault?: string;
+    }>('./api/approvals/settings', { signal: abortSignal }, true);
+    let mode: types.ApprovalMode = 'manual';
+    if (res.mode === 'ai_auto') {
+      mode = 'ai_auto';
+    }
+    let configDefault: types.ApprovalMode = 'manual';
+    if (res.configDefault === 'ai_auto') {
+      configDefault = 'ai_auto';
+    }
+    let source: 'db' | 'config' = 'config';
+    if (res.source === 'db') {
+      source = 'db';
+    }
+    return {
+      available: true,
+      mode,
+      source,
+      configDefault,
+    };
+  } catch (err: unknown) {
+    if (err instanceof JimuApiError && (err.statusCode === 404 || err.statusCode === 403)) {
+      return {
+        available: false,
+        mode: 'manual',
+        source: 'config',
+        configDefault: 'manual',
+      };
+    }
+    throw err;
+  }
+}
+
+/**
+ * 持久化更新节点级审批放行模式（PUT ./api/approvals/settings，仅限显式管理员鉴权或桌面同源交互）。
+ * @param params 包含目标审批模式（manual / ai_auto）的单对象入参。
+ * @returns 更新后的生效审批模式快照。
+ */
+export async function updateApprovalSettings(params: {
+  readonly mode: types.ApprovalMode;    /** 目标审批模式 */
+}): Promise<types.ApprovalSettings> {
+  const res = await requestJson<{
+    readonly ok?: boolean;
+    readonly mode?: string;
+    readonly source?: 'db' | 'config';
+    readonly configDefault?: string;
+  }>('./api/approvals/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ mode: params.mode }),
+  });
+  let mode: types.ApprovalMode = 'manual';
+  if (res.mode === 'ai_auto') {
+    mode = 'ai_auto';
+  }
+  let configDefault: types.ApprovalMode = 'manual';
+  if (res.configDefault === 'ai_auto') {
+    configDefault = 'ai_auto';
+  }
+  let source: 'db' | 'config' = 'db';
+  if (res.source === 'config') {
+    source = 'config';
+  }
+  return {
+    available: true,
+    mode,
+    source,
+    configDefault,
+  };
+}
+
 /** 单次 SSE 响应流帧解析状态。 */
 interface SseParserState {
   eventId?: string;                          /** 当前帧 id 字段 */

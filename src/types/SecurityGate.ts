@@ -1,6 +1,6 @@
 /**
  * 安全审批闸门插件（`security-gate`）跨插件纯类型契约（零运行时代码）：
- * 供 `runtime-tools` 等消费方以 `import type` 引用审批状态、工单结构与预审结论类型。
+ * 供 `runtime-tools` 等消费方以 `import type` 引用审批状态、模式、红线判定、工单结构与预审结论类型。
  */
 
 /** 低思考预审风险等级枚举。 */
@@ -8,6 +8,26 @@ export type DecisionRiskLevel = 'low' | 'medium' | 'high';
 
 /** 低思考预审建议结论枚举。 */
 export type DecisionVerdict = 'pass' | 'need_human' | 'reject';
+
+/** 节点级审批放行模式枚举（manual 人工逐条审批 / ai_auto JEV 低风险自动放行）。 */
+export type ApprovalMode = 'manual' | 'ai_auto';
+
+/** Layer-1 确定性硬红线裁决枚举（pass 放行至下层 / force_human 强制转人工 / hard_block 强制拦截）。 */
+export type ApprovalRedlineVerdict = 'pass' | 'force_human' | 'hard_block';
+
+/** Layer-1 确定性硬红线评估结果快照。 */
+export interface ApprovalRedlineResult {
+  readonly verdict: ApprovalRedlineVerdict;    /** 红线裁决结果（pass / force_human / hard_block） */
+  readonly ruleId: string;                     /** 命中的规则标识（未命中为空串） */
+  readonly reason: string;                     /** 中文可读红线说明（未命中为空串） */
+}
+
+/** 节点级审批模式生效配置快照。 */
+export interface ApprovalSettingsSnapshot {
+  readonly mode: ApprovalMode;             /** 当前生效的审批模式 */
+  readonly source: 'db' | 'config';        /** 生效值来源（db 持久化覆盖或 config 默认值） */
+  readonly configDefault: ApprovalMode;    /** config.yaml 声明的默认审批模式 */
+}
 
 /** 预审判定结构化输出。 */
 export interface DecisionJudgeResult {
@@ -25,18 +45,21 @@ export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'timeout' | '
 
 /** 审批工单公开只读记录快照。 */
 export interface ApprovalRecordSnapshot {
-  readonly id: string;                        /** 审批工单唯一 ID */
-  readonly kind: string;                      /** 审批动作类型 */
-  readonly summary: string;                   /** 一句话审批摘要 */
-  readonly detail: string;                    /** 审批动作详情 */
-  readonly sessionId: string;                 /** 所属会话 ID */
-  readonly botId: string;                     /** 所属机器人 ID */
-  readonly workspace: string;                 /** 关联授权工作区名称 */
-  readonly status: ApprovalStatus;            /** 当前审批状态 */
-  readonly approved: boolean;                 /** 是否已获合法批准（仅 approved 为 true） */
-  readonly note: string;                      /** 审批备注或拒绝/超时/取消原因 */
-  readonly decision?: DecisionJudgeResult;    /** 可选低思考决策模型预审评分与大白话理由 */
-  readonly createdAt: number;                 /** 工单创建毫秒时间戳 */
-  readonly decidedAt: number | null;          /** 工单落定毫秒时间戳 */
-  readonly expiresAt: number;                 /** 自动超时截止毫秒时间戳 */
+  readonly id: string;                         /** 审批工单唯一 ID */
+  readonly kind: string;                       /** 审批动作类型 */
+  readonly summary: string;                    /** 一句话审批摘要 */
+  readonly detail: string;                     /** 审批动作详情 */
+  readonly sessionId: string;                  /** 所属会话 ID */
+  readonly botId: string;                      /** 所属机器人 ID */
+  readonly workspace: string;                  /** 关联授权工作区名称 */
+  readonly status: ApprovalStatus;             /** 当前审批状态 */
+  readonly approved: boolean;                  /** 是否已获合法批准（仅 approved 为 true） */
+  readonly note: string;                       /** 审批备注或拒绝/超时/取消原因 */
+  readonly decidedBy?: string;                 /** 可选决议主体标识（如 ai:jev / redline / human:local_boss） */
+  readonly decisionNote?: string;              /** 可选决议原因正文（与 note 保持语义一致） */
+  readonly redline?: ApprovalRedlineResult;    /** 可选 Layer-1 硬红线评估快照 */
+  readonly decision?: DecisionJudgeResult;     /** 可选低思考决策模型预审评分与大白话理由 */
+  readonly createdAt: number;                  /** 工单创建毫秒时间戳 */
+  readonly decidedAt: number | null;           /** 工单落定毫秒时间戳 */
+  readonly expiresAt: number;                  /** 自动超时截止毫秒时间戳 */
 }

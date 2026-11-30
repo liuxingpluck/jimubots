@@ -139,19 +139,22 @@ export function getPlugin(pluginName: string): BuiltinPluginModule | undefined {
 
 /** 拓扑依赖图排序单对象入参（遵循 `#783` 规范，便于运行期与单元测试复用环检测）。 */
 export interface SortPluginDependencyGraphInput {
-  readonly pluginNames: readonly string[];                                  /** 待排序插件名称列表 */
-  readonly resolveDepPlugins: (pluginName: string) => readonly string[];    /** 返回目标插件直接依赖的前置插件名集合 */
+  readonly pluginNames: readonly string[];                                           /** 待排序插件名称列表 */
+  readonly resolveDepPlugins: (pluginName: string) => readonly string[];             /** 返回硬依赖前置插件名集合（成环立即抛错） */
+  readonly resolveOptionalDepPlugins?: (pluginName: string) => readonly string[];    /** 可选软依赖排序偏好集合（遇环跳过不崩溃） */
 }
 
 /**
- * 对任意插件依赖图执行深度优先拓扑排序（保序去重），一旦检测到依赖环立即显式抛错（G18/G13）。
- * @param input 待排序插件列表与依赖解析回调。
+ * 对任意插件依赖图执行深度优先拓扑排序（保序去重）：
+ * 仅对硬依赖（`resolveDepPlugins`）执行严格成环抛错（G18/G13）；
+ * 软依赖（`resolveOptionalDepPlugins`）作为优先排序参考并自动跳过自环与回边，避免可选互依赖阻断启动。
+ * @param input 待排序插件列表与硬/软依赖解析回调。
  * @returns 按前置依赖优先排列的插件名列表。
  */
 export function sortPluginDependencyGraph(input: SortPluginDependencyGraphInput): string[] {
   const selectedPluginSet = new Set(input.pluginNames);    //M 仅对本次启用集合内的依赖做排序
   const visitedPluginSet = new Set<string>();              //M 已完成拓扑归档的插件集合（保序去重）
-  const visitingPluginSet = new Set<string>();             //M 当前 DFS 递归栈（用于精准检测并抛出依赖环）
+  const visitingPluginSet = new Set<string>();             //M 当前 DFS 递归栈（用于精准检测并抛出硬依赖环）
   const orderedPluginNames: string[] = [];                 //M 最终按依赖先后排列的插件名列表
 
   const visitPlugin = (pluginName: string): void => {
@@ -163,10 +166,22 @@ export function sortPluginDependencyGraph(input: SortPluginDependencyGraphInput)
     }
 
     visitingPluginSet.add(pluginName);
-    const depPlugins = input.resolveDepPlugins(pluginName);
-    for (const depPluginName of depPlugins) {
+    const hardDeps = input.resolveDepPlugins(pluginName);
+    for (const depPluginName of hardDeps) {
+      if (depPluginName === pluginName) {
+        continue;
+      }
       if (selectedPluginSet.has(depPluginName)) {
         visitPlugin(depPluginName);
+      }
+    }
+    const optionalDeps = input.resolveOptionalDepPlugins?.(pluginName) ?? [];
+    for (const optDepPluginName of optionalDeps) {
+      if (optDepPluginName === pluginName || visitingPluginSet.has(optDepPluginName)) {
+        continue;
+      }
+      if (selectedPluginSet.has(optDepPluginName)) {
+        visitPlugin(optDepPluginName);
       }
     }
     visitingPluginSet.delete(pluginName);
@@ -181,7 +196,33 @@ export function sortPluginDependencyGraph(input: SortPluginDependencyGraphInput)
 }
 
 /**
- * 依据插件声明的 inject 与 optionalInject 依赖关系做拓扑排序，确保被依赖服务先挂载就绪（保序去重，遇环立即抛错）。
+ * 将插件声明的服务依赖名解析为对应候选插件名数组（自动过滤自依赖边）。
+ * @param selfPluginName 当前插件名称。
+ * @param declaredServices 声明的服务名列表。
+ * @returns 去重后的前置插件名称列表。
+ */
+function resolveServiceNamesToPlugins(
+  selfPluginName: string,
+  declaredServices: readonly string[],
+): string[] {
+  const depPlugins: string[] = [];
+  for (const depServiceName of declaredServices) {
+    const candidatePluginNames = SERVICE_TO_PLUGINS.get(depServiceName);
+    if (candidatePluginNames === undefined) {
+      continue;
+    }
+    for (const candidatePluginName of candidatePluginNames) {
+      if (candidatePluginName === selfPluginName) {
+        continue;
+      }
+      depPlugins.push(candidatePluginName);
+    }
+  }
+  return depPlugins;
+}
+
+/**
+ * 依据插件声明的 inject（硬依赖）与 optionalInject（软排序偏好）做拓扑排序，确保被依赖服务先挂载就绪。
  * @param rawPluginNames 配置中声明的插件名称列表。
  * @returns 按依赖顺序排列的插件名列表。
  */
@@ -190,21 +231,11 @@ export function sortPluginsByDependencies(rawPluginNames: readonly string[]): st
     pluginNames: rawPluginNames,
     resolveDepPlugins: (pluginName) => {
       const pluginModule = getPlugin(pluginName);
-      const declaredDepServices: string[] = [
-        ...(pluginModule?.inject ?? []),
-        ...(pluginModule?.optionalInject ?? []),
-      ];
-      const depPlugins: string[] = [];
-      for (const depServiceName of declaredDepServices) {
-        const candidatePluginNames = SERVICE_TO_PLUGINS.get(depServiceName);
-        if (candidatePluginNames === undefined) {
-          continue;
-        }
-        for (const candidatePluginName of candidatePluginNames) {
-          depPlugins.push(candidatePluginName);
-        }
-      }
-      return depPlugins;
+      return resolveServiceNamesToPlugins(pluginName, pluginModule?.inject ?? []);
+    },
+    resolveOptionalDepPlugins: (pluginName) => {
+      const pluginModule = getPlugin(pluginName);
+      return resolveServiceNamesToPlugins(pluginName, pluginModule?.optionalInject ?? []);
     },
   });
 }

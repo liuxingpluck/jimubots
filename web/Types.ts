@@ -476,6 +476,27 @@ export interface PruneTraceStorageResult {
 /** 人工审批工单生命周期状态（与服务端 ApprovalStatus 对齐）。 */
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'timeout' | 'cancelled';
 
+/** 节点级审批放行模式枚举（manual 人工逐条审批 / ai_auto JEV 低风险自动放行）。 */
+export type ApprovalMode = 'manual' | 'ai_auto';
+
+/** Layer-1 确定性硬红线裁决枚举。 */
+export type ApprovalRedlineVerdict = 'pass' | 'force_human' | 'hard_block';
+
+/** Layer-1 确定性硬红线结果快照。 */
+export interface ApprovalRedlineResult {
+  readonly verdict: ApprovalRedlineVerdict;    /** 红线裁决结果（pass / force_human / hard_block） */
+  readonly ruleId: string;                     /** 命中规则标识 */
+  readonly reason: string;                     /** 中文可读红线说明 */
+}
+
+/** 节点级审批放行模式前端配置快照（GET / PUT ./api/approvals/settings）。 */
+export interface ApprovalSettings {
+  readonly available: boolean;             /** 服务端是否已挂载审批模式设置接口 */
+  readonly mode: ApprovalMode;             /** 当前生效审批模式（manual / ai_auto） */
+  readonly source: 'db' | 'config';        /** 生效值来源（db 持久化覆盖或 config 默认值） */
+  readonly configDefault: ApprovalMode;    /** config.yaml 默认审批模式 */
+}
+
 /** 低思考决策模型风险等级枚举。 */
 export type DecisionRiskLevel = 'low' | 'medium' | 'high';
 
@@ -505,6 +526,9 @@ export interface ApprovalRecord {
   readonly status: ApprovalStatus;            /** 当前审批状态 */
   readonly approved: boolean;                 /** 是否已获合法批准（仅 approved 为 true） */
   readonly note: string;                      /** 审批备注或拒绝/超时/取消原因 */
+  readonly decidedBy?: string;                /** 可选决议主体标识（ai:jev / redline / human:<actor>） */
+  readonly decisionNote?: string;             /** 可选决议原因正文 */
+  readonly redline?: ApprovalRedlineResult;   /** 可选硬红线评估结果快照 */
   readonly decision?: DecisionJudgeResult;    /** 可选低思考决策模型预审评分卡 */
   readonly createdAt: number;                 /** 工单创建毫秒时间戳 */
   readonly decidedAt: number | null;          /** 工单落定毫秒时间戳 */

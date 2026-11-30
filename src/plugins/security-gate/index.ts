@@ -11,14 +11,15 @@ import * as decisionMod from './Decision.ts';
 
 export * from './Approval.ts';
 export * from './Decision.ts';
+export * from './Redlines.ts';
 
 /** 插件唯一标识名称。 */
 export const name = 'security-gate';
 
 /** 插件语义化版本号。 */
-export const version = '0.8.19';
+export const version = '0.8.20';
 
-/** Cordis 前置依赖注入声明（无强依赖，按需协同 resources / sessions / http/register）。 */
+/** Cordis 前置依赖注入声明（无强依赖，按需协同 resources / sessions / db / http/register）。 */
 export const inject = [] as const;
 
 /** 10 秒可读静态插件契约（纯编译期校验对象字面量，零运行时开销）。 */
@@ -27,34 +28,42 @@ export const contract = {
     name,
     version,
     layer: 'L1',
-    summary: '拉式安全审批统一闸门：decision 低思考预审 + approval SEC-01 人工审批',
+    summary: '拉式安全审批统一闸门：Layer-1 硬红线 + decision 防注入预审 + approval 人工/JEV 自动放行漏斗',
   },
   entry: {
     function: 'apply',
     inject,
-    optionalInject: [],
+    optionalInject: ['db'],
     coreServices: ['resources', 'sessions'],
   },
   reads: {
     configKeys: [
       'config.raw.decision.model',
       'config.raw.decision.timeoutMs',
+      'config.raw.approval.mode',
+      'config.raw.security_gate.approval_mode',
       'plugins[security-gate].decision',
       'plugins[security-gate].approval.timeoutMs',
+      'plugins[security-gate].approval.mode',
     ],
     envVars: [],
-    tables: [],
+    tables: ['approval_settings'],
     events: ['http/register'],
   },
   writes: {
-    tables: [],
+    tables: ['approval_settings'],
     sessionMetaKeys: [],
     spawnsSessions: ['decision'],
-    events: ['decision/judged', 'approval/requested', 'approval/decided'],
+    events: ['decision/judged', 'approval/requested', 'approval/decided', 'trace/record'],
     services: ['decision', 'approval'],
   },
   exits: {
-    routes: ['GET /api/approvals', 'POST /api/approvals/:id/decide'],
+    routes: [
+      'GET /api/approvals',
+      'POST /api/approvals/:id/decide',
+      'GET /api/approvals/settings',
+      'PUT /api/approvals/settings',
+    ],
     tools: [],
     gates: [],
     lifecycle: 'restart-only',

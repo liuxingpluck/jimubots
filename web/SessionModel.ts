@@ -685,3 +685,403 @@ export function deriveSessionRunState(input: {
     blocksHotReload: false,
   };
 }
+
+/** 桌面右侧停靠最小视口宽度阈值（>= 1080px 内联停靠零遮挡，< 1080px 使用 Drawer）。 */
+export const REPLY_ACK_DOCK_MIN_WIDTH_PX = 1080;
+
+/** 兜底时间序配对与跳转匹配最大允许时间差（180 秒）。 */
+const REPLY_ACK_FALLBACK_MAX_DELTA_MS = 180_000;
+
+/** 归一化前缀匹配提取的最小与目标前缀字符长度。 */
+const REPLY_ACK_MIN_PREFIX_CHARS = 12;
+const REPLY_ACK_TARGET_PREFIX_CHARS = 48;
+
+/** 「待阅回复」跳转目标定位参数（#783 单对象入参）。 */
+export interface JumpToReplyTarget {
+  readonly sessionId: string;       /** 目标会话 ID */
+  readonly messageId: string;       /** 目标 AI 回复消息 ID */
+  readonly replyText?: string;      /** 可选目标回复原文（用于无映射兜底匹配） */
+  readonly createdAt?: number;      /** 可选目标回复时间戳（用于时间就近匹配） */
+}
+
+/** 判定是否启用桌面内联停靠模式入参（#783 单对象入参）。 */
+export interface ShouldDockReplyAckInput {
+  readonly viewportWidth: number;        /** 当前视口像素宽度 */
+  readonly isCompactViewport: boolean;   /** 是否处于手机紧凑布局 */
+}
+
+/** 对话流中可定位的助手回合索引项。 */
+export interface ReplyAckStreamTurnEntry {
+  readonly index: number;                      /** 在 Virtuoso chatStreamItems 中的索引 */
+  readonly turn: types.ChatTurnDisplayItem;    /** 回合展示数据 */
+}
+
+/** 定位目标消息在对话流中索引的入参（#783 单对象入参）。 */
+export interface FindReplyAckStreamMatchInput {
+  readonly entries: readonly ReplyAckStreamTurnEntry[];                       /** 对话流中的回合条目列表 */
+  readonly targetMessageId: string;                                           /** 目标回复消息 ID */
+  readonly targetReplyText?: string;                                          /** 可选目标回复原文 */
+  readonly targetCreatedAt?: number;                                          /** 可选目标回复毫秒时间戳 */
+  readonly turnReplyAckMap: ReadonlyMap<string, types.SessionReplyAckRef>;    /** 回合 ID 到已读引用的映射表 */
+}
+
+/** 定位成功结果快照。 */
+export interface ReplyAckStreamMatchResult {
+  readonly index: number;      /** 命中的 Virtuoso 列表索引 */
+  readonly turnId: string;     /** 命中的回合 ID */
+}
+
+/** 乐观已读/撤销状态更新入参（#783 单对象入参）。 */
+export interface ApplyOptimisticReplyAckInput {
+  readonly unackedReplies: readonly types.UnackedReplyItem[];             /** 当前待阅列表 */
+  readonly unackedTotalCount: number;                                     /** 当前未读总数 */
+  readonly activeSessionReplyAcks: readonly types.SessionReplyAckRef[];   /** 当前会话已读引用列表 */
+  readonly messageId: string;                                             /** 目标消息 ID */
+  readonly acked: boolean;                                                /** 目标已读状态 */
+  readonly nowMs: number;                                                 /** 当前毫秒时间戳 */
+}
+
+/** 乐观已读/撤销状态更新输出（含失败回滚所需快照）。 */
+export interface ApplyOptimisticReplyAckResult {
+  readonly nextUnackedReplies: readonly types.UnackedReplyItem[];             /** 更新后的待阅列表 */
+  readonly nextUnackedTotalCount: number;                                     /** 更新后的未读总数 */
+  readonly nextActiveSessionReplyAcks: readonly types.SessionReplyAckRef[];   /** 更新后的会话已读引用 */
+  readonly removedItem: types.UnackedReplyItem | undefined;                   /** 被乐观移除的原条目 */
+  readonly removedIndex: number;                                              /** 原条目所在位置索引 */
+  readonly previousSessionRef: types.SessionReplyAckRef | undefined;          /** 原会话已读引用快照 */
+}
+
+/** 乐观已读失败回滚入参（#783 单对象入参）。 */
+export interface RollbackOptimisticReplyAckInput {
+  readonly currentUnackedReplies: readonly types.UnackedReplyItem[];           /** 当前待阅列表 */
+  readonly currentUnackedTotalCount: number;                                   /** 当前未读总数 */
+  readonly currentActiveSessionReplyAcks: readonly types.SessionReplyAckRef[]; /** 当前会话已读引用 */
+  readonly messageId: string;                                                  /** 需回滚的消息 ID */
+  readonly acked: boolean;                                                     /** 原尝试设置的目标状态 */
+  readonly removedItem: types.UnackedReplyItem | undefined;                    /** 之前被乐观移除的条目 */
+  readonly removedIndex: number;                                               /** 之前移除的位置索引 */
+  readonly previousSessionRef: types.SessionReplyAckRef | undefined;           /** 之前保存的会话引用 */
+}
+
+/** 乐观已读失败回滚输出。 */
+export interface RollbackOptimisticReplyAckResult {
+  readonly nextUnackedReplies: readonly types.UnackedReplyItem[];             /** 回滚后的待阅列表 */
+  readonly nextUnackedTotalCount: number;                                     /** 回滚后的未读总数 */
+  readonly nextActiveSessionReplyAcks: readonly types.SessionReplyAckRef[];   /** 回滚后的会话已读引用 */
+}
+
+/**
+ * 纯函数判定当前视口是否应采用桌面无遮挡右侧停靠模式（>= 1080px 且非手机紧凑态）。
+ * @param input 当前视口宽度与紧凑视口标记。
+ * @returns 采用内联停靠返回 true，退回 Drawer 返回 false。
+ */
+export function shouldDockReplyAckPanel(input: ShouldDockReplyAckInput): boolean {
+  if (input.isCompactViewport) return false;
+
+  return input.viewportWidth >= REPLY_ACK_DOCK_MIN_WIDTH_PX;
+}
+
+/**
+ * 将回复文本规整为折叠空白后的纯文本（供精准匹配与前缀匹配共用）。
+ * @param rawText 原始回复文本。
+ * @returns 折叠连续空白并去首尾空格的文本。
+ */
+export function normalizeReplyMatchText(rawText: string): string {
+  return rawText.replace(/\s+/gu, ' ').trim();
+}
+
+/**
+ * 判断两段已规整文本是否命中足够长度的前缀/包含关系（容忍末尾调试附录与排版差异）。
+ * @param leftNorm 规整文本 A。
+ * @param rightNorm 规整文本 B。
+ * @returns 命中返回 true。
+ */
+function isNormalizedPrefixMatch(leftNorm: string, rightNorm: string): boolean {
+  if (leftNorm.length === 0 || rightNorm.length === 0) return false;
+  if (leftNorm === rightNorm) return true;
+
+  const shorterLen = Math.min(leftNorm.length, rightNorm.length);
+  if (shorterLen < REPLY_ACK_MIN_PREFIX_CHARS) return false;
+
+  const probeLen = Math.min(shorterLen, REPLY_ACK_TARGET_PREFIX_CHARS);
+  const leftPrefix = leftNorm.slice(0, probeLen);
+  const rightPrefix = rightNorm.slice(0, probeLen);
+  return leftNorm.startsWith(rightPrefix) || rightNorm.startsWith(leftPrefix);
+}
+
+/**
+ * 将当前会话前端展示的助手回复气泡与服务端 `sessionReplies` 列表稳健配对（返回 `turnItem.id -> SessionReplyAckRef`）。
+ * 优先正文精确匹配 → 归一化前缀匹配（容忍调试附录） → 180 秒时间窗择近兜底，确保每条后端回复至多绑定一次。
+ * @param turns 前端组织好的会话展示回合数组。
+ * @param sessionReplies 服务端返回的当前会话回复已读引用列表（按时间升序）。
+ * @returns 气泡节点 ID 到已读状态引用的映射表。
+ */
+export function matchAssistantTurnsToReplyAcks(
+  turns: readonly types.ChatTurnDisplayItem[],
+  sessionReplies: readonly types.SessionReplyAckRef[],
+): ReadonlyMap<string, types.SessionReplyAckRef> {
+  const result = new Map<string, types.SessionReplyAckRef>();
+  if (turns.length === 0 || sessionReplies.length === 0) return result;
+
+  const assistantTurns = turns.filter((entry) => entry.role === 'assistant' && entry.text.trim().length > 0);
+  if (assistantTurns.length === 0) return result;
+
+  const usedReplyIds = new Set<string>();
+  const afterExactUnmatched: types.ChatTurnDisplayItem[] = [];
+
+  for (const turn of assistantTurns) {
+    const cleanTurnText = turn.text.trim();
+    let bestMatch: types.SessionReplyAckRef | undefined;
+    let bestDelta = Number.POSITIVE_INFINITY;
+    for (const ref of sessionReplies) {
+      if (usedReplyIds.has(ref.messageId)) {
+        continue;
+      }
+      if (ref.replyText.trim() !== cleanTurnText) {
+        continue;
+      }
+      const delta = Math.abs(ref.createdAt - turn.timestamp);
+      if (delta < bestDelta) {
+        bestDelta = delta;
+        bestMatch = ref;
+      }
+    }
+    if (bestMatch !== undefined) {
+      usedReplyIds.add(bestMatch.messageId);
+      result.set(turn.id, bestMatch);
+      continue;
+    }
+    afterExactUnmatched.push(turn);
+  }
+
+  const afterPrefixUnmatched: types.ChatTurnDisplayItem[] = [];
+  for (const turn of afterExactUnmatched) {
+    const normTurnText = normalizeReplyMatchText(turn.text);
+    let bestPrefixMatch: types.SessionReplyAckRef | undefined;
+    let bestDelta = Number.POSITIVE_INFINITY;
+    for (const ref of sessionReplies) {
+      if (usedReplyIds.has(ref.messageId)) {
+        continue;
+      }
+      const normRefText = normalizeReplyMatchText(ref.replyText);
+      if (!isNormalizedPrefixMatch(normTurnText, normRefText)) {
+        continue;
+      }
+      const delta = Math.abs(ref.createdAt - turn.timestamp);
+      if (delta <= REPLY_ACK_FALLBACK_MAX_DELTA_MS && delta < bestDelta) {
+        bestDelta = delta;
+        bestPrefixMatch = ref;
+      }
+    }
+    if (bestPrefixMatch !== undefined) {
+      usedReplyIds.add(bestPrefixMatch.messageId);
+      result.set(turn.id, bestPrefixMatch);
+      continue;
+    }
+    afterPrefixUnmatched.push(turn);
+  }
+
+  const remainingRefs = sessionReplies.filter((ref) => !usedReplyIds.has(ref.messageId));
+  const usedFallbackIds = new Set<string>();
+  for (const turn of afterPrefixUnmatched) {
+    let bestFallback: types.SessionReplyAckRef | undefined;
+    let bestDelta = REPLY_ACK_FALLBACK_MAX_DELTA_MS + 1;
+    for (const candidateRef of remainingRefs) {
+      if (usedFallbackIds.has(candidateRef.messageId)) {
+        continue;
+      }
+      const delta = Math.abs(candidateRef.createdAt - turn.timestamp);
+      if (delta <= REPLY_ACK_FALLBACK_MAX_DELTA_MS && delta < bestDelta) {
+        bestDelta = delta;
+        bestFallback = candidateRef;
+      }
+    }
+    if (bestFallback === undefined) {
+      continue;
+    }
+    usedFallbackIds.add(bestFallback.messageId);
+    result.set(turn.id, bestFallback);
+  }
+
+  return result;
+}
+
+/**
+ * 四级精准定位目标待阅消息在当前 Virtuoso 对话流中的索引：
+ * 1. `turnReplyAckMap` 精确命中 `messageId`；
+ * 2. 直接 `turn.id === targetMessageId` 或规整正文精确命中（同文多条择时间最近）；
+ * 3. 规整正文前缀命中（兼容调试附录/排版微调）；
+ * 4. 180 秒时间窗内最接近的助手回合兜底。
+ * @param input 对话流回合列表、目标消息信息与已读映射表。
+ * @returns 命中的索引与回合 ID，未在当前已加载窗口命中返回 undefined。
+ */
+export function findReplyAckStreamMatch(
+  input: FindReplyAckStreamMatchInput,
+): ReplyAckStreamMatchResult | undefined {
+  if (input.entries.length === 0) return undefined;
+
+  for (const entry of input.entries) {
+    const mappedAck = input.turnReplyAckMap.get(entry.turn.id);
+    if (mappedAck?.messageId === input.targetMessageId) {
+      return { index: entry.index, turnId: entry.turn.id };
+    }
+  }
+
+  for (const entry of input.entries) {
+    if (entry.turn.id === input.targetMessageId) {
+      return { index: entry.index, turnId: entry.turn.id };
+    }
+  }
+
+  const assistantEntries = input.entries.filter(
+    (entry) => entry.turn.role === 'assistant' && entry.turn.text.trim().length > 0,
+  );
+  if (assistantEntries.length === 0) return undefined;
+
+  const targetNorm = normalizeReplyMatchText(input.targetReplyText ?? '');
+  const hasTimestamp = typeof input.targetCreatedAt === 'number'
+    && Number.isFinite(input.targetCreatedAt)
+    && input.targetCreatedAt > 0;
+  const targetTs = input.targetCreatedAt ?? 0;
+
+  if (targetNorm.length > 0) {
+    let bestExact: ReplyAckStreamTurnEntry | undefined;
+    let bestExactDelta = Number.POSITIVE_INFINITY;
+    for (const entry of assistantEntries) {
+      if (normalizeReplyMatchText(entry.turn.text) !== targetNorm) {
+        continue;
+      }
+      let delta = 0;
+      if (hasTimestamp) {
+        delta = Math.abs(entry.turn.timestamp - targetTs);
+      }
+      if (bestExact === undefined || delta < bestExactDelta) {
+        bestExact = entry;
+        bestExactDelta = delta;
+      }
+    }
+    if (bestExact !== undefined) return { index: bestExact.index, turnId: bestExact.turn.id };
+
+    let bestPrefix: ReplyAckStreamTurnEntry | undefined;
+    let bestPrefixDelta = Number.POSITIVE_INFINITY;
+    for (const entry of assistantEntries) {
+      const entryNorm = normalizeReplyMatchText(entry.turn.text);
+      if (!isNormalizedPrefixMatch(entryNorm, targetNorm)) {
+        continue;
+      }
+      let delta = 0;
+      if (hasTimestamp) {
+        delta = Math.abs(entry.turn.timestamp - targetTs);
+      }
+      if (bestPrefix === undefined || delta < bestPrefixDelta) {
+        bestPrefix = entry;
+        bestPrefixDelta = delta;
+      }
+    }
+    if (bestPrefix !== undefined) return { index: bestPrefix.index, turnId: bestPrefix.turn.id };
+  }
+
+  if (hasTimestamp) {
+    let bestTimeEntry: ReplyAckStreamTurnEntry | undefined;
+    let bestTimeDelta = REPLY_ACK_FALLBACK_MAX_DELTA_MS + 1;
+    for (const entry of assistantEntries) {
+      const delta = Math.abs(entry.turn.timestamp - targetTs);
+      if (delta <= REPLY_ACK_FALLBACK_MAX_DELTA_MS && delta < bestTimeDelta) {
+        bestTimeDelta = delta;
+        bestTimeEntry = entry;
+      }
+    }
+    if (bestTimeEntry !== undefined) {
+      return { index: bestTimeEntry.index, turnId: bestTimeEntry.turn.id };
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * 纯函数执行单条已读/撤销的瞬时乐观本地状态更新（<50ms 零阻塞响应）。
+ * @param input 当前列表、总数、会话引用与目标消息操作。
+ * @returns 乐观更新后的新状态及失败回滚所需元信息。
+ */
+export function applyOptimisticReplyAck(
+  input: ApplyOptimisticReplyAckInput,
+): ApplyOptimisticReplyAckResult {
+  const removedIndex = input.unackedReplies.findIndex((item) => item.messageId === input.messageId);
+  let removedItem: types.UnackedReplyItem | undefined;
+  if (removedIndex >= 0) {
+    removedItem = input.unackedReplies[removedIndex];
+  }
+  const previousSessionRef = input.activeSessionReplyAcks.find((ref) => ref.messageId === input.messageId);
+
+  let nextUnackedReplies = input.unackedReplies;
+  let nextUnackedTotalCount = input.unackedTotalCount;
+  if (input.acked) {
+    if (removedIndex >= 0) {
+      nextUnackedReplies = input.unackedReplies.filter((item) => item.messageId !== input.messageId);
+      nextUnackedTotalCount = Math.max(0, input.unackedTotalCount - 1);
+    }
+  }
+  if (!input.acked && previousSessionRef !== undefined && previousSessionRef.acked) {
+    nextUnackedTotalCount = input.unackedTotalCount + 1;
+  }
+
+  let nextAckedAt: number | null = null;
+  if (input.acked) {
+    nextAckedAt = input.nowMs;
+  }
+  const nextActiveSessionReplyAcks = input.activeSessionReplyAcks.map((ref) => {
+    if (ref.messageId !== input.messageId) return ref;
+
+    return {
+      ...ref,
+      acked: input.acked,
+      ackedAt: nextAckedAt,
+    };
+  });
+
+  return {
+    nextUnackedReplies,
+    nextUnackedTotalCount,
+    nextActiveSessionReplyAcks,
+    removedItem,
+    removedIndex,
+    previousSessionRef,
+  };
+}
+
+/**
+ * 纯函数回滚失败的单条乐观已读/撤销更新，绝不破坏期间其他成功的并发操作。
+ * @param input 当前状态与先前保存的回滚快照。
+ * @returns 回滚后的列表、总数与会话引用。
+ */
+export function rollbackOptimisticReplyAck(
+  input: RollbackOptimisticReplyAckInput,
+): RollbackOptimisticReplyAckResult {
+  const nextUnackedReplies = [...input.currentUnackedReplies];
+  let nextUnackedTotalCount = input.currentUnackedTotalCount;
+
+  if (input.acked && input.removedItem !== undefined) {
+    const alreadyExists = nextUnackedReplies.some((item) => item.messageId === input.messageId);
+    if (!alreadyExists) {
+      const insertAt = Math.max(0, Math.min(input.removedIndex, nextUnackedReplies.length));
+      nextUnackedReplies.splice(insertAt, 0, input.removedItem);
+      nextUnackedTotalCount = input.currentUnackedTotalCount + 1;
+    }
+  }
+  if (!input.acked && input.previousSessionRef !== undefined && input.previousSessionRef.acked) {
+    nextUnackedTotalCount = Math.max(0, input.currentUnackedTotalCount - 1);
+  }
+
+  const nextActiveSessionReplyAcks = input.currentActiveSessionReplyAcks.map((ref) => {
+    if (ref.messageId !== input.messageId || input.previousSessionRef === undefined) return ref;
+
+    return input.previousSessionRef;
+  });
+
+  return {
+    nextUnackedReplies,
+    nextUnackedTotalCount,
+    nextActiveSessionReplyAcks,
+  };
+}

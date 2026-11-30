@@ -103,7 +103,7 @@ void test.describe('V08047 全量插件契约 (14+1)、P0-1/P0-2 清零、src/ty
     assert.deepEqual([...sg.exits.gates], []);
     assert.deepEqual([...sg.writes.services], ['decision', 'approval']);
     assert.deepEqual([...sg.writes.spawnsSessions], ['decision']);
-    assert.deepEqual([...sg.writes.tables], []);
+    assert.deepEqual([...sg.writes.tables], ['approval_settings']);
     assert.equal(sg.exits.lifecycle, 'restart-only');
 
     const wa = webApiPlugin.contract;

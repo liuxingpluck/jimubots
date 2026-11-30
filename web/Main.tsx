@@ -1668,6 +1668,10 @@ interface SettingsDrawerProps {
   readonly replyAckEnabled: boolean;                                    /** 是否开启 AI 回复人工已读确认 */
   readonly togglingReplyAck: boolean;                                   /** 是否正在保存已读确认开关 */
   readonly onToggleReplyAck: (nextEnabled: boolean) => Promise<void>;   /** 切换待阅回复开关回调 */
+  readonly approvalMode: types.ApprovalMode;                            /** 当前节点级审批放行模式 */
+  readonly approvalSettingsAvailable: boolean;                          /** 服务端是否支持审批模式配置 */
+  readonly updatingApprovalMode: boolean;                               /** 是否正在保存审批模式 */
+  readonly onChangeApprovalMode: (nextMode: types.ApprovalMode) => Promise<void>; /** 切换审批模式回调 */
 }
 
 /**
@@ -2443,6 +2447,33 @@ function SettingsContentBody(
               onChange={(checked) => void props.onToggleReplyAck(checked)}
             />
           </div>
+
+          {isBossAdmin && props.approvalSettingsAvailable && (
+            <div className="jb-settings-approval-row">
+              <div className="jb-settings-toggle-row__info">
+                <span className="jb-settings-toggle-row__title">安全审批放行模式（JEV 三层漏斗）</span>
+                <span className="jb-settings-toggle-row__desc">
+                  默认「人工逐条审批 (manual)」；切换为「JEV 低风险自动放行 (ai_auto)」后，低风险且安全分 ≥ 85%
+                  的操作自动放行，高危硬红线（config.yaml / .env / .ssh / 系统破坏 / 强推 / 访客等）仍强制拦截或转人工
+                </span>
+              </div>
+              <antd.Segmented
+                size="small"
+                block
+                disabled={props.updatingApprovalMode}
+                value={props.approvalMode}
+                options={[
+                  { label: '人工逐条审批 (manual)', value: 'manual' },
+                  { label: 'JEV 低风险自动放行 (ai_auto)', value: 'ai_auto' },
+                ]}
+                onChange={(selectedVal) => {
+                  if (selectedVal === 'ai_auto' || selectedVal === 'manual') {
+                    void props.onChangeApprovalMode(selectedVal);
+                  }
+                }}
+              />
+            </div>
+          )}
         </div>
       </section>
 
@@ -2761,6 +2792,10 @@ function SettingsDrawer(props: SettingsDrawerProps): react.JSX.Element {
         replyAckEnabled={props.replyAckEnabled}
         togglingReplyAck={props.togglingReplyAck}
         onToggleReplyAck={props.onToggleReplyAck}
+        approvalMode={props.approvalMode}
+        approvalSettingsAvailable={props.approvalSettingsAvailable}
+        updatingApprovalMode={props.updatingApprovalMode}
+        onChangeApprovalMode={props.onChangeApprovalMode}
       />
     </antd.Drawer>
   );
@@ -3138,9 +3173,56 @@ function MobileSettingsView(props: MobileSettingsViewProps): react.JSX.Element {
         replyAckEnabled={props.replyAckEnabled}
         togglingReplyAck={props.togglingReplyAck}
         onToggleReplyAck={props.onToggleReplyAck}
+        approvalMode={props.approvalMode}
+        approvalSettingsAvailable={props.approvalSettingsAvailable}
+        updatingApprovalMode={props.updatingApprovalMode}
+        onChangeApprovalMode={props.onChangeApprovalMode}
       />
     </div>
   );
+}
+
+/**
+ * 响应式监听当前视口是否满足桌面无遮挡右侧停靠「待阅回复」阈值（>= 1080px 且非手机紧凑态）。
+ * @param isCompactViewport 是否为手机窄屏布局。
+ * @returns 允许桌面右侧内联停靠返回 true。
+ */
+function useCanDockReplyAckDesktop(isCompactViewport: boolean): boolean {
+  const [canDock, setCanDock] = react.useState<boolean>(() => {
+    if (typeof window === 'undefined') return !isCompactViewport;
+
+    return replyAckDrawer.shouldDockReplyAckPanel({
+      viewportWidth: window.innerWidth,
+      isCompactViewport,
+    });
+  });
+
+  react.useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const syncDockState = (): void => {
+      setCanDock(
+        replyAckDrawer.shouldDockReplyAckPanel({
+          viewportWidth: window.innerWidth,
+          isCompactViewport,
+        }),
+      );
+    };
+    syncDockState();
+
+    if (typeof window.matchMedia !== 'function') {
+      window.addEventListener('resize', syncDockState);
+      return () => window.removeEventListener('resize', syncDockState);
+    }
+
+    const mediaQuery = window.matchMedia(
+      `(min-width: ${String(replyAckDrawer.REPLY_ACK_DOCK_MIN_WIDTH_PX)}px)`,
+    );
+    mediaQuery.addEventListener('change', syncDockState);
+    return () => mediaQuery.removeEventListener('change', syncDockState);
+  }, [isCompactViewport]);
+
+  return canDock;
 }
 
 /**
@@ -4066,13 +4148,22 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     readonly types.SessionReplyAckRef[]
   >([]);
   const [loadingUnackedReplies, setLoadingUnackedReplies] = react.useState<boolean>(false);
-  const [ackingMessageId, setAckingMessageId] = react.useState<string | undefined>(undefined);
+  const ackingMessageId: string | undefined = undefined;
   const [ackingAllReplies, setAckingAllReplies] = react.useState<boolean>(false);
   const [replyAckError, setReplyAckError] = react.useState<string | undefined>(undefined);
   const replyAckEnabledRef = react.useRef<boolean>(false);
   replyAckEnabledRef.current = replyAckEnabled;
-  const pendingJumpMessageIdRef = react.useRef<string | undefined>(undefined);
+  const unackedRepliesRef = react.useRef<readonly types.UnackedReplyItem[]>([]);
+  unackedRepliesRef.current = unackedReplies;
+  const unackedTotalCountRef = react.useRef<number>(0);
+  unackedTotalCountRef.current = unackedTotalCount;
+  const activeSessionReplyAcksRef = react.useRef<readonly types.SessionReplyAckRef[]>([]);
+  activeSessionReplyAcksRef.current = activeSessionReplyAcks;
+  const pendingOptimisticAckIdsRef = react.useRef<Set<string>>(new Set());
+  const pendingJumpTargetRef = react.useRef<replyAckDrawer.JumpToReplyTarget | undefined>(undefined);
+  const pendingJumpLoadedSessionRef = react.useRef<string | undefined>(undefined);
   const pendingJumpTimerRef = react.useRef<number | undefined>(undefined);
+  const correctiveJumpTimerRef = react.useRef<number | undefined>(undefined);
   const [jumpTriggerSeq, setJumpTriggerSeq] = react.useState<number>(0);
   const [flashingTurnId, setFlashingTurnId] = react.useState<string | undefined>(undefined);
   const flashTimerRef = react.useRef<number | undefined>(undefined);
@@ -4145,9 +4236,12 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   traceEventsRef.current = traceEvents;
   pendingNewSessionTraceEnabledRef.current = pendingNewSessionTraceEnabled;
 
-  //M 5. 右侧人工审批队列页签（approval）状态与备注草稿。
+  //M 5. 右侧人工审批队列页签（approval）状态、节点级审批模式与备注草稿。
   const [approvalList, setApprovalList] = react.useState<types.ApprovalRecord[]>([]);
   const [approvalPluginAvailable, setApprovalPluginAvailable] = react.useState<boolean>(true);
+  const [approvalMode, setApprovalMode] = react.useState<types.ApprovalMode>('manual');
+  const [approvalSettingsAvailable, setApprovalSettingsAvailable] = react.useState<boolean>(false);
+  const [updatingApprovalMode, setUpdatingApprovalMode] = react.useState<boolean>(false);
   const [loadingApprovals, setLoadingApprovals] = react.useState<boolean>(false);
   const [approvalError, setApprovalError] = react.useState<string | undefined>(undefined);
   const [approvalStatusFilter, setApprovalStatusFilter] = react.useState<'all' | 'pending'>('all');
@@ -4156,6 +4250,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const approvalAuthBlockedRef = react.useRef<boolean>(false);
 
   const isCompactViewport = useIsCompactViewport();
+  const canDockReplyAckDesktop = useCanDockReplyAckDesktop(isCompactViewport);
   const workspaceRef = react.useRef<HTMLDivElement | null>(null);
   const fourCol = resizableColumns.useFourColumnResize({
     workspaceRef,
@@ -4429,8 +4524,11 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     }
   }, []);
 
-  /** 切换并持久化主聊天页右侧关联面板展开/折叠状态。 */
+  /** 切换并持久化主聊天页右侧关联面板展开/折叠状态（展开工作台时自动让位关闭桌面停靠待阅面板）。 */
   const handleSetContextPanelOpen = react.useCallback((nextOpen: boolean): void => {
+    if (nextOpen) {
+      setReplyAckDrawerOpen(false);
+    }
     setContextPanelOpen(nextOpen);
     contextPanel.persistContextPanelOpen(nextOpen);
   }, []);
@@ -5484,10 +5582,15 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     traceFetchSeqRef.current += 1;
     traceModeEpochRef.current += 1;
     abortActiveSse();
-    pendingJumpMessageIdRef.current = undefined;
+    pendingJumpTargetRef.current = undefined;
+    pendingJumpLoadedSessionRef.current = undefined;
     if (pendingJumpTimerRef.current !== undefined) {
       window.clearTimeout(pendingJumpTimerRef.current);
       pendingJumpTimerRef.current = undefined;
+    }
+    if (correctiveJumpTimerRef.current !== undefined) {
+      window.clearTimeout(correctiveJumpTimerRef.current);
+      correctiveJumpTimerRef.current = undefined;
     }
     setActiveReplyAckMessageId(undefined);
     //M UI-1 修复：新建空白对话时保留全部会话的失败气泡，绝不静默丢弃上一会话的失败消息。
@@ -5495,6 +5598,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     activeSessionIdRef.current = undefined;
     activeSessionBotIdRef.current = undefined;
     loadingSessionRef.current = false;
+    setLoadingSession(false);
     activeTranscriptRef.current = [];
     activeSessionSnapshotRef.current = undefined;
     pendingBaselineUserCountRef.current = 0;
@@ -5572,10 +5676,15 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     ): Promise<void> => {
       userExplicitNewSessionRef.current = false;
       if (options?.keepPendingJump !== true) {
-        pendingJumpMessageIdRef.current = undefined;
+        pendingJumpTargetRef.current = undefined;
+        pendingJumpLoadedSessionRef.current = undefined;
         if (pendingJumpTimerRef.current !== undefined) {
           window.clearTimeout(pendingJumpTimerRef.current);
           pendingJumpTimerRef.current = undefined;
+        }
+        if (correctiveJumpTimerRef.current !== undefined) {
+          window.clearTimeout(correctiveJumpTimerRef.current);
+          correctiveJumpTimerRef.current = undefined;
         }
         setActiveReplyAckMessageId(undefined);
       }
@@ -5623,6 +5732,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           syncBotSelection: options?.syncBotSelection,
           switchingSession,
         });
+        if (options?.keepPendingJump === true) {
+          pendingJumpLoadedSessionRef.current = sessionRecord.id;
+          setJumpTriggerSeq((prevSeq) => prevSeq + 1);
+        }
       } catch (loadError: unknown) {
         if (sessionLoadSeqRef.current === loadSeq) {
           void message.error(`加载会话失败：${sharedUi.getReadableError(loadError)}`);
@@ -7007,6 +7120,39 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     }
   };
 
+  /** 读取节点级审批放行模式配置（GET ./api/approvals/settings；非管理员或未挂载时静默降级）。 */
+  const refreshApprovalSettings = react.useCallback(async (): Promise<void> => {
+    try {
+      const cfg = await api.fetchApprovalSettings();
+      setApprovalSettingsAvailable(cfg.available);
+      setApprovalMode(cfg.mode);
+    } catch {
+      setApprovalSettingsAvailable(false);
+    }
+  }, []);
+
+  /** 切换节点级审批放行模式（manual 人工逐条审批 / ai_auto JEV 低风险自动放行）。 */
+  const handleChangeApprovalMode = react.useCallback(
+    async (nextMode: types.ApprovalMode): Promise<void> => {
+      setUpdatingApprovalMode(true);
+      try {
+        const updated = await api.updateApprovalSettings({ mode: nextMode });
+        setApprovalMode(updated.mode);
+        setApprovalSettingsAvailable(updated.available);
+        if (updated.mode === 'ai_auto') {
+          void message.success('已切换为「JEV 低风险自动放行 (ai_auto)」（硬红线仍强制拦截/转人工）');
+          return;
+        }
+        void message.info('已切换为「人工逐条审批 (manual)」模式');
+      } catch (err: unknown) {
+        void message.error(`保存审批放行模式失败：${sharedUi.getReadableError(err)}`);
+      } finally {
+        setUpdatingApprovalMode(false);
+      }
+    },
+    [message],
+  );
+
   /** 拉取「待阅回复」功能配置开关状态（默认 false，服务端 404 时静默关闭）。 */
   const refreshReplyAckSettings = react.useCallback(async (): Promise<boolean> => {
     try {
@@ -7025,7 +7171,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     }
   }, []);
 
-  /** 拉取全局未读 AI 回复列表及当前激活会话的气泡已读引用。 */
+  /** 拉取全局未读 AI 回复列表及当前激活会话的气泡已读引用（过滤仍在途的乐观已读项防回弹）。 */
   const refreshUnackedReplies = react.useCallback(
     async (options?: { readonly silent?: boolean; readonly sessionId?: string }): Promise<void> => {
       if (!replyAckEnabledRef.current) return;
@@ -7046,9 +7192,27 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           setActiveSessionReplyAcks([]);
           return;
         }
-        setUnackedReplies(result.items);
-        setUnackedTotalCount(result.totalCount);
-        setActiveSessionReplyAcks(result.sessionReplies ?? []);
+        const inFlightSet = pendingOptimisticAckIdsRef.current;
+        let filteredItems = result.items;
+        let filteredTotal = result.totalCount;
+        if (inFlightSet.size > 0) {
+          const excludedCount = result.items.filter((item) => inFlightSet.has(item.messageId)).length;
+          filteredItems = result.items.filter((item) => !inFlightSet.has(item.messageId));
+          filteredTotal = Math.max(0, result.totalCount - excludedCount);
+        }
+        const incomingSessionRefs = result.sessionReplies ?? [];
+        const mergedSessionRefs = incomingSessionRefs.map((ref) => {
+          if (!inFlightSet.has(ref.messageId)) return ref;
+
+          return {
+            ...ref,
+            acked: true,
+            ackedAt: ref.ackedAt ?? Date.now(),
+          };
+        });
+        setUnackedReplies(filteredItems);
+        setUnackedTotalCount(filteredTotal);
+        setActiveSessionReplyAcks(mergedSessionRefs);
         setReplyAckError(undefined);
       } catch (err: unknown) {
         if (!isSilent) {
@@ -7091,32 +7255,55 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     [message, refreshUnackedReplies],
   );
 
-  /** 标记单条 AI 回复为已读或撤销已读，同步刷新顶栏角标、抽屉列表与气泡徽章。 */
+  /**
+   * 标记单条 AI 回复为已读或撤销已读（#189 瞬时乐观更新 <50ms）：
+   * 立即在本地移除待阅卡片、递减未读计数并更新气泡徽章；后台异步发请求，仅失败时精确回滚并提示错误。
+   */
   const handleAckSingleReply = react.useCallback(
     async (messageId: string, acked: boolean, sessionId?: string): Promise<void> => {
-      setAckingMessageId(messageId);
-      try {
-        const res = await api.ackSingleReply({ messageId, acked, sessionId });
-        if (res.acked) {
-          setUnackedReplies((prev) => prev.filter((item) => item.messageId !== messageId));
-          setUnackedTotalCount((prev) => Math.max(0, prev - 1));
-        }
-        setActiveSessionReplyAcks((prev) =>
-          prev.map((ref) => {
-            if (ref.messageId !== messageId) return ref;
+      const optimistic = replyAckDrawer.applyOptimisticReplyAck({
+        unackedReplies: unackedRepliesRef.current,
+        unackedTotalCount: unackedTotalCountRef.current,
+        activeSessionReplyAcks: activeSessionReplyAcksRef.current,
+        messageId,
+        acked,
+        nowMs: Date.now(),
+      });
+      unackedRepliesRef.current = optimistic.nextUnackedReplies;
+      unackedTotalCountRef.current = optimistic.nextUnackedTotalCount;
+      activeSessionReplyAcksRef.current = optimistic.nextActiveSessionReplyAcks;
+      setUnackedReplies(optimistic.nextUnackedReplies);
+      setUnackedTotalCount(optimistic.nextUnackedTotalCount);
+      setActiveSessionReplyAcks(optimistic.nextActiveSessionReplyAcks);
+      if (acked) {
+        pendingOptimisticAckIdsRef.current.add(messageId);
+      }
 
-            return {
-              ...ref,
-              acked: res.acked,
-              ackedAt: res.ackedAt,
-            };
-          }),
-        );
-        await refreshUnackedReplies({ silent: true, sessionId: activeSessionIdRef.current });
+      try {
+        await api.ackSingleReply({ messageId, acked, sessionId });
+        pendingOptimisticAckIdsRef.current.delete(messageId);
+        if (!acked) {
+          void refreshUnackedReplies({ silent: true, sessionId: activeSessionIdRef.current });
+        }
       } catch (err: unknown) {
+        pendingOptimisticAckIdsRef.current.delete(messageId);
+        const rolled = replyAckDrawer.rollbackOptimisticReplyAck({
+          currentUnackedReplies: unackedRepliesRef.current,
+          currentUnackedTotalCount: unackedTotalCountRef.current,
+          currentActiveSessionReplyAcks: activeSessionReplyAcksRef.current,
+          messageId,
+          acked,
+          removedItem: optimistic.removedItem,
+          removedIndex: optimistic.removedIndex,
+          previousSessionRef: optimistic.previousSessionRef,
+        });
+        unackedRepliesRef.current = rolled.nextUnackedReplies;
+        unackedTotalCountRef.current = rolled.nextUnackedTotalCount;
+        activeSessionReplyAcksRef.current = rolled.nextActiveSessionReplyAcks;
+        setUnackedReplies(rolled.nextUnackedReplies);
+        setUnackedTotalCount(rolled.nextUnackedTotalCount);
+        setActiveSessionReplyAcks(rolled.nextActiveSessionReplyAcks);
         void message.error(`更新已读状态失败：${sharedUi.getReadableError(err)}`);
-      } finally {
-        setAckingMessageId(undefined);
       }
     },
     [message, refreshUnackedReplies],
@@ -7147,58 +7334,101 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     }
   }, [message, refreshUnackedReplies]);
 
-  /** 打开「待阅回复」侧滑抽屉并立即刷新最新列表。 */
+  /** 打开「待阅回复」收件箱（桌面宽屏自动停靠在聊天右侧零遮挡，窄屏以抽屉展开）并立即刷新最新列表。 */
   const handleOpenReplyAckDrawer = react.useCallback((): void => {
+    if (canDockReplyAckDesktop) {
+      setMobileSettingsActive(false);
+      setActiveMode('bots');
+    }
     setReplyAckDrawerOpen(true);
     void refreshUnackedReplies({ sessionId: activeSessionIdRef.current });
-  }, [refreshUnackedReplies]);
+  }, [canDockReplyAckDesktop, refreshUnackedReplies]);
 
-  /** 从「待阅回复」抽屉一键跳转定位到对应会话与精准消息位置（桌面宽屏保持抽屉常驻，方便批量连续审阅）。 */
+  /**
+   * 从「待阅回复」收件箱精准跳转定位到目标会话与消息位置（#189）：
+   * - 同会话（`target.sessionId === activeSessionIdRef.current`）零重载、零网络等待，直接原位两阶段居中定位（<16ms）；
+   * - 跨会话仅切一次会话加载，加载完成后自动居中定位并触发 `.jb-turn--flash` 脉冲高亮。
+   */
   const handleJumpToUnackedSession = react.useCallback(
     (target: replyAckDrawer.JumpToReplyTarget): void => {
-      const keepDrawerOpenDesktop =
-        typeof window !== 'undefined' && window.innerWidth >= 1024 && !isCompactViewport;
-      if (!keepDrawerOpenDesktop) {
+      if (!canDockReplyAckDesktop) {
         setReplyAckDrawerOpen(false);
       }
-      pendingJumpMessageIdRef.current = target.messageId;
+
+      let resolvedReplyText = target.replyText;
+      let resolvedCreatedAt = target.createdAt;
+      if (resolvedReplyText === undefined || resolvedCreatedAt === undefined) {
+        const matchedItem = unackedRepliesRef.current.find((entry) => entry.messageId === target.messageId);
+        if (matchedItem !== undefined) {
+          resolvedReplyText = resolvedReplyText ?? matchedItem.replyText;
+          resolvedCreatedAt = resolvedCreatedAt ?? matchedItem.createdAt;
+        }
+      }
+      if (resolvedReplyText === undefined || resolvedCreatedAt === undefined) {
+        const matchedRef = activeSessionReplyAcksRef.current.find((entry) => entry.messageId === target.messageId);
+        if (matchedRef !== undefined) {
+          resolvedReplyText = resolvedReplyText ?? matchedRef.replyText;
+          resolvedCreatedAt = resolvedCreatedAt ?? matchedRef.createdAt;
+        }
+      }
+
+      const enrichedTarget: replyAckDrawer.JumpToReplyTarget = {
+        sessionId: target.sessionId,
+        messageId: target.messageId,
+        replyText: resolvedReplyText,
+        createdAt: resolvedCreatedAt,
+      };
+      pendingJumpTargetRef.current = enrichedTarget;
       if (pendingJumpTimerRef.current !== undefined) {
         window.clearTimeout(pendingJumpTimerRef.current);
       }
-      //M UI-3 修复：若目标消息在 4 秒内未出现在当前视图中，自动清理残留 ref 防止后续延迟误触发滚动。
+      if (correctiveJumpTimerRef.current !== undefined) {
+        window.clearTimeout(correctiveJumpTimerRef.current);
+        correctiveJumpTimerRef.current = undefined;
+      }
+
       const expectedMsgId = target.messageId;
       pendingJumpTimerRef.current = window.setTimeout(() => {
-        if (pendingJumpMessageIdRef.current === expectedMsgId) {
-          pendingJumpMessageIdRef.current = undefined;
+        if (pendingJumpTargetRef.current?.messageId === expectedMsgId) {
+          pendingJumpTargetRef.current = undefined;
+          if (activeSessionIdRef.current === target.sessionId && !loadingSessionRef.current) {
+            void message.info('该条回复早于当前已加载窗口');
+          }
         }
         pendingJumpTimerRef.current = undefined;
-      }, 4_000);
+      }, 2_200);
+
       setActiveReplyAckMessageId(target.messageId);
       setMobileSettingsActive(false);
       setActiveMode('bots');
       if (isCompactViewport) {
         setMobileChatOpen(true);
       }
+
+      //M 同会话快速路径：严禁调用 handleLoadSession 重载，避免 Virtuoso 重置回底部与网络抖动。
       if (activeSessionIdRef.current === target.sessionId) {
+        pendingJumpLoadedSessionRef.current = target.sessionId;
         setJumpTriggerSeq((prevSeq) => prevSeq + 1);
-        void refreshUnackedReplies({ silent: true, sessionId: target.sessionId });
         return;
       }
+
+      pendingJumpLoadedSessionRef.current = undefined;
       void handleLoadSession(target.sessionId, { keepPendingJump: true });
     },
-    [handleLoadSession, isCompactViewport, refreshUnackedReplies],
+    [canDockReplyAckDesktop, handleLoadSession, isCompactViewport, message],
   );
 
-  //M 登录就绪后加载一次「待阅回复」配置开关状态（关闭态不做任何后台轮询）。
+  //M 登录就绪后加载一次「待阅回复」与「审批放行模式」配置状态。
   react.useEffect(() => {
     if (!authChecked || authRequired) return;
 
+    void refreshApprovalSettings();
     void refreshReplyAckSettings().then((enabled) => {
       if (enabled) {
         void refreshUnackedReplies({ silent: true, sessionId: activeSessionIdRef.current });
       }
     });
-  }, [authChecked, authRequired, refreshReplyAckSettings, refreshUnackedReplies]);
+  }, [authChecked, authRequired, refreshApprovalSettings, refreshReplyAckSettings, refreshUnackedReplies]);
 
   //M 仅在开启「待阅回复」模式时，随会话切换/消息轨迹更新刷新已读映射，并每 12 秒轻轮询捕获外部 Relay 新回信。
   react.useEffect(() => {
@@ -7224,6 +7454,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       await refreshPrograms();
       await refreshHealth();
       await refreshApprovals({ silent: true });
+      await refreshApprovalSettings();
       await refreshReplyAckSettings();
     } catch (reloadError: unknown) {
       void message.error(`重载配置失败：${sharedUi.getReadableError(reloadError)}`);
@@ -7395,42 +7626,58 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     runState,
   ]);
 
-  //M 「待阅回复」精准滚动定位：会话轨迹与已读映射就绪后平滑居中滚动至目标消息并触发短暂高亮环。
+  //M 「待阅回复」四级精准定位 + 两阶段居中滚动（消除变高 Markdown 过冲）+ .jb-turn--flash 脉冲高亮。
   react.useEffect(() => {
-    const targetMsgId = pendingJumpMessageIdRef.current;
-    if (targetMsgId === undefined) return;
+    const pendingTarget = pendingJumpTargetRef.current;
+    if (pendingTarget === undefined) return;
+    if (activeSessionId !== pendingTarget.sessionId) return;
     if (chatStreamItems.length === 0) return;
 
-    let matchedIndex = -1;
-    let matchedTurnId: string | undefined;
+    const turnEntries: replyAckDrawer.ReplyAckStreamTurnEntry[] = [];
     for (let idx = 0; idx < chatStreamItems.length; idx += 1) {
       const entry = chatStreamItems[idx];
-      if (entry === undefined || entry.kind !== 'turn') {
-        continue;
-      }
-      const mappedAck = assistantReplyAckMap.get(entry.turn.id);
-      if (mappedAck?.messageId === targetMsgId) {
-        matchedIndex = idx;
-        matchedTurnId = entry.turn.id;
-        break;
+      if (entry !== undefined && entry.kind === 'turn') {
+        turnEntries.push({ index: idx, turn: entry.turn });
       }
     }
-    if (matchedIndex < 0 || matchedTurnId === undefined) return;
 
-    pendingJumpMessageIdRef.current = undefined;
+    const match = replyAckDrawer.findReplyAckStreamMatch({
+      entries: turnEntries,
+      targetMessageId: pendingTarget.messageId,
+      targetReplyText: pendingTarget.replyText,
+      targetCreatedAt: pendingTarget.createdAt,
+      turnReplyAckMap: assistantReplyAckMap,
+    });
+    if (match === undefined) return;
+
+    pendingJumpTargetRef.current = undefined;
     if (pendingJumpTimerRef.current !== undefined) {
       window.clearTimeout(pendingJumpTimerRef.current);
       pendingJumpTimerRef.current = undefined;
     }
-    const targetIndexSnapshot = matchedIndex;
-    const targetTurnIdSnapshot = matchedTurnId;
+    if (correctiveJumpTimerRef.current !== undefined) {
+      window.clearTimeout(correctiveJumpTimerRef.current);
+      correctiveJumpTimerRef.current = undefined;
+    }
+
+    const targetIndexSnapshot = match.index;
+    const targetTurnIdSnapshot = match.turnId;
     window.requestAnimationFrame(() => {
       chatVirtuosoRef.current?.scrollToIndex({
         index: targetIndexSnapshot,
         align: 'center',
-        behavior: 'smooth',
+        behavior: 'auto',
       });
     });
+    correctiveJumpTimerRef.current = window.setTimeout(() => {
+      chatVirtuosoRef.current?.scrollToIndex({
+        index: targetIndexSnapshot,
+        align: 'center',
+        behavior: 'auto',
+      });
+      correctiveJumpTimerRef.current = undefined;
+    }, 120);
+
     setFlashingTurnId(targetTurnIdSnapshot);
     if (flashTimerRef.current !== undefined) {
       window.clearTimeout(flashTimerRef.current);
@@ -7442,7 +7689,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         return prevId;
       });
       flashTimerRef.current = undefined;
-    }, 1_800);
+    }, 2_000);
   }, [chatStreamItems, assistantReplyAckMap, jumpTriggerSeq, activeSessionId]);
 
   react.useEffect(() => {
@@ -7454,6 +7701,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       if (pendingJumpTimerRef.current !== undefined) {
         window.clearTimeout(pendingJumpTimerRef.current);
         pendingJumpTimerRef.current = undefined;
+      }
+      if (correctiveJumpTimerRef.current !== undefined) {
+        window.clearTimeout(correctiveJumpTimerRef.current);
+        correctiveJumpTimerRef.current = undefined;
       }
     };
   }, []);
@@ -7817,6 +8068,12 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   if (fourCol.metrics.rightMode === 'overlay') {
     rightHandleOverlayOffset = fourCol.metrics.rightWidth;
   }
+  const isReplyAckDockedDesktop =
+    replyAckEnabled
+    && replyAckDrawerOpen
+    && canDockReplyAckDesktop
+    && activeMode === 'bots'
+    && !showMobileConversationsList;
 
   return (
     <div className="jb-app-frame">
@@ -8221,6 +8478,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                   computeItemKey={(_index, streamItem) => streamItem.id}
                   initialTopMostItemIndex={{ index: 'LAST', align: 'end' }}
                   followOutput={(isAtBottom) => {
+                    if (pendingJumpTargetRef.current !== undefined) return false;
                     if (isAtBottom) return 'smooth';
 
                     return false;
@@ -8483,8 +8741,12 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                       workspaces: workspaceList,
                       activeWorkspace: activeChatWorkspace,
                     });
+                    let assistantRowClass = 'jb-turn-vrow';
+                    if (isFlashingTurn) {
+                      assistantRowClass = 'jb-turn-vrow jb-turn--flash';
+                    }
                     return (
-                      <div className="jb-turn-vrow" data-flash={isFlashingTurn}>
+                      <div className={assistantRowClass} data-flash={isFlashingTurn}>
                         <div className="jb-turn-vrow__inner">
                           <div className="jb-turn jb-turn--assistant">
                             <div className="jb-assistant-card">
@@ -8677,7 +8939,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
             </div>
           </main>
 
-            {contextPanelOpen && fourCol.metrics.showRightHandle && (
+            {contextPanelOpen && !isReplyAckDockedDesktop && fourCol.metrics.showRightHandle && (
               <resizableColumns.SplitHandle
                 side="right"
                 label="拖拽调整右侧工作台面板宽度"
@@ -8693,7 +8955,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
             )}
 
             <contextPanel.ContextPanel
-              open={contextPanelOpen && !showMobileConversationsList}
+              open={contextPanelOpen && !showMobileConversationsList && !isReplyAckDockedDesktop}
               active={activeMode === 'bots' && !showMobileSettingsView && authChecked && !authRequired}
               activeSessionId={activeSessionId}
               activeSessionBotId={activeSessionBotId}
@@ -8745,6 +9007,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
               }}
               approval={{
                 approvals: approvalList,
+                approvalMode,
                 pluginAvailable: approvalPluginAvailable,
                 loading: loadingApprovals,
                 errorText: approvalError,
@@ -8789,6 +9052,24 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
               onNavigateTasks={() => handleSelectPrimaryMode('tasks')}
               onOpenCtlistWindow={handleOpenCtlistWindow}
               onSummaryCountsChange={handleContextSummaryCounts}
+            />
+
+            <replyAckDrawer.ReplyAckDrawer
+              variant="docked"
+              open={isReplyAckDockedDesktop}
+              drawerSize={opsDrawerSize}
+              items={unackedReplies}
+              totalCount={unackedTotalCount}
+              loading={loadingUnackedReplies}
+              ackingMessageId={ackingMessageId}
+              ackingAll={ackingAllReplies}
+              activeMessageId={activeReplyAckMessageId}
+              errorText={replyAckError}
+              onClose={() => setReplyAckDrawerOpen(false)}
+              onRefresh={() => refreshUnackedReplies({ sessionId: activeSessionIdRef.current })}
+              onJumpToSession={handleJumpToUnackedSession}
+              onAckReply={handleAckSingleReply}
+              onAckAll={handleAckAllReplies}
             />
           </div>
         </div>
@@ -8992,6 +9273,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
             replyAckEnabled={replyAckEnabled}
             togglingReplyAck={togglingReplyAck}
             onToggleReplyAck={handleToggleReplyAck}
+            approvalMode={approvalMode}
+            approvalSettingsAvailable={approvalSettingsAvailable}
+            updatingApprovalMode={updatingApprovalMode}
+            onChangeApprovalMode={handleChangeApprovalMode}
           />
         )}
       </div>
@@ -9057,11 +9342,16 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         replyAckEnabled={replyAckEnabled}
         togglingReplyAck={togglingReplyAck}
         onToggleReplyAck={handleToggleReplyAck}
+        approvalMode={approvalMode}
+        approvalSettingsAvailable={approvalSettingsAvailable}
+        updatingApprovalMode={updatingApprovalMode}
+        onChangeApprovalMode={handleChangeApprovalMode}
       />
 
-      {/* 「待阅回复」侧滑收件箱抽屉（仅在开启人工已读确认时激活） */}
+      {/* 「待阅回复」窄屏/移动端抽屉（桌面 >= 1080px 在主布局右侧内联停靠零遮挡） */}
       <replyAckDrawer.ReplyAckDrawer
-        open={replyAckEnabled && replyAckDrawerOpen}
+        variant="drawer"
+        open={replyAckEnabled && replyAckDrawerOpen && !isReplyAckDockedDesktop}
         drawerSize={opsDrawerSize}
         items={unackedReplies}
         totalCount={unackedTotalCount}

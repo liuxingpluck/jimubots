@@ -175,6 +175,21 @@ function getSessionBotId(session: Session): string {
 }
 
 /**
+ * 从会话行与 `turnPolicy` 推导触发者角色标识（`guest` 角色永不允许走 AI 自动审批放行）。
+ * @param session 会话实例。
+ * @returns 触发者角色字符串（guest / owner / undefined）。
+ */
+function getSessionActorRole(session: Session): string | undefined {
+  if (session.row.kind === 'guest') return 'guest';
+
+  const turnPolicy = session.getMeta<unknown>('turnPolicy');
+  if (checks.isRecord(turnPolicy) && typeof turnPolicy.role === 'string' && turnPolicy.role.trim().length > 0) {
+    return turnPolicy.role.trim().toLowerCase();
+  }
+  return undefined;
+}
+
+/**
  * 解析可直接传入 child_process.spawn(shell: false) 的真实可执行文件路径及前置参数。
  * @param rawCommandParts 经 SEC-04 白名单拆分后的命令词列表。
  * @returns 真实可执行文件与参数数组。
@@ -412,6 +427,7 @@ export class ExecService extends cordis.Service {
         sessionId: input.session.row.id,
         botId: getSessionBotId(input.session),
         workspace: workspaceInfo.name,
+        actorRole: getSessionActorRole(input.session),
         signal: input.signal,
       });
       if (!approvalDecision.approved) {

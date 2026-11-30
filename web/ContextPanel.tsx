@@ -112,17 +112,18 @@ export interface ContextPanelTraceProps {
 
 /** 右侧人工审批页签数据与动作契约。 */
 export interface ContextPanelApprovalProps {
-  readonly approvals: readonly types.ApprovalRecord[];
-  readonly pluginAvailable: boolean;
-  readonly loading: boolean;
-  readonly errorText: string | undefined;
-  readonly statusFilter: 'all' | 'pending';
-  readonly noteDrafts: ReadonlyMap<string, string>;
-  readonly decidingId: string | undefined;
-  readonly onChangeStatusFilter: (next: 'all' | 'pending') => void;
-  readonly onChangeNoteDraft: (id: string, note: string) => void;
-  readonly onDecide: (id: string, approve: boolean) => Promise<void>;
-  readonly onRefresh: () => Promise<void>;
+  readonly approvals: readonly types.ApprovalRecord[];            /** 审批工单列表快照 */
+  readonly approvalMode?: types.ApprovalMode;                     /** 当前生效的节点审批模式 */
+  readonly pluginAvailable: boolean;                              /** 服务端是否已挂载 approval 插件 */
+  readonly loading: boolean;                                      /** 是否正在拉取工单列表 */
+  readonly errorText: string | undefined;                         /** 可选错误提示 */
+  readonly statusFilter: 'all' | 'pending';                       /** 状态筛选 */
+  readonly noteDrafts: ReadonlyMap<string, string>;               /** 审批备注草稿表 */
+  readonly decidingId: string | undefined;                        /** 正在提交决议的工单 ID */
+  readonly onChangeStatusFilter: (next: 'all' | 'pending') => void; /** 切换筛选回调 */
+  readonly onChangeNoteDraft: (id: string, note: string) => void; /** 修改备注回调 */
+  readonly onDecide: (id: string, approve: boolean) => Promise<void>; /** 提交审批决议回调 */
+  readonly onRefresh: () => Promise<void>;                        /** 刷新工单列表回调 */
 }
 
 /** 右侧关联面板组件属性。 */
@@ -890,6 +891,13 @@ function ApprovalPanelView(props: { readonly approval: ContextPanelApprovalProps
     emptyHint = '当前没有待人工审批的工单';
   }
 
+  let modeBannerTitle = '高危操作人工核验（manual）';
+  let modeBannerDesc = '所有需审批工具在执行前均需人工确认放行，预审评分仅作参考。';
+  if (apProps.approvalMode === 'ai_auto') {
+    modeBannerTitle = 'JEV 低风险自动放行已启用（ai_auto）';
+    modeBannerDesc = '低风险且安全分 ≥ 85% 的动作将自动放行；命中硬红线或中高风险仍强制拦截/转人工。';
+  }
+
   return (
     <div className="jb-ctx-tab-fill">
       <div className="jb-ops-toolbar">
@@ -922,8 +930,8 @@ function ApprovalPanelView(props: { readonly approval: ContextPanelApprovalProps
         type="info"
         showIcon
         icon={<antdIcons.SafetyCertificateOutlined />}
-        message="高危操作人工核验"
-        description="高风险工具执行前需人工确认放行，预审评分仅作参考。"
+        message={modeBannerTitle}
+        description={modeBannerDesc}
       />
 
       {!apProps.pluginAvailable && <div className="jb-ctx-empty">当前服务端未启用人工审批插件</div>}
@@ -1083,7 +1091,10 @@ function ApprovalPanelView(props: { readonly approval: ContextPanelApprovalProps
 
                     {!isPending && (
                       <div className="jb-approval-settled">
-                        <span>决议说明：{record.note || '（无备注）'}</span>
+                        {record.decidedBy !== undefined && record.decidedBy.length > 0 && (
+                          <span>裁决主体：{record.decidedBy}</span>
+                        )}
+                        <span>决议说明：{record.decisionNote ?? (record.note || '（无备注）')}</span>
                         {record.decidedAt !== null && (
                           <span>落定时间：{sharedUi.formatClockTime(record.decidedAt)}</span>
                         )}
@@ -1322,9 +1333,9 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
 
   const canSpawnSubSessionForActiveBot =
     props.activeSessionId !== undefined
-    && (props.activeSessionBotId === undefined
-      || props.activeSessionBotId.trim().length === 0
-      || props.activeSessionBotId === props.activeBotId);
+    && props.activeSessionBotId !== undefined
+    && props.activeSessionBotId.trim().length > 0
+    && props.activeSessionBotId === props.activeBotId;
 
   const handleSpawnSubSessionFromTab = async (input: {
     readonly task: string;

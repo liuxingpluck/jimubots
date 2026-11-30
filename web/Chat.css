@@ -9981,6 +9981,46 @@ body,
   min-height: 100%;
 }
 
+/* #189 桌面端（>= 1080px）无遮挡右侧停靠「待阅回复」收件箱面板 */
+.jb-reply-ack-dock {
+  display: flex;
+  flex: 0 0 clamp(320px, 28vw, 400px);
+  width: clamp(320px, 28vw, 400px);
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--jb-bg-sidebar);
+  border-left: 1px solid var(--jb-border);
+  overflow: hidden;
+}
+
+.jb-reply-ack-dock__head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--jb-border);
+  background: var(--jb-bg-topbar);
+}
+
+.jb-reply-ack-dock__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+}
+
+.jb-settings-approval-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  margin-top: 12px;
+  border-top: 1px solid var(--jb-border);
+}
+
 .jb-reply-ack-drawer__empty {
   display: flex;
   flex-direction: column;
@@ -10268,10 +10308,11 @@ body,
   }
 }
 
-.jb-turn-vrow[data-flash="true"] .jb-assistant-card {
+.jb-turn-vrow[data-flash="true"] .jb-assistant-card,
+.jb-turn--flash .jb-assistant-card {
   border-radius: 10px;
   outline: 2px solid transparent;
-  animation: jb-reply-flash 1.8s ease;
+  animation: jb-reply-flash 2s ease;
 }
 
 .jb-reply-ack-card--current {
