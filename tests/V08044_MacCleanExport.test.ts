@@ -256,7 +256,7 @@ bunTest.describe('V08044 macOS 适配、零泄露导出与 CI 工作流验收', 
     assert.equal(macBlocked, undefined);
   });
 
-  bunTest.test('4. Package_Mac.ts 组装干净便携包且 jimubotsData 严格仅含 config.example.yaml', () => {
+  bunTest.test('4. Package_Mac.ts 组装干净便携包且预置同源零密钥 config.yaml 与根级 SKILL.md', () => {
     withTempDir('package-mac', (sandboxDir) => {
       const fakeRepo = path.join(sandboxDir, 'repo');
       const fakeDist = path.join(fakeRepo, 'dist');
@@ -264,6 +264,11 @@ bunTest.describe('V08044 macOS 适配、零泄露导出与 CI 工作流验收', 
       const outDir = path.join(sandboxDir, 'mac-stage');
 
       writeTreeFile({ rootDir: fakeRepo, relativePath: 'config.example.yaml', content: 'server:\n  port: 30186\n' });
+      writeTreeFile({
+        rootDir: fakeRepo,
+        relativePath: 'web/public/SKILL.md',
+        content: '# JimuBots Local Control\n',
+      });
       writeTreeFile({
         rootDir: fakeRepo,
         relativePath: 'docs/architecture-map.html',
@@ -283,7 +288,14 @@ bunTest.describe('V08044 macOS 适配、零泄露导出与 CI 工作流验收', 
 
       assert.equal(staged.arch, 'arm64');
       assert.equal(staged.docsCopied, true);
-      assert.deepEqual(staged.dataDirEntries, ['config.example.yaml']);
+      assert.equal(staged.skillMdCopied, true);
+      assert.deepEqual(staged.dataDirEntries, ['config.example.yaml', 'config.yaml']);
+      assert.equal(fs.existsSync(path.join(outDir, 'SKILL.md')), true);
+      assert.equal(fs.existsSync(path.join(outDir, 'jimubotsData/config.yaml')), true);
+      assert.equal(
+        fs.readFileSync(path.join(outDir, 'jimubotsData/config.yaml'), 'utf8'),
+        fs.readFileSync(path.join(outDir, 'jimubotsData/config.example.yaml'), 'utf8'),
+      );
       assert.equal(fs.existsSync(path.join(outDir, 'runtime/jimubots-server')), true);
       assert.equal(fs.existsSync(path.join(outDir, 'runtime/web/index.html')), true);
       assert.equal(fs.existsSync(path.join(outDir, 'runtime/checklist/index.html')), true);
@@ -291,10 +303,18 @@ bunTest.describe('V08044 macOS 适配、零泄露导出与 CI 工作流验收', 
       assert.equal(fs.existsSync(path.join(outDir, 'runtime/playground/index.html')), true);
       assert.equal(fs.existsSync(path.join(outDir, 'runtime/docs/architecture-map.html')), true);
       assert.equal(fs.existsSync(path.join(outDir, 'JimuBots.app/Contents/Resources/runtime/jimubots-server')), true);
+      assert.equal(
+        fs.existsSync(path.join(outDir, 'JimuBots.app/Contents/Resources/runtime/config.example.yaml')),
+        true,
+      );
       assert.equal(fs.existsSync(path.join(outDir, 'README-macOS.txt')), true);
 
       const readmeText = fs.readFileSync(staged.readmePath, 'utf8');
       assert.equal(readmeText.includes('xattr -cr'), true);
+
+      const dmgReadmeText = packageMacScript.buildMacDmgReadme('arm64');
+      assert.equal(dmgReadmeText.includes('~/Library/Application Support/JimuBots/jimubotsData/'), true);
+      assert.equal(dmgReadmeText.includes('./runtime/jimubots-server'), false);
     });
   });
 

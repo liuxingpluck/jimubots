@@ -240,11 +240,15 @@ jobs:
           codesign --force --deep --sign - "$STAGED_APP"
 
           mkdir -p dist/release-out
-          # 生成自包含拖拽安装 DMG（内含完整 .app + /Applications 快捷方式 + 使用说明）
+          # 生成自包含拖拽安装 DMG（内含完整 .app + /Applications 快捷方式 + DMG 专用使用说明 + SKILL.md）
           DMG_STAGE="$(mktemp -d)"
           cp -R "$STAGED_APP" "$DMG_STAGE/"
           ln -s /Applications "$DMG_STAGE/Applications"
-          cp "$STAGE_DIR/README-macOS.txt" "$DMG_STAGE/README-macOS.txt"
+          bun -e "import * as fs from 'node:fs'; import { buildMacDmgReadme } from './scripts/Package_Mac.ts'; fs.writeFileSync(process.argv[1], buildMacDmgReadme(process.argv[2] as 'arm64' | 'x64'), 'utf8');" \
+            "$DMG_STAGE/README-macOS.txt" "$ARCH"
+          if [ -f web/public/SKILL.md ]; then
+            cp web/public/SKILL.md "$DMG_STAGE/SKILL.md"
+          fi
           hdiutil create \
             -volname "JimuBots v${VER} (${ARCH})" \
             -srcfolder "$DMG_STAGE" \
@@ -514,22 +518,52 @@ jobs:
           if [ -f docs/architecture-map.html ]; then
             cp docs/architecture-map.html "$SRV_STAGE/runtime/docs/architecture-map.html"
           fi
+          if [ -f web/public/SKILL.md ]; then
+            cp web/public/SKILL.md "$SRV_STAGE/SKILL.md"
+          fi
           cp config.example.yaml "$SRV_STAGE/jimubotsData/config.example.yaml"
+          cp config.example.yaml "$SRV_STAGE/jimubotsData/config.yaml"
           cat > "$SRV_STAGE/README-Linux.txt" <<'EOF'
           JimuBots (积木AI) Linux x64 服务端运行说明
           ================================================
-          1. 复制配置模板：cp jimubotsData/config.example.yaml jimubotsData/config.yaml
+          1. 开箱即用：jimubotsData/config.yaml 已由零密钥模板 config.example.yaml 预置，全量插件与 peer-node 默认就绪。
           2. 启动服务：./runtime/jimubots-server serve --data ./jimubotsData --host 127.0.0.1 --port 30186
           3. 浏览器访问：http://127.0.0.1:30186/
+          4. 本地外部 Agent 控管接口说明见根目录 SKILL.md 或访问 http://127.0.0.1:30186/SKILL.md
           EOF
           tar -czf "dist/release-out/JimuBots-v${VER}-linux-x64-server.tar.gz" \
             -C dist/linux-release "JimuBots-v${VER}-linux-x64-server"
 
-          # B. Linux Desktop Tarball（含 Tauri 桌面壳子 + 后端 + 前端）
+          # B. Linux Desktop Tarball（含 Tauri 桌面壳子 + 启动脚本 + .desktop 入口 + 后端 + 前端 + SKILL.md）
           DESK_STAGE="dist/linux-release/JimuBots-v${VER}-linux-x64-desktop"
           cp -R "$SRV_STAGE" "$DESK_STAGE"
           cp apps/shell/src-tauri/target/x86_64-unknown-linux-gnu/release/jimubots "$DESK_STAGE/jimubots"
           chmod +x "$DESK_STAGE/jimubots"
+          cat > "$DESK_STAGE/start-jimubots.sh" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          exec "$DIR/jimubots" --data "$DIR/jimubotsData" "$@"
+          EOF
+          chmod +x "$DESK_STAGE/start-jimubots.sh"
+          cat > "$DESK_STAGE/JimuBots.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=JimuBots
+          Comment=JimuBots Local AI Workbench
+          Exec=sh -c '"$(dirname "%k")/start-jimubots.sh"'
+          Terminal=false
+          Categories=Utility;Development;
+          EOF
+          cat > "$DESK_STAGE/README-Linux.txt" <<'EOF'
+          JimuBots (积木AI) Linux x64 桌面版运行说明
+          ================================================
+          1. 开箱即用：jimubotsData/config.yaml 已由零密钥模板 config.example.yaml 预置，全量插件与 peer-node 默认就绪。
+          2. 桌面启动：运行 ./start-jimubots.sh（或双击 JimuBots.desktop / 执行 ./jimubots）。
+          3. 系统依赖（Debian/Ubuntu）：需已安装 libwebkit2gtk-4.1-0、libgtk-3-0 与 libayatana-appindicator3-1。
+          4. 无头服务端模式：./runtime/jimubots-server serve --data ./jimubotsData --host 127.0.0.1 --port 30186
+          5. 本地外部 Agent 控管接口说明见根目录 SKILL.md 或访问 http://127.0.0.1:30186/SKILL.md
+          EOF
           tar -czf "dist/release-out/JimuBots-v${VER}-linux-x64-desktop.tar.gz" \
             -C dist/linux-release "JimuBots-v${VER}-linux-x64-desktop"
 

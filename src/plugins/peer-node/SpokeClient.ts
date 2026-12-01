@@ -1429,10 +1429,57 @@ export class SpokeClient {
         ...sanitizedPeerNode,
         allowed_tools: [...effectiveTools],
       };
-      finalDoc = new yaml.Document({
-        peer_node: mergedPeerNode,
-        plugins: ['peer-node'],
-      });
+
+      const siblingExamplePath = path.join(path.dirname(targetConfigPath), 'config.example.yaml');
+      let seededDoc: yaml.Document | undefined;
+      if (fs.existsSync(siblingExamplePath)) {
+        try {
+          const exampleRaw = fs.readFileSync(siblingExamplePath, 'utf8');
+          const parsedExampleDoc = yaml.parseDocument(exampleRaw);
+          if (parsedExampleDoc.errors.length === 0 && checks.isRecord(parsedExampleDoc.toJS({ maxAliasCount: 20 }))) {
+            parsedExampleDoc.set('peer_node', mergedPeerNode);
+            const rawPlugins = parsedExampleDoc.get('plugins');
+            if (yaml.isSeq(rawPlugins)) {
+              const pluginJson = parsedExampleDoc.toJS({ maxAliasCount: 20 }) as { readonly plugins?: unknown[] };
+              const hasPeerNode = Array.isArray(pluginJson.plugins)
+                && pluginJson.plugins.some(
+                  (entry) => entry === 'peer-node' || (checks.isRecord(entry) && entry.name === 'peer-node'),
+                );
+              if (!hasPeerNode) {
+                rawPlugins.add('peer-node');
+              }
+            }
+            checks.checkYamlConfig(parsedExampleDoc.toJS({ maxAliasCount: 20 }));
+            seededDoc = parsedExampleDoc;
+          }
+        } catch {
+          //G 若模板解析失败则降级使用全量内置插件默认配置骨架。
+        }
+      }
+
+      if (seededDoc !== undefined) {
+        finalDoc = seededDoc;
+      }
+      if (seededDoc === undefined) {
+        finalDoc = new yaml.Document({
+          peer_node: mergedPeerNode,
+          plugins: [
+            'db',
+            'auth',
+            'security-gate',
+            'programs',
+            'runtime-tools',
+            'trace',
+            'memory',
+            'ctlist',
+            'agent-core',
+            'collab',
+            'feishu',
+            'web-api',
+            'peer-node',
+          ],
+        });
+      }
     }
 
     scaffoldMod.writeFileAtomicSecure(targetConfigPath, finalDoc!.toString());

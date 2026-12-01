@@ -405,8 +405,40 @@ function isBotMentionTarget(input: {
   return false;
 }
 
+/** 单条飞书 `post` 富文本消息允许提取的最大媒体/文件附件数量硬上限（防 DoS 资源耗尽）。 */
+export const MAX_FEISHU_POST_MEDIA_REFS = 16;
+
 /**
- * 将飞书 `post` 富文本（支持直出结构 `{ title, content }` 或多语言包装 `{ zh_cn: { ... } }`）纯化为文本与媒体清单。
+ * 清洗飞书 `post` 附件文件名（剥离换行/制表符防注入，并截断至 200 字符）。
+ * @param rawName 原始文件名字段。
+ * @returns 安全单行文件名或 undefined。
+ */
+function sanitizePostFileName(rawName: unknown): string | undefined {
+  if (typeof rawName !== 'string') return undefined;
+
+  const cleaned = rawName.replace(/[\r\n\t]+/gu, ' ').trim().slice(0, 200);
+  if (cleaned.length === 0) return undefined;
+
+  return cleaned;
+}
+
+/**
+ * 判断候选多语言字段对象是否为合法的飞书 `post` 语言体（支持仅含 `files` 或 `title` 而无 `content`）。
+ * @param candidate 候选字段值。
+ * @returns 是语言体对象返回 true。
+ */
+function isPostLocaleCandidate(candidate: unknown): candidate is PostLocaleBody {
+  if (typeof candidate !== 'object' || candidate === null || Array.isArray(candidate)) return false;
+
+  const rec = candidate as PostLocaleBody;
+  if (Array.isArray(rec.content) || Array.isArray(rec.files)) return true;
+
+  return typeof rec.title === 'string' && rec.title.trim().length > 0;
+}
+
+/**
+ * 将飞书 `post` 富文本（支持直出结构 `{ title, content, files }`、`{ post: { ... } }` 或多语言包装 `{ zh_cn: { ... } }`）
+ * 纯化为文本与受数量上限保护的媒体清单。
  * @param parsedContent 已解析的 JSON 对象。
  * @param botOpenId 可选机器人自身 open_id。
  * @param botName 可选机器人展示名。
@@ -418,19 +450,44 @@ function extractPostBodyAndMedia(
   botName?: string,
 ): { readonly text: string; readonly mediaRefs: FeishuParsedMediaRef[] } {
   const mediaRefs: FeishuParsedMediaRef[] = [];
-  if (typeof parsedContent.text === 'string' && parsedContent.text.trim().length > 0) {
-    return { text: parsedContent.text, mediaRefs };
+  let truncatedMedia = false;
+  const pushMediaRef = (ref: FeishuParsedMediaRef): boolean => {
+    if (mediaRefs.length >= MAX_FEISHU_POST_MEDIA_REFS) {
+      truncatedMedia = true;
+      return false;
+    }
+    mediaRefs.push(ref);
+    return true;
+  };
+
+  let rootObj: Record<string, unknown> = parsedContent;
+  if (
+    !Array.isArray(parsedContent.content)
+    && !Array.isArray(parsedContent.files)
+    && typeof parsedContent.post === 'object'
+    && parsedContent.post !== null
+    && !Array.isArray(parsedContent.post)
+  ) {
+    rootObj = parsedContent.post as Record<string, unknown>;
   }
 
-  let bodyObj: PostLocaleBody = parsedContent;
+  let bodyObj: PostLocaleBody = rootObj;
   if (!Array.isArray(bodyObj.content)) {
-    const localeCandidate = Object.values(parsedContent).find((entry) => {
-      if (typeof entry !== 'object' || entry === null) return false;
-
-      return Array.isArray((entry as PostLocaleBody).content);
-    });
-    if (localeCandidate !== undefined) {
-      bodyObj = localeCandidate as PostLocaleBody;
+    let pickedLocale: PostLocaleBody | undefined;
+    if (isPostLocaleCandidate(rootObj.zh_cn)) {
+      pickedLocale = rootObj.zh_cn;
+    }
+    if (pickedLocale === undefined && isPostLocaleCandidate(rootObj.en_us)) {
+      pickedLocale = rootObj.en_us;
+    }
+    if (pickedLocale === undefined) {
+      const fallbackLocale = Object.values(rootObj).find((entry) => isPostLocaleCandidate(entry));
+      if (fallbackLocale !== undefined && isPostLocaleCandidate(fallbackLocale)) {
+        pickedLocale = fallbackLocale;
+      }
+    }
+    if (pickedLocale !== undefined) {
+      bodyObj = pickedLocale;
     }
   }
 
@@ -457,7 +514,7 @@ function extractPostBodyAndMedia(
             imageKey = el.image_key.trim();
           }
           if (imageKey.length > 0) {
-            mediaRefs.push({
+            pushMediaRef({
               kind: 'image',
               fileKey: imageKey,
               resourceType: 'image',
@@ -477,11 +534,8 @@ function extractPostBodyAndMedia(
             imageKey = el.image_key.trim();
           }
           if (fileKey.length > 0) {
-            let fileName: string | undefined;
-            if (typeof el.file_name === 'string' && el.file_name.trim().length > 0) {
-              fileName = el.file_name.trim();
-            }
-            mediaRefs.push({
+            const fileName = sanitizePostFileName(el.file_name);
+            pushMediaRef({
               kind: 'video',
               fileKey,
               resourceType: 'file',
@@ -492,7 +546,7 @@ function extractPostBodyAndMedia(
             continue;
           }
           if (imageKey.length > 0) {
-            mediaRefs.push({
+            pushMediaRef({
               kind: 'image',
               fileKey: imageKey,
               resourceType: 'image',
@@ -538,15 +592,28 @@ function extractPostBodyAndMedia(
       }
     }
   }
+  if (!Array.isArray(paragraphs) && typeof parsedContent.text === 'string' && parsedContent.text.trim().length > 0) {
+    lines.push(parsedContent.text.trim());
+  }
 
-  //M 兼容飞书文本+附件混排（msg_type: "post"）在 bodyObj.files 或顶层 parsedContent.files 附带的文件附件。
+  //M 兼容飞书文本+附件或纯附件混排（msg_type: "post"）：收集 bodyObj、顶层与所有语言体中的 files[]。
   const rawFileLists: Array<readonly unknown[]> = [];
-  if (Array.isArray(bodyObj.files)) {
-    rawFileLists.push(bodyObj.files);
+  const seenListRefs = new Set<readonly unknown[]>();
+  const addFileList = (candidate: unknown): void => {
+    if (!Array.isArray(candidate) || seenListRefs.has(candidate)) return;
+
+    seenListRefs.add(candidate);
+    rawFileLists.push(candidate);
+  };
+  addFileList(bodyObj.files);
+  addFileList(rootObj.files);
+  addFileList(parsedContent.files);
+  for (const val of Object.values(rootObj)) {
+    if (isPostLocaleCandidate(val)) {
+      addFileList(val.files);
+    }
   }
-  if (bodyObj !== parsedContent && Array.isArray(parsedContent.files)) {
-    rawFileLists.push(parsedContent.files);
-  }
+
   const seenFileKeys = new Set<string>(mediaRefs.map((ref) => ref.fileKey));
   for (const fileList of rawFileLists) {
     for (const rawFile of fileList) {
@@ -562,23 +629,26 @@ function extractPostBodyAndMedia(
         continue;
       }
       seenFileKeys.add(fileKey);
-      let fileName: string | undefined;
-      if (typeof item.file_name === 'string' && item.file_name.trim().length > 0) {
-        fileName = item.file_name.trim();
-      }
-      mediaRefs.push({
+      const fileName = sanitizePostFileName(item.file_name);
+      const accepted = pushMediaRef({
         kind: 'file',
         fileKey,
         resourceType: 'file',
         fileName,
         token: '[文件]',
       });
+      if (!accepted) {
+        continue;
+      }
       if (fileName !== undefined) {
         lines.push(`[文件] ${fileName}`);
         continue;
       }
       lines.push('[文件]');
     }
+  }
+  if (truncatedMedia) {
+    lines.push('[附件过多，已截断]');
   }
   return { text: lines.join('\n'), mediaRefs };
 }

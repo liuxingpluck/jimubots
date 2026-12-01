@@ -56,7 +56,7 @@ External agents can extract, start, pair, and verify JimuBots completely headles
 | --- | --- | --- |
 | Health & version | `GET /api/health` | Returns `ok`, `version`, `uptime` |
 | List bots (incl. paired remote bots) | `GET /api/bots` | Paired remote bots include `isRemotePeer: true` and `remoteStatus` |
-| List sessions | `GET /api/sessions` | Optional `?bot=<botId>&limit=20` |
+| List sessions | `GET /api/sessions` | Optional `?botId=<botId>&limit=20` |
 | Inspect session transcript | `GET /api/sessions/:id` | Full messages, `state`, and `meta` |
 
 ```bash
@@ -120,12 +120,12 @@ curl -s http://127.0.0.1:30186/api/memory/jimumem/status
 
 ## 4. External Agent Relay Takeover
 
-External workers register a `workerId`, long-poll their inbox, and reply directly back to the originating session or channel.
+External workers register a `workerId`, poll their inbox (incrementally with `afterId`), and reply directly back to the originating session or channel.
 
 | Action | Method & Path | Notes |
 | --- | --- | --- |
 | Register worker | `POST /api/relay/register` | `{ "workerId": "DemoWorker", "displayName": "Demo Agent", "capabilities": ["code"] }` |
-| Long-poll inbox | `GET /api/relay/inbox?workerId=DemoWorker&waitMs=30000` | Holds up to `waitMs` until a pending item arrives |
+| Poll inbox | `GET /api/relay/inbox?workerId=DemoWorker&state=pending&limit=50` | Returns immediately; optional `afterId=<id>`, `state=pending\|replied\|closed\|all`, `direction` |
 | Reply to inbox item | `POST /api/relay/reply` | `{ "id": 123, "workerId": "DemoWorker", "text": "Done!" }` |
 | Enqueue task to worker | `POST /api/relay/enqueue` | `{ "toWorker": "DemoWorker", "fromWorker": "orchestrator", "text": "Check build" }` |
 
@@ -134,7 +134,7 @@ curl -s -X POST http://127.0.0.1:30186/api/relay/register \
   -H "Content-Type: application/json" \
   -d '{"workerId":"DemoWorker","displayName":"Demo Agent","capabilities":["code"]}'
 
-curl -s "http://127.0.0.1:30186/api/relay/inbox?workerId=DemoWorker&waitMs=30000"
+curl -s "http://127.0.0.1:30186/api/relay/inbox?workerId=DemoWorker&state=pending&limit=50"
 
 curl -s -X POST http://127.0.0.1:30186/api/relay/reply \
   -H "Content-Type: application/json" \
@@ -147,26 +147,26 @@ curl -s -X POST http://127.0.0.1:30186/api/relay/reply \
 
 | Action | Method & Path | Notes |
 | --- | --- | --- |
-| List tasks | `GET /api/tasks` | Optional `?status=open&limit=50` |
-| Create task | `POST /api/tasks` | `{ "title": "Review release", "description": "...", "priority": "normal" }` |
+| List tasks | `GET /api/tasks` | Optional `?status=todo&limit=50` (`inbox\|todo\|doing\|blocked\|done\|cancelled`) |
+| Create task | `POST /api/tasks` | `{ "title": "Review release", "description": "...", "priority": 1 }` (`0..3` or `P0..P3`) |
 | Update task | `PATCH /api/tasks/:id` | `{ "status": "done" }` |
-| Claim task lock | `POST /api/tasks/:id/claim` | `{ "assignee": "DemoWorker" }` |
-| Post task reply / progress | `POST /api/tasks/:id/replies` | `{ "author": "DemoWorker", "body": "Verified all checks" }` |
+| Claim task lock | `POST /api/tasks/:id/claim` | `{ "owner": "DemoWorker" }` |
+| Post task reply / progress | `POST /api/tasks/:id/replies` | `{ "author": "DemoWorker", "content": "Verified all checks" }` |
 
 ```bash
-curl -s http://127.0.0.1:30186/api/tasks
+curl -s "http://127.0.0.1:30186/api/tasks?status=todo&limit=50"
 
 curl -s -X POST http://127.0.0.1:30186/api/tasks \
   -H "Content-Type: application/json" \
-  -d '{"title":"Verify local smoke test","priority":"high"}'
+  -d '{"title":"Verify local smoke test","priority":"P1"}'
 
 curl -s -X POST http://127.0.0.1:30186/api/tasks/1/claim \
   -H "Content-Type: application/json" \
-  -d '{"assignee":"DemoWorker"}'
+  -d '{"owner":"DemoWorker"}'
 
 curl -s -X POST http://127.0.0.1:30186/api/tasks/1/replies \
   -H "Content-Type: application/json" \
-  -d '{"author":"DemoWorker","body":"Smoke test passed"}'
+  -d '{"author":"DemoWorker","content":"Smoke test passed"}'
 ```
 
 ---

@@ -492,14 +492,24 @@ export class PeerNodeService extends cordis.Service {
     if (typeof rawPayload.messageId === 'number' || typeof rawPayload.messageId === 'string') {
       replyToMessageId = String(rawPayload.messageId);
     }
-    let requireFromWorker: string | undefined = fromWorker ?? '';
-    if (rawPayload.source === 'boss_admin') {
-      requireFromWorker = undefined;
-    }
+    const requireFromWorker: string = fromWorker ?? '';
 
     try {
       const nodeSummary = this.hub.getNodeSummary(rawNodeId);
-      if (nodeSummary !== undefined && nodeSummary.targetBotId !== undefined) {
+      if (nodeSummary === undefined) return;
+
+      let expectedSessionId = `ses_peer_${rawNodeId}`;
+      if (nodeSummary.targetBotId !== undefined) {
+        expectedSessionId = hubMod.buildModeAPeerSessionId(nodeSummary.targetBotId, rawNodeId);
+      }
+      const rawSessionId = rawPayload.sessionId;
+      const hasSessionId = rawSessionId !== undefined && rawSessionId !== null;
+      if (hasSessionId) {
+        if (typeof rawSessionId !== 'string' || rawSessionId.trim() !== expectedSessionId) return;
+      }
+      if (!hasSessionId && rawPayload.source === 'relay') return;
+
+      if (nodeSummary.targetBotId !== undefined) {
         const relaySvc = this.ctx.get('relay');
         const exclusiveInfo = relaySvc?.getExclusiveHelperInfo(nodeSummary.targetBotId);
         let senderName = nodeSummary.targetBotName ?? '远程助手';

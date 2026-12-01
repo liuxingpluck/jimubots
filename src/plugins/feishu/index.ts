@@ -137,6 +137,12 @@ const NEW_SESSION_CONFIRM_TEXT = '已开启新会话，请发送您的消息。'
 /** 持久化 `chatId -> sessionId` 映射文件名（存于数据目录 `channels/feishu/` 下）。 */
 const CHAT_SESSIONS_FILE_NAME = 'chat-sessions.json';
 
+/** 持久化 `(appId, chatId) -> 归档桶线索` 映射文件名（跨冷重启保持 Friend_* 与群聊归档一致性）。 */
+const CHAT_BUCKETS_FILE_NAME = 'chat-buckets.json';
+
+/** 持久化飞书聊天归档桶映射最大保留条目上限。 */
+const MAX_PERSISTED_CHAT_BUCKETS = 2000;
+
 /** 持久化配对认主老板 `open_id` 文件名（存于数据目录 `channels/feishu/` 下）。 */
 const PAIRED_OWNERS_FILE_NAME = 'paired-owners.json';
 
@@ -1134,6 +1140,7 @@ const FORBIDDEN_FEISHU_SEND_BASENAMES = new Set([
   'jimubots.db',
   'paired-owners.json',
   'chat-sessions.json',
+  'chat-buckets.json',
 ]);
 
 /** 禁止通过飞书文件发送接口或工具外发的受保护数据库文件扩展名列表。 */
@@ -1495,8 +1502,20 @@ export class FeishuService extends cordis.Service {
   private readonly chatToApp = new Map<string, string>();              /** chatId -> 最近活跃 appId 兜底索引 */
   private readonly chatQueue = new sessionHelpers.SerialKeyQueue();    /** 同应用同 chatId 串行队列锁 */
   private readonly sessionStorePath: string;                           /** 持久化会话映射文件绝对路径 */
+  private readonly chatBucketsStorePath: string;                       /** 持久化聊天归档桶元数据文件路径 */
   private readonly pairedOwnersStorePath: string;                      /** 持久化自动配对主人 open_id 文件路径 */
   private readonly pairedOwnerOpenIds = new Set<string>();             /** 经一次性配对码自动绑定的主人 open_id 集合 */
+  /** `${appId}::${chatId}` -> 持久化归档桶线索（跨冷重启保持 Friend_* / 群聊归档桶一致）。 */
+  private readonly persistedChatBuckets = new Map<
+    string,
+    {
+      readonly senderOpenId: string;    /** 最近入站发送者飞书 open_id */
+      readonly botId: string;           /** 所属前台机器人 ID */
+      readonly chatType: string;        /** 聊天场景类型（p2p / group） */
+      readonly isOwner: boolean;        /** 是否命中老板身份 */
+      readonly updatedAt: number;       /** 最近更新毫秒时间戳 */
+    }
+  >();
   /** `${appId}::${chatId}` -> 正在运行中的活跃聊天句柄映射。 */
   private readonly activeChatRuns = new Map<string, FeishuActiveRunEntry>();
   /** `${appId}::${messageId}` -> 正在运行中的入站消息句柄映射。 */
@@ -1541,10 +1560,12 @@ export class FeishuService extends cordis.Service {
 
     const runtimeDir = ctx.resources.getRuntimeDir('channels/feishu');
     this.sessionStorePath = path.join(runtimeDir, CHAT_SESSIONS_FILE_NAME);
+    this.chatBucketsStorePath = path.join(runtimeDir, CHAT_BUCKETS_FILE_NAME);
     this.pairedOwnersStorePath = path.join(runtimeDir, PAIRED_OWNERS_FILE_NAME);
     this.loadPersistedPairedOwners();
     this.syncAllOpenIdSets();
     this.loadPersistedChatSessions();
+    this.loadPersistedChatBuckets();
     this.startDedupSweepTimer();
     this.registerFeishuTools();
 
@@ -2208,6 +2229,7 @@ export class FeishuService extends cordis.Service {
           sessionId: sessionIdCheck.value,
           rawPath: rawFilePath,
           rawWorkspace: workspaceCheck.value,
+          isBossAdmin: true,
         });
         const safeFileName = buildSafeSendDisplayFileName(fileNameCheck.value, resolvedFile.realPath);
         const fileBuffer = fs.readFileSync(resolvedFile.realPath);
@@ -2281,6 +2303,7 @@ export class FeishuService extends cordis.Service {
     this.activeRunsByMessageId.clear();
     this.sessionOwnerMap.clear();
     this.recentSenders.clear();
+    this.persistedChatBuckets.clear();
     await this.disconnect();
     this.inFlightMessageIds.clear();
   }
@@ -2334,6 +2357,16 @@ export class FeishuService extends cordis.Service {
       }
       this.recentSenders.delete(oldestKey);
     }
+
+    this.recordPersistedChatBucket({
+      appId: input.appId,
+      chatId: input.chatId,
+      botId: input.botId,
+      senderOpenId: input.senderOpenId,
+      chatType: input.chatType,
+      isOwner: input.isOwner,
+      updatedAt: input.lastSeenAt,
+    });
   }
 
   /**
@@ -3475,8 +3508,9 @@ export class FeishuService extends cordis.Service {
       appRuntime = this.getPrimaryAppRuntime();
     }
     const fallbackBotId = this.resolveTargetBotId(appRuntime);
+    const shortHash = crypto.createHash('sha1').update(cleanChatId).digest('hex').slice(0, 8);
 
-    //M 1. 优先从最近入站发送者 LRU 反查同 (appId, chatId) 或同 chatId 记录，确保与入站日记同桶落盘。
+    //M 0. 先查找最近发送者 LRU 与持久化 chat-buckets 映射，并优先识别群聊（群聊独立归档至 group_<hash>，绝不污染单人私聊目录）。
     const recentList = Array.from(this.recentSenders.values()).reverse();
     let matchedSender: FeishuRecentSenderRecord | undefined;
     if (cleanAppId.length > 0) {
@@ -3485,6 +3519,32 @@ export class FeishuService extends cordis.Service {
     if (matchedSender === undefined) {
       matchedSender = recentList.find((item) => item.chatId === cleanChatId);
     }
+
+    let persistedBucket = this.persistedChatBuckets.get(buildAppChatKey(cleanAppId, cleanChatId));
+    if (persistedBucket === undefined) {
+      persistedBucket = this.persistedChatBuckets.get(cleanChatId);
+    }
+    if (persistedBucket === undefined) {
+      const suffix = `${APP_KEY_SEPARATOR}${cleanChatId}`;
+      for (const [bucketKey, bucketVal] of this.persistedChatBuckets.entries()) {
+        if (bucketKey.endsWith(suffix)) {
+          persistedBucket = bucketVal;
+          break;
+        }
+      }
+    }
+
+    const knownChatType = (
+      this.chatTypeByChat.get(cleanChatId)
+      || persistedBucket?.chatType
+      || matchedSender?.chatType
+      || ''
+    )
+      .trim()
+      .toLowerCase();
+    if (knownChatType === 'group') return `group_${shortHash}`;
+
+    //M 1. 优先从最近入站发送者 LRU 反查同 (appId, chatId) 或同 chatId 记录，确保与入站日记同桶落盘。
     if (matchedSender !== undefined) {
       const isOwner =
         matchedSender.isOwner
@@ -3494,6 +3554,19 @@ export class FeishuService extends cordis.Service {
         isOwner,
         botId: matchedSender.botId || fallbackBotId,
         senderOpenId: matchedSender.senderOpenId,
+      });
+    }
+
+    //M 1.5 冷重启后从持久化 chat-buckets.json 还原 `(appId, chatId) -> (senderOpenId, botId)`，确保 Friend_* 不断档。
+    if (persistedBucket !== undefined && persistedBucket.senderOpenId.length > 0) {
+      const isOwner =
+        persistedBucket.isOwner
+        || this.isKnownOwnerOpenId(persistedBucket.senderOpenId)
+        || (appRuntime?.ownerOpenIdSet.has(persistedBucket.senderOpenId) ?? false);
+      return this.resolveFeishuPersonFolder({
+        isOwner,
+        botId: persistedBucket.botId || fallbackBotId,
+        senderOpenId: persistedBucket.senderOpenId,
       });
     }
 
@@ -3522,6 +3595,11 @@ export class FeishuService extends cordis.Service {
 
       const liveSession = this.ctx.get('sessions')?.get(resolvedSessionId);
       if (liveSession !== undefined) {
+        const liveBotId = liveSession.getMeta<string>('botId');
+        let effectiveBotId = fallbackBotId;
+        if (typeof liveBotId === 'string' && liveBotId.trim().length > 0) {
+          effectiveBotId = liveBotId.trim();
+        }
         for (let idx = liveSession.messages.length - 1; idx >= 0; idx -= 1) {
           const msg = liveSession.messages[idx];
           if (msg.role !== 'user') {
@@ -3535,7 +3613,7 @@ export class FeishuService extends cordis.Service {
                 || (appRuntime?.ownerOpenIdSet.has(openId) ?? false);
               return this.resolveFeishuPersonFolder({
                 isOwner,
-                botId: fallbackBotId,
+                botId: effectiveBotId,
                 senderOpenId: openId,
               });
             }
@@ -3557,7 +3635,6 @@ export class FeishuService extends cordis.Service {
     }
 
     //M 4. 无历史入站记录的全新 chatId：使用稳定短哈希兜底分桶。
-    const shortHash = crypto.createHash('sha1').update(cleanChatId).digest('hex').slice(0, 8);
     return `chat_${shortHash}`;
   }
 
@@ -4313,6 +4390,144 @@ export class FeishuService extends cordis.Service {
   }
 
   /**
+   * 从磁盘加载持久化的聊天归档桶元数据（`<dataDir>/channels/feishu/chat-buckets.json`），
+   * 确保冷重启后对已知好友或群聊的主动发送仍落盘到正确归档目录。
+   */
+  private loadPersistedChatBuckets(): void {
+    if (!fs.existsSync(this.chatBucketsStorePath)) return;
+
+    try {
+      const rawText = fs.readFileSync(this.chatBucketsStorePath, 'utf8');
+      const parsed: unknown = JSON.parse(rawText);
+      if (!checks.isRecord(parsed)) return;
+
+      for (const [rawKey, rawVal] of Object.entries(parsed)) {
+        if (checks.RESERVED_PROTO_KEYS.has(rawKey) || rawKey.trim().length === 0 || !checks.isRecord(rawVal)) {
+          continue;
+        }
+        let senderOpenId = '';
+        if (typeof rawVal.senderOpenId === 'string') {
+          senderOpenId = rawVal.senderOpenId.trim();
+        }
+        let botId = '';
+        if (typeof rawVal.botId === 'string') {
+          botId = rawVal.botId.trim();
+        }
+        let chatType = '';
+        if (typeof rawVal.chatType === 'string') {
+          chatType = rawVal.chatType.trim().toLowerCase();
+        }
+        const isOwner = rawVal.isOwner === true;
+        let updatedAt = 0;
+        if (typeof rawVal.updatedAt === 'number' && Number.isFinite(rawVal.updatedAt)) {
+          updatedAt = rawVal.updatedAt;
+        }
+        if (senderOpenId.length === 0 && chatType !== 'group') {
+          continue;
+        }
+        const cleanKey = rawKey.trim();
+        this.persistedChatBuckets.set(cleanKey, {
+          senderOpenId,
+          botId,
+          chatType,
+          isOwner,
+          updatedAt,
+        });
+        const parsedKey = parsePersistedSessionKey(cleanKey);
+        if (parsedKey.chatId.length > 0 && chatType.length > 0) {
+          this.chatTypeByChat.set(parsedKey.chatId, chatType);
+        }
+      }
+    } catch (error: unknown) {
+      this.logSafeError('读取飞书持久化聊天归档桶映射失败，降级为空映射', error);
+    }
+  }
+
+  /**
+   * 记录并按需原子落盘 `(appId, chatId) -> (senderOpenId, botId, chatType, isOwner)` 元数据。
+   * 仅当元数据较上次持久化记录发生变化时写盘，避免热路径额外磁盘 I/O。
+   * @param input 聊天归档归属线索单对象入参（`#783`）。
+   */
+  private recordPersistedChatBucket(input: {
+    readonly appId: string;           /** 所属飞书应用 ID */
+    readonly chatId: string;          /** 目标飞书聊天 ID */
+    readonly botId: string;           /** 绑定的目标前台机器人 ID */
+    readonly senderOpenId: string;    /** 最近入站发送者飞书 open_id */
+    readonly chatType: string;        /** 聊天场景类型（p2p / group） */
+    readonly isOwner: boolean;        /** 是否命中老板身份 */
+    readonly updatedAt: number;       /** 最近更新毫秒时间戳 */
+  }): void {
+    const cleanChatId = input.chatId.trim();
+    if (cleanChatId.length === 0) return;
+
+    const cleanChatType = input.chatType.trim().toLowerCase();
+    const cleanSenderOpenId = input.senderOpenId.trim();
+    if (cleanSenderOpenId.length === 0 && cleanChatType !== 'group') return;
+
+    const bucketKey = buildAppChatKey(input.appId.trim(), cleanChatId);
+    const prev = this.persistedChatBuckets.get(bucketKey);
+    let storedSenderOpenId = cleanSenderOpenId;
+    let storedIsOwner = input.isOwner;
+    if (cleanChatType === 'group') {
+      storedSenderOpenId = '';
+      storedIsOwner = false;
+    }
+    const nextEntry = {
+      senderOpenId: storedSenderOpenId,
+      botId: input.botId.trim(),
+      chatType: cleanChatType,
+      isOwner: storedIsOwner,
+      updatedAt: input.updatedAt,
+    };
+    if (
+      prev !== undefined
+      && prev.senderOpenId === nextEntry.senderOpenId
+      && prev.botId === nextEntry.botId
+      && prev.chatType === nextEntry.chatType
+      && prev.isOwner === nextEntry.isOwner
+    ) {
+      return;
+    }
+    if (this.persistedChatBuckets.has(bucketKey)) {
+      this.persistedChatBuckets.delete(bucketKey);
+    }
+    this.persistedChatBuckets.set(bucketKey, nextEntry);
+    while (this.persistedChatBuckets.size > MAX_PERSISTED_CHAT_BUCKETS) {
+      const oldestKey = this.persistedChatBuckets.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      this.persistedChatBuckets.delete(oldestKey);
+    }
+    this.persistChatBuckets();
+  }
+
+  /**
+   * 原子落盘聊天归档桶映射表（临时文件 + rename，0o600 权限）。
+   */
+  private persistChatBuckets(): void {
+    const serializedObj: Record<string, unknown> = {};
+    for (const [storageKey, entry] of this.persistedChatBuckets.entries()) {
+      serializedObj[storageKey] = entry;
+    }
+
+    const dir = path.dirname(this.chatBucketsStorePath);
+    fs.mkdirSync(dir, { recursive: true });
+    const suffix = `${String(process.pid)}_${String(Date.now())}_${crypto.randomBytes(4).toString('hex')}`;
+    const tmpPath = `${this.chatBucketsStorePath}.tmp.${suffix}`;
+
+    try {
+      fs.writeFileSync(tmpPath, JSON.stringify(serializedObj, null, 2), { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmpPath, this.chatBucketsStorePath);
+    } catch (error: unknown) {
+      if (fs.existsSync(tmpPath)) {
+        fs.rmSync(tmpPath, { force: true });
+      }
+      this.logSafeError('保存飞书聊天归档桶映射文件失败', error);
+    }
+  }
+
+  /**
    * 判断当前应用是否有权承接旧单应用遗留的裸 `chatId` 持久化映射（仅单应用或主应用可承接）。
    * @param appId 飞书应用 ID。
    * @returns 允许承接旧裸键返回 true。
@@ -4545,13 +4760,14 @@ export class FeishuService extends cordis.Service {
         sessionKinds: FEISHU_TOOL_SESSION_KINDS,
         /** 校验调用者安全权限并执行飞书消息撤回。 */
         run: async (args, session) => {
-          await this.assertSessionAuthorizedForFeishuTool(session);
+          const toolAuth = await this.assertSessionAuthorizedForFeishuTool(session);
           if (typeof args.messageId !== 'string' || args.messageId.trim().length === 0) {
             throw new Error('feishu_recall 要求非空字符串参数 messageId');
           }
           const target = await this.resolveTargetChatForSessionTool({
             session,
             explicitChatId: args.chatId,
+            allowCrossChat: toolAuth.isBossAdmin,
           });
           const recalled = await this.recallMessage({
             appId: target.appId,
@@ -4606,15 +4822,17 @@ export class FeishuService extends cordis.Service {
         sessionKinds: FEISHU_TOOL_SESSION_KINDS,
         /** 执行 SEC-01 + SEC-03 + SEC-05 三重安全校验后上传并发送文件至飞书会话。 */
         run: async (args, session) => {
-          await this.assertSessionAuthorizedForFeishuTool(session);
+          const toolAuth = await this.assertSessionAuthorizedForFeishuTool(session);
           const resolvedFile = await this.resolveSafeSendFilePath({
             session,
             rawPath: args.path,
             rawWorkspace: args.workspace,
+            isBossAdmin: toolAuth.isBossAdmin,
           });
           const target = await this.resolveTargetChatForSessionTool({
             session,
             explicitChatId: args.chatId,
+            allowCrossChat: toolAuth.isBossAdmin,
           });
           if (target.chatId.length === 0) {
             throw new Error('feishu_send_file 无法定位目标飞书聊天 chatId');
@@ -4642,6 +4860,13 @@ export class FeishuService extends cordis.Service {
             fileName: safeFileName,
             buffer: fileBuffer,
           });
+          this.appendProactiveChatTranscript({
+            kind: 'send-file',
+            appId: sendResult.appId ?? target.appId,
+            chatId: sendResult.chatId,
+            sessionId: target.sessionId,
+            fileName: safeFileName,
+          });
           return JSON.stringify({
             ok: true,
             appId: sendResult.appId,
@@ -4658,15 +4883,30 @@ export class FeishuService extends cordis.Service {
   }
 
   /**
-   * 校验当前会话是否有权调用飞书出站敏感工具（`SEC-01`：严禁未认证或非主人飞书访客越权外发文件/撤回消息）。
+   * 校验当前会话是否有权调用飞书出站敏感工具（`SEC-01` fail-closed：必须持有 `boss_admin` 或已认主飞书主人的正向身份证明，
+   * 严禁未认证会话、Web `member` 成员会话、远端友机 `ses_peer_*` 会话或非主人飞书访客越权外发文件/撤回消息）。
    * @param session 当前运行中的会话实例。
+   * @returns 核验通过后的权限标志（区分 `boss_admin` 与飞书主人会话）。
    */
-  private async assertSessionAuthorizedForFeishuTool(session: Session): Promise<void> {
+  private async assertSessionAuthorizedForFeishuTool(
+    session: Session,
+  ): Promise<{ readonly isBossAdmin: boolean; readonly isFeishuOwner: boolean }> {
     const sid = session.row.id;
+    if (sid.startsWith('ses_peer_')) {
+      throw new security.SecurityError('SEC-01', 403, '远端友机隔离会话禁止调用飞书外发工具');
+    }
+
+    const turnPolicy = session.getMeta<unknown>('turnPolicy');
+    if (checks.isRecord(turnPolicy) && turnPolicy.role === 'guest') {
+      throw new security.SecurityError('SEC-01', 403, '访客策略会话禁止调用飞书外发工具');
+    }
+
     const trackedOwner = this.sessionOwnerMap.get(sid);
     if (trackedOwner === false) {
       throw new security.SecurityError('SEC-01', 403, '仅受控主人（owner）身份会话允许调用飞书外发工具');
     }
+
+    let isFeishuOwner = trackedOwner === true;
 
     //M 检查最近入站 user 消息的发送方标识：若源自 `feishu:<openId>` 必须核验是否命中老板身份名单。
     for (let idx = session.messages.length - 1; idx >= 0; idx -= 1) {
@@ -4679,19 +4919,28 @@ export class FeishuService extends cordis.Service {
         if (!this.isKnownOwnerOpenId(openId)) {
           throw new security.SecurityError('SEC-01', 403, '非主人身份的飞书访客禁止调用飞书文件发送或撤回工具');
         }
-        return;
+        isFeishuOwner = true;
       }
       break;
     }
 
-    const isFeishuId = sid.startsWith('ses_feishu_') || sid.startsWith('feishu_');
-    if (isFeishuId && trackedOwner !== true) {
+    let isBossAdmin = session.getMeta<string>('ownerRole') === 'boss_admin';
+    if (!isBossAdmin && !isFeishuOwner) {
       const stored = await this.ctx.bots.getSession(sid);
+      if (stored?.meta?.ownerRole === 'boss_admin') {
+        isBossAdmin = true;
+      }
       const originId = stored?.originSessionId ?? '';
-      if (originId.length > 0 && this.sessionOwnerMap.get(originId) === true) return;
-
-      throw new security.SecurityError('SEC-01', 403, '未完成主人身份核验的飞书会话禁止调用飞书外发工具');
+      if (!isFeishuOwner && originId.length > 0 && this.sessionOwnerMap.get(originId) === true) {
+        isFeishuOwner = true;
+      }
     }
+
+    if (!isBossAdmin && !isFeishuOwner) {
+      throw new security.SecurityError('SEC-01', 403, '仅管理员（boss_admin）或已认主飞书主人会话允许调用飞书外发工具');
+    }
+
+    return { isBossAdmin, isFeishuOwner };
   }
 
   /**
@@ -4718,6 +4967,7 @@ export class FeishuService extends cordis.Service {
   private async resolveTargetChatForSessionTool(input: {
     readonly session: Session;            /** 当前会话实例 */
     readonly explicitChatId?: unknown;    /** 可选工具传入的显式 chatId */
+    readonly allowCrossChat?: boolean;    /** 是否允许 boss_admin 跨当前会话指定目标 chatId */
   }): Promise<{ readonly sessionId: string; readonly chatId: string; readonly appId?: string }> {
     let resolvedSessionId = input.session.row.id;
     let chatId = this.sessionToChat.get(resolvedSessionId) ?? '';
@@ -4736,12 +4986,16 @@ export class FeishuService extends cordis.Service {
       }
     }
 
+    const boundChatId = chatId;
     if (input.explicitChatId !== undefined && input.explicitChatId !== null) {
       if (typeof input.explicitChatId !== 'string') {
         throw new Error('参数 chatId 必须为字符串');
       }
       const trimmedChat = input.explicitChatId.trim();
       if (trimmedChat.length > 0) {
+        if (input.allowCrossChat !== true && (boundChatId.length === 0 || trimmedChat !== boundChatId)) {
+          throw new security.SecurityError('SEC-01', 403, '非管理员会话禁止跨聊天指定目标 chatId');
+        }
         chatId = trimmedChat;
       }
     }
@@ -4755,7 +5009,8 @@ export class FeishuService extends cordis.Service {
 
   /**
    * 依据 `SEC-03` 工作区/受控 `dataDir` 安全子目录沙箱与 `SEC-05` 32MB 体积上限解析待发送本地文件路径。
-   * 严禁任何 `..`、绝对路径、盘符、符号链接逃逸，以及越权读取 `config.yaml` / `data/*.db` 等系统敏感文件。
+   * 严禁任何 `..`、绝对路径、盘符、符号链接逃逸，以及越权读取 `config.yaml` / `data/*.db` 等系统敏感文件；
+   * 非 `boss_admin` 会话严格受 `ownerAllowedWorkspaces` 与当前会话绑定工作区约束，禁止访问 `dataDir` 分支。
    * @param input 当前会话、相对路径入参与可选工作区覆盖参数。
    * @returns 经 `realpathSync` 与 `SEC-05` 校验通过的真实文件绝对路径及字节大小。
    */
@@ -4764,6 +5019,7 @@ export class FeishuService extends cordis.Service {
     readonly sessionId?: string;         /** 可选会话 ID（HTTP 路由调用时用于反查绑定工作区） */
     readonly rawPath: unknown;           /** 待校验路径参数 */
     readonly rawWorkspace?: unknown;     /** 可选显式工作区名 */
+    readonly isBossAdmin?: boolean;      /** 是否已核验为 boss_admin（仅管理员允许 dataDir 与跨工作区） */
   }): Promise<{ readonly realPath: string; readonly sizeBytes: number }> {
     if (typeof input.rawPath !== 'string') {
       throw new security.SecurityError('SEC-03', 400, '参数 path 必须为字符串');
@@ -4791,16 +5047,57 @@ export class FeishuService extends cordis.Service {
       }
     }
 
+    const allowDataDir = input.isBossAdmin === true;
+    let allowedWorkspaces: readonly string[] | undefined;
+    if (input.session !== undefined) {
+      allowedWorkspaces = this.ctx.bots.getSessionAllowedWorkspaces(input.session.row.id);
+    }
+
+    let sessionBoundWorkspace = 'default';
+    const liveWs = input.session?.getMeta('workspace');
+    if (typeof liveWs === 'string' && liveWs.trim().length > 0) {
+      sessionBoundWorkspace = liveWs.trim();
+    }
+    const lookupSessionId = input.session?.row.id ?? input.sessionId?.trim() ?? '';
+    if (sessionBoundWorkspace === 'default' && lookupSessionId.length > 0) {
+      const storedSession = await this.ctx.bots.getSession(lookupSessionId);
+      if (storedSession !== undefined && storedSession.workspace.trim().length > 0) {
+        sessionBoundWorkspace = storedSession.workspace.trim();
+      }
+    }
+
+    const assertWorkspaceAllowedForSession = (targetWorkspace: string): void => {
+      if (allowDataDir || input.session === undefined) return;
+
+      if (allowedWorkspaces !== undefined && allowedWorkspaces.length > 0) {
+        if (!allowedWorkspaces.includes(targetWorkspace)) {
+          throw new security.SecurityError('SEC-01', 403, `当前会话无权访问未授权工作区：${targetWorkspace}`);
+        }
+        return;
+      }
+      if (targetWorkspace !== sessionBoundWorkspace) {
+        throw new security.SecurityError(
+          'SEC-01',
+          403,
+          `非管理员会话仅允许访问当前绑定工作区（${sessionBoundWorkspace}），禁止跨区读取：${targetWorkspace}`,
+        );
+      }
+    };
+
     const workspacesSvc = this.ctx.get('workspaces');
     let realTargetPath: string | undefined;
 
-    //M 分支 1：显式请求 `dataDir` 沙箱时仅限安全输出/媒体子目录（严防 config.yaml 与 db 外泄）。
+    //M 分支 1：显式请求 `dataDir` 沙箱仅允许 boss_admin 调用，且仍限安全输出/媒体子目录（严防 config.yaml 与 db 外泄）。
     if (explicitWorkspace === 'dataDir' || explicitWorkspace === '__dataDir__') {
+      if (!allowDataDir) {
+        throw new security.SecurityError('SEC-01', 403, '非管理员会话禁止通过 dataDir 外发系统数据目录文件');
+      }
       realTargetPath = this.resolveSafeDataSubdirFilePath(candidatePath);
     }
 
-    //M 分支 2：显式指定了已登记工作区，或优先在当前会话绑定工作区内通过 `SEC-03` 校验解析。
+    //M 分支 2：显式指定了已登记工作区，必须通过会话工作区边界校验后再执行 `SEC-03` 路径解析。
     if (realTargetPath === undefined && explicitWorkspace !== undefined && workspacesSvc !== undefined) {
+      assertWorkspaceAllowedForSession(explicitWorkspace);
       const wsInfo = workspacesSvc.getWorkspace(explicitWorkspace);
       if (wsInfo === undefined) {
         throw new security.SecurityError('SEC-03', 404, `未登记的工作区：${explicitWorkspace}`);
@@ -4809,18 +5106,8 @@ export class FeishuService extends cordis.Service {
     }
 
     if (realTargetPath === undefined && explicitWorkspace === undefined) {
-      let wsName = 'default';
-      const liveWs = input.session?.getMeta('workspace');
-      if (typeof liveWs === 'string' && liveWs.trim().length > 0) {
-        wsName = liveWs.trim();
-      }
-      const lookupSessionId = input.session?.row.id ?? input.sessionId?.trim() ?? '';
-      if (wsName === 'default' && lookupSessionId.length > 0) {
-        const storedSession = await this.ctx.bots.getSession(lookupSessionId);
-        if (storedSession !== undefined && storedSession.workspace.trim().length > 0) {
-          wsName = storedSession.workspace.trim();
-        }
-      }
+      const wsName = sessionBoundWorkspace;
+      assertWorkspaceAllowedForSession(wsName);
 
       if (workspacesSvc !== undefined) {
         const wsInfo = workspacesSvc.getWorkspace(wsName) ?? workspacesSvc.getWorkspace('default');
@@ -4828,8 +5115,8 @@ export class FeishuService extends cordis.Service {
           try {
             realTargetPath = security.resolveSafeWorkspacePath(wsInfo.root, candidatePath);
           } catch (wsErr: unknown) {
-            //G 若工作区内不存在该文件且路径前缀命中安全 dataDir 运行输出目录，再尝试安全 dataDir 子目录解析。
-            if (wsErr instanceof security.SecurityError && wsErr.statusCode === 404) {
+            //G 仅 boss_admin 允许在工作区未命中且前缀属于白名单运行目录时回落至安全 dataDir 子目录。
+            if (allowDataDir && wsErr instanceof security.SecurityError && wsErr.statusCode === 404) {
               const firstSeg = segments[0]?.toLowerCase() ?? '';
               if (SAFE_FEISHU_SEND_DATA_SUBDIRS.has(firstSeg)) {
                 realTargetPath = this.resolveSafeDataSubdirFilePath(candidatePath);
@@ -4842,7 +5129,7 @@ export class FeishuService extends cordis.Service {
         }
       }
 
-      if (realTargetPath === undefined) {
+      if (realTargetPath === undefined && allowDataDir) {
         realTargetPath = this.resolveSafeDataSubdirFilePath(candidatePath);
       }
     }

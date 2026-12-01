@@ -789,6 +789,10 @@ export class HubService {
     }
 
     const botBinding = this.resolveTargetBotBinding(input.targetBotId, input.targetBotName);
+    this.assertNoPeerSessionCollision({
+      nodeId,
+      targetBotId: botBinding.targetBotId,
+    });
 
     let workerId = `peer-${nodeId}`;
     if (botBinding.targetBotId !== undefined) {
@@ -1044,6 +1048,11 @@ export class HubService {
       effectiveTargetBotId = overrideBinding.targetBotId;
       effectiveTargetBotName = overrideBinding.targetBotName;
       if (effectiveTargetBotId !== undefined) {
+        this.assertNoPeerSessionCollision({
+          nodeId,
+          targetBotId: effectiveTargetBotId,
+          excludeNodeId: nodeId,
+        });
         const updatedNode: PeerNodeRecord = {
           ...node,
           targetBotId: effectiveTargetBotId,
@@ -1401,32 +1410,78 @@ export class HubService {
   }
 
   /**
-   * 依据 Mode A 隔离会话 ID（`ses_peer_<targetBotId>_<nodeId>`）反向查找匹配的活跃友机节点记录。
+   * 校验候选 `(nodeId, targetBotId)` 生成的 Mode A / 传统隔离会话 ID 是否与任何其他未吊销（active / paused）节点冲突。
+   * 彻底防止含下划线 ID（如 `sales` + `vip_alice` 与 `sales_vip` + `alice`）或 Mode A 与传统 `chat_in` 跨好友串会话。
+   * @param input 候选节点 ID、可选目标机器人 ID 与可选排除自身节点 ID（单对象入参 `#783`）。
+   */
+  private assertNoPeerSessionCollision(input: {
+    readonly nodeId: string;            /** 候选友机节点唯一 ID */
+    readonly targetBotId?: string;      /** 可选绑定的目标机器人 ID */
+    readonly excludeNodeId?: string;    /** 可选重绑定场景下排除检查的自身节点 ID */
+  }): void {
+    const candidateSids = new Set<string>([`ses_peer_${input.nodeId}`]);
+    if (input.targetBotId !== undefined && input.targetBotId.trim().length > 0) {
+      candidateSids.add(buildModeAPeerSessionId(input.targetBotId, input.nodeId));
+    }
+
+    for (const existing of this.nodesById.values()) {
+      if (existing.status === 'revoked') {
+        continue;
+      }
+      if (input.excludeNodeId !== undefined && existing.nodeId === input.excludeNodeId) {
+        continue;
+      }
+      const existingSids: string[] = [`ses_peer_${existing.nodeId}`];
+      if (existing.targetBotId !== undefined && existing.targetBotId.trim().length > 0) {
+        existingSids.push(buildModeAPeerSessionId(existing.targetBotId, existing.nodeId));
+      }
+      for (const existingSid of existingSids) {
+        if (candidateSids.has(existingSid)) {
+          throw new typesMod.PeerNodeError(
+            409,
+            'PEER_SESSION_COLLISION',
+            `节点 ${input.nodeId} 的隔离会话 ID（${existingSid}）与现有节点 ${existing.nodeId} 冲突，请更换节点 ID 或目标机器人`,
+          );
+        }
+      }
+    }
+  }
+
+  /**
+   * 依据 Mode A 隔离会话 ID（`ses_peer_<targetBotId>_<nodeId>`）反向查找匹配的唯一活跃友机节点记录；
+   * 若匹配超过 1 个节点则严格 fail-closed 返回 undefined，杜绝跨好友错发。
    * @param sessionId 会话 ID。
    * @param botId 可选当前会话绑定的机器人 ID。
-   * @returns 匹配的活跃节点记录或 undefined。
+   * @returns 唯一匹配的活跃节点记录或 undefined。
    */
   resolveNodeForPeerSession(sessionId: string, botId?: string): PeerNodeRecord | undefined {
     const cleanSid = sessionId.trim();
     if (!cleanSid.startsWith('ses_peer_')) return undefined;
 
+    const cleanBotId = botId?.trim() ?? '';
+    const matches: PeerNodeRecord[] = [];
     for (const node of this.nodesById.values()) {
       if (node.status !== 'active') {
         continue;
       }
-      if (node.targetBotId !== undefined && buildModeAPeerSessionId(node.targetBotId, node.nodeId) === cleanSid) {
-        return node;
+      if (node.targetBotId !== undefined) {
+        if (buildModeAPeerSessionId(node.targetBotId, node.nodeId) === cleanSid) {
+          matches.push(node);
+        }
+        continue;
       }
-      if (
-        botId !== undefined
-        && botId.trim().length > 0
-        && (node.targetBotId === undefined || node.targetBotId === botId.trim())
-        && buildModeAPeerSessionId(botId.trim(), node.nodeId) === cleanSid
-      ) {
-        return node;
+      if (cleanBotId.length > 0 && buildModeAPeerSessionId(cleanBotId, node.nodeId) === cleanSid) {
+        matches.push(node);
       }
     }
-    return undefined;
+    if (matches.length !== 1) {
+      if (matches.length > 1) {
+        const matchedIds = matches.map((m) => m.nodeId).join(', ');
+        console.error(`[peer-node] 会话 ${cleanSid} 命中多个活跃友机节点（${matchedIds}），已按 fail-closed 阻断转发`);
+      }
+      return undefined;
+    }
+    return matches[0];
   }
 
   /**
@@ -1943,10 +1998,14 @@ export class HubService {
 
     const relaySvc = this.ctx.get('relay');
     if (relaySvc !== undefined) {
+      let chatInSessionId = `ses_peer_${node.nodeId}`;
+      if (node.targetBotId !== undefined && node.targetBotId.trim().length > 0) {
+        chatInSessionId = buildModeAPeerSessionId(node.targetBotId, node.nodeId);
+      }
       await relaySvc.enqueueInbound({
         toWorker: node.workerId,
         fromWorker: `peer:${node.nodeId}`,
-        sessionId: `ses_peer_${node.nodeId}`,
+        sessionId: chatInSessionId,
         text: cleanText,
         direction: 'inbound',
         createdAt: ts,

@@ -2914,6 +2914,7 @@ export class RelayService extends cordis.Service {
         ) {
           this.assertWorkerIdentityMatchesToken(authCtx, fromWorker.trim());
         }
+        this.assertNotReservedChannelFromWorker(authCtx, fromWorker);
         const enqueued = await this.enqueueInbound({
           toWorker: body.toWorker as string,
           fromWorker,
@@ -2991,6 +2992,7 @@ export class RelayService extends cordis.Service {
         const body = this.requireJsonBody(req.body);
         const fromWorker = parseRequiredIdentifier(body.fromWorker, 'fromWorker');
         this.assertWorkerIdentityMatchesToken(authCtx, fromWorker);
+        this.assertNotReservedChannelFromWorker(authCtx, fromWorker);
         const peerMsg = await this.peerSend({
           fromWorker,
           toWorker: body.toWorker as string,
@@ -4534,6 +4536,25 @@ export class RelayService extends cordis.Service {
         'SEC-01',
         403,
         `令牌越权拦截：节点 ${targetWorkerId} 已配置专属绑定令牌，禁止使用共享 worker_token 冒充操作`,
+      );
+    }
+  }
+
+  /**
+   * 禁止非 `boss_admin` 调用方伪造内部渠道保留前缀 `peer:` 或 `feishu:` 作为 `fromWorker`（SEC-01）。
+   * @param authCtx 已核验的鉴权上下文。
+   * @param fromWorker 拟写入的来源发送方标识。
+   */
+  private assertNotReservedChannelFromWorker(authCtx: RelayAuthContext, fromWorker: string | undefined): void {
+    if (authCtx.role === 'boss_admin') return;
+    if (typeof fromWorker !== 'string') return;
+
+    const trimmed = fromWorker.trim();
+    if (/^(?:peer|feishu):/iu.test(trimmed)) {
+      throw new security.SecurityError(
+        'SEC-01',
+        403,
+        'fromWorker 前缀 peer:/feishu: 为内部渠道保留，禁止非管理员伪造投递',
       );
     }
   }

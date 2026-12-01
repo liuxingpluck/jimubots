@@ -1,8 +1,8 @@
 /**
  * JimuBots macOS 便携版与 `.app` 产物干净组装脚本（供 macOS CI Runner 或本地 macOS 打包调用）：
  * 1. 组装完全干净的便携目录（`runtime/jimubots-server` + `web/checklist/knowledge/playground` + `docs/architecture-map.html`）；
- * 2. 创建零本地密钥的 `jimubotsData/`，严格仅包含 `config.example.yaml` 模板；
- * 3. 可选将构建出的 `*.app` 同步入包，并向 `*.app/Contents/Resources/runtime/` 注入后端与静态资源；
+ * 2. 创建零本地密钥的 `jimubotsData/`，预置 `config.example.yaml` 模板与同源干净 `config.yaml`（零命令行开箱即用）；
+ * 3. 复制 `web/public/SKILL.md` 至发行包根目录，可选将构建出的 `*.app` 同步入包并向 `*.app/Contents/Resources/runtime/` 注入后端、静态资源与配置模板；
  * 4. 在 macOS 上自动执行 `chmod +x` 可执行权限校验与无头 `./jimubots-server version` 冒烟验证。
  *
  * 用法：
@@ -54,6 +54,7 @@ export interface PackageMacResult {
   readonly stagedStaticDirs: readonly StagedStaticSummary[];/** 已组装的静态前端目录清单 */
   readonly skippedStaticDirs: readonly string[];            /** 跳过的缺失静态目录名 */
   readonly docsCopied: boolean;                             /** 是否同步 docs/architecture-map.html */
+  readonly skillMdCopied: boolean;                          /** 是否同步根级 SKILL.md */
   readonly appBundleCopiedPath?: string;                    /** 若传入 .app，记录落盘路径 */
   readonly dataDirEntries: readonly string[];               /** 校验后的 jimubotsData/ 条目清单 */
   readonly readmePath: string;                              /** 首次运行说明 README-macOS.txt 路径 */
@@ -247,31 +248,37 @@ function getDirectoryStats(dirPath: string): { readonly fileCount: number; reado
 }
 
 /**
- * 校验打包产物中的 `jimubotsData/` 严格仅含 `config.example.yaml`，零本地密钥、数据库或日志泄露。
+ * 校验打包产物中的 `jimubotsData/` 严格仅含 `config.example.yaml` 与同源干净 `config.yaml`，
+ * 零本地密钥、数据库或日志泄露，同时保障零命令行首次启动即加载全量内置插件与 `peer-node`。
  * @param dataDir 暂存包内的 `jimubotsData` 目录路径。
- * @returns 目录内的条目列表（严格为 `['config.example.yaml']`）。
+ * @returns 目录内的条目列表（严格为 `['config.example.yaml', 'config.yaml']`）。
  */
 export function verifyCleanMacDataDir(dataDir: string): readonly string[] {
   if (!fs.existsSync(dataDir) || !fs.statSync(dataDir).isDirectory()) {
     throw new Error(`macOS 打包自检失败：缺少 jimubotsData 目录（${dataDir}）`);
   }
   const entries = fs.readdirSync(dataDir).sort();
-  if (entries.length !== 1 || entries[0] !== 'config.example.yaml') {
+  if (entries.length !== 2 || entries[0] !== 'config.example.yaml' || entries[1] !== 'config.yaml') {
     throw new Error(
-      `macOS 打包零泄露门禁失败：jimubotsData 必须仅包含 config.example.yaml，实际为 [${entries.join(', ')}]`,
+      `macOS 打包零泄露门禁失败：jimubotsData 必须仅包含 [config.example.yaml, config.yaml]，实际为 [${entries.join(', ')}]`,
     );
+  }
+  const exampleContent = fs.readFileSync(path.join(dataDir, 'config.example.yaml'), 'utf8');
+  const seededContent = fs.readFileSync(path.join(dataDir, 'config.yaml'), 'utf8');
+  if (seededContent !== exampleContent) {
+    throw new Error('macOS 打包零泄露门禁失败：jimubotsData/config.yaml 必须与零密钥模板 config.example.yaml 完全一致');
   }
   return entries;
 }
 
 /**
- * 生成面向 macOS 测试用户的清晰首次运行说明文档（处理未公证签名 Gatekeeper 提示）。
+ * 生成面向 macOS 便携包用户的清晰首次运行说明文档（处理未公证签名 Gatekeeper 提示）。
  * @param arch 目标 macOS 架构标识。
  * @returns README-macOS.txt 全文。
  */
 export function buildMacFirstRunReadme(arch: MacTargetArch): string {
   return [
-    `JimuBots（积木AI）macOS 预览版使用说明 (${arch})`,
+    `JimuBots（积木AI）macOS 便携版使用说明 (${arch})`,
     '================================================',
     '',
     '一、首次打开解除 macOS 安全隔离提示（未公证预览包必读）',
@@ -282,17 +289,47 @@ export function buildMacFirstRunReadme(arch: MacTargetArch): string {
     '   xattr -cr "积木AI.app"',
     '   xattr -cr ./runtime/jimubots-server',
     '',
-    '二、首次配置（零内置密钥，按需填自己的模型 API Key）',
-    '1. 复制配置模板：',
-    '   cp jimubotsData/config.example.yaml jimubotsData/config.yaml',
-    '2. 启动桌面端：双击「积木AI.app」，或在页面设置中填写模型供应商 API Key。',
+    '二、开箱即用与零命令行接入（已预置零密钥 config.yaml）',
+    '1. 本目录 jimubotsData/config.yaml 已由零密钥模板 config.example.yaml 预置完成，全量插件与 peer-node 默认就绪，无需手动复制。',
+    '2. 启动桌面端：双击「积木AI.app」；如需接入远端友机（Spoke 零命令行），打开界面进入「节点 / 导入」粘贴管理员邀请链接即可。',
     '3. 或无头命令行启动后端：',
     '   ./runtime/jimubots-server serve --data ./jimubotsData --host 127.0.0.1 --port 30186',
     '   启动后浏览器访问：http://127.0.0.1:30186/',
+    '4. 本包根目录附带 SKILL.md（亦可访问 http://127.0.0.1:30186/SKILL.md）供本地外部 Agent 自动控管。',
     '',
     '三、安全说明',
     '- 本发行包不含任何内部配置、API 密钥或本地数据库，所有运行数据均保存在本目录 jimubotsData/ 中。',
     '- 默认仅监听本机回环 127.0.0.1:30186，不对外暴露局域网端口。',
+    '',
+  ].join('\n');
+}
+
+/**
+ * 生成面向 macOS DMG 拖拽安装包的首次运行说明文档（路径严格与 `.app` 安装结构一致）。
+ * @param arch 目标 macOS 架构标识。
+ * @returns DMG 根目录 README-macOS.txt 全文。
+ */
+export function buildMacDmgReadme(arch: MacTargetArch): string {
+  return [
+    `JimuBots（积木AI）macOS DMG 安装说明 (${arch})`,
+    '================================================',
+    '',
+    '一、安装与解除首次打开隔离提示（未公证预览包必读）',
+    '1. 将「积木AI.app」拖入右侧「Applications（应用程序）」文件夹。',
+    '2. 首次启动若提示「无法验证开发者」或「已损坏，无法打开」，任选其一放行：',
+    '   - 方式 A（终端一行命令，推荐）：',
+    '     xattr -cr "/Applications/积木AI.app"',
+    '   - 方式 B（鼠标操作）：在「应用程序」中右键点击「积木AI.app」->「打开」-> 弹窗再次点击「打开」。',
+    '',
+    '二、数据目录与零命令行首次配置',
+    '1. 后端运行时已内置于：/Applications/积木AI.app/Contents/Resources/runtime/',
+    '2. 应用数据与配置保存在：~/Library/Application Support/JimuBots/jimubotsData/',
+    '   （如需参考模板，可查看 /Applications/积木AI.app/Contents/Resources/runtime/config.example.yaml）',
+    '3. 双击启动后，可直接在界面设置中填写模型供应商 API Key，或进入「节点 / 导入」粘贴邀请链接零命令行接入远端 Hub。',
+    '4. 本地外部 Agent 控管接口说明见本 DMG 根目录 SKILL.md 或访问 http://127.0.0.1:30186/SKILL.md。',
+    '',
+    '三、安全说明',
+    '- 本安装包零内置密钥、零历史数据，默认仅监听本机回环 127.0.0.1:30186。',
     '',
   ].join('\n');
 }
@@ -395,11 +432,20 @@ export function stageMacBundle(options: PackageMacCliOptions): PackageMacResult 
     docsCopied = true;
   }
 
-  //G 仅拷贝 config.example.yaml 至 jimubotsData/，并通过门禁确认零本地密钥与数据库混入。
+  //M 同步根级 SKILL.md（与 Windows 发行包对齐，供本地外部 Agent 离线即读）。
+  const sourceSkillMd = path.join(options.repoRoot, 'web', 'public', 'SKILL.md');
+  let skillMdCopied = false;
+  if (fs.existsSync(sourceSkillMd) && fs.statSync(sourceSkillMd).isFile()) {
+    fs.copyFileSync(sourceSkillMd, path.join(options.outDir, 'SKILL.md'));
+    skillMdCopied = true;
+  }
+
+  //G 拷贝零密钥模板 config.example.yaml 并预置同源 config.yaml 至 jimubotsData/，通过门禁确认零泄露且零命令行可用。
   fs.copyFileSync(sourceConfigExample, path.join(dataDir, 'config.example.yaml'));
+  fs.copyFileSync(sourceConfigExample, path.join(dataDir, 'config.yaml'));
   const dataDirEntries = verifyCleanMacDataDir(dataDir);
 
-  //M 若提供了 Tauri 构建出的 *.app 包，则一并复制并将 runtime/ 嵌入 Contents/Resources/runtime/。
+  //M 若提供了 Tauri 构建出的 *.app 包，则一并复制并将 runtime/ 与零密钥配置模板嵌入 Contents/Resources/runtime/。
   let appBundleCopiedPath: string | undefined;
   if (options.appBundlePath !== undefined) {
     if (!fs.existsSync(options.appBundlePath) || !fs.statSync(options.appBundlePath).isDirectory()) {
@@ -411,6 +457,7 @@ export function stageMacBundle(options: PackageMacCliOptions): PackageMacResult 
     const appResourcesRuntime = path.join(destAppDir, 'Contents', 'Resources', 'runtime');
     fs.mkdirSync(path.dirname(appResourcesRuntime), { recursive: true });
     fs.cpSync(runtimeDir, appResourcesRuntime, { recursive: true, force: true });
+    fs.copyFileSync(sourceConfigExample, path.join(appResourcesRuntime, 'config.example.yaml'));
     if (process.platform !== 'win32') {
       fs.chmodSync(path.join(appResourcesRuntime, MAC_SERVER_BINARY_NAME), 0o755);
     }
@@ -439,6 +486,7 @@ export function stageMacBundle(options: PackageMacCliOptions): PackageMacResult 
     stagedStaticDirs,
     skippedStaticDirs,
     docsCopied,
+    skillMdCopied,
     appBundleCopiedPath,
     dataDirEntries,
     readmePath,
