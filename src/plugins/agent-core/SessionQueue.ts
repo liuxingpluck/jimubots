@@ -614,12 +614,11 @@ function buildReturnInput(childItem: QueueItem, outcome: QueueOutcome): EnqueueI
  * @returns 属于 Relay/Peer 外部副作用可路由消息返回 true。
  */
 function isRelayRoutable(ctx: cordis.Context, queueItem: QueueItem): boolean {
+  const relaySvc = ctx.get('relay');
+  if (relaySvc === undefined) return false;
   if (queueItem.kind !== 'user' || queueItem.origin.channel === 'feishu') return false;
   if (channelHelpers.isPeerSessionId(queueItem.sessionId)) return true;
   if (queueItem.input.text.trimStart().startsWith('@@')) return true;
-
-  const relaySvc = ctx.get('relay');
-  if (relaySvc === undefined) return false;
 
   const botKey = queueItem.input.bot?.trim() ?? '';
   if (botKey.length === 0) return false;
