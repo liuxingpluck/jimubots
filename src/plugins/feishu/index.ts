@@ -3413,7 +3413,7 @@ export class FeishuService extends cordis.Service {
     if (resolvedSessionId.length > 0) {
       if (this.sessionOwnerMap.get(resolvedSessionId) === true) return 'master';
 
-      const liveSession = this.ctx.sessions.get(resolvedSessionId);
+      const liveSession = this.ctx.get('sessions')?.get(resolvedSessionId);
       if (liveSession !== undefined) {
         for (let idx = liveSession.messages.length - 1; idx >= 0; idx -= 1) {
           const msg = liveSession.messages[idx];
@@ -3436,6 +3436,17 @@ export class FeishuService extends cordis.Service {
           break;
         }
       }
+    }
+
+    //M 3.5 若目标应用本身仅白名单放行主人（如专属管家机器人），重启冷态下可直接归入 master 桶。
+    if (
+      appRuntime !== undefined
+      && appRuntime.config.allowedOpenIds.length > 0
+      && appRuntime.config.allowedOpenIds.every(
+        (oid) => this.isKnownOwnerOpenId(oid) || appRuntime.ownerOpenIdSet.has(oid),
+      )
+    ) {
+      return 'master';
     }
 
     //M 4. 无历史入站记录的全新 chatId：使用稳定短哈希兜底分桶。
