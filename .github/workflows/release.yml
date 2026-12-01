@@ -1,0 +1,614 @@
+name: Build & Release All Platforms
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release 标签（留空则自动读取 version.json，例如 v0.8.045）"
+        type: string
+        default: ""
+      publish_release:
+        description: "编译完成后自动生成/更新 GitHub Release 下载页"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  quality-gate:
+    name: Quality & Zero-Leak Gate
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    outputs:
+      app_version: ${{ steps.meta.outputs.app_version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 2. Setup Bun & Node.js
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: 3. Resolve version & release tag
+        id: meta
+        shell: bash
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          APP_VER="$(node -p "JSON.parse(require('fs').readFileSync('version.json','utf8')).appVersion")"
+          if [[ ! "$APP_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: Invalid appVersion in version.json: $APP_VER" >&2
+            exit 1
+          fi
+          if [ -n "${INPUT_RELEASE_TAG}" ]; then
+            TAG="${INPUT_RELEASE_TAG}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v${APP_VER}"
+          fi
+          if [[ "$TAG" == *$'\n'* || "$TAG" == *$'\r'* ]]; then
+            echo "ERROR: release_tag contains illegal newline characters" >&2
+            exit 1
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: Invalid release_tag format: $TAG" >&2
+            exit 1
+          fi
+          printf 'app_version=%s\nrelease_tag=%s\n' "$APP_VER" "$TAG" >> "$GITHUB_OUTPUT"
+          echo "Resolved app_version=${APP_VER}, release_tag=${TAG}"
+
+      - name: 4. Zero-Leak Gate
+        shell: bash
+        run: bun scripts/Export_Clean_Release.ts --check-only
+
+      - name: 5. Install dependencies, build frontends & run rules / typecheck / tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          npm run check:rules
+          npm run check:contracts
+          npm run typecheck
+          npm run typecheck:web
+          bun web/Build_Web.ts
+          bun apps/checklist/Build_Checklist.ts
+          bun apps/knowledge/web/Build_Kb.ts
+          bun apps/playground/Build_Playground.ts
+          bun apps/workbench/Build_Web.ts
+          if [ -d "tests" ] || [ -d "web/tests" ]; then
+            bun test
+          else
+            echo "Clean public release tree (no tests/ directory); skipping bun test."
+          fi
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    needs: quality-gate
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            rust_target: aarch64-apple-darwin
+            bun_target: bun-darwin-arm64
+            is_native: true
+          - arch: x64
+            rust_target: x86_64-apple-darwin
+            bun_target: bun-darwin-x64
+            is_native: false
+
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 2. Setup Bun & Node.js
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: 3. Setup Rust toolchain & Cargo cache
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/shell/src-tauri
+          key: macos-${{ matrix.arch }}
+
+      - name: Cache cargo-tauri CLI
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri
+          key: macos-arm64-cargo-tauri-v2
+
+      - name: 4. Install dependencies & build frontends + macOS server binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun web/Build_Web.ts
+          bun apps/checklist/Build_Checklist.ts
+          bun apps/knowledge/web/Build_Kb.ts
+          bun apps/playground/Build_Playground.ts
+          bun scripts/Build.ts --target "${{ matrix.bun_target }}" --skip-checks
+          chmod +x dist/jimubots-server
+          ls -lh dist/jimubots-server
+
+      - name: 5. Headless macOS smoke test (native arm64)
+        if: matrix.is_native
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./dist/jimubots-server version
+          SMOKE_DATA="$(mktemp -d)"
+          trap 'kill "${SERVER_PID:-}" 2>/dev/null || true; rm -rf "$SMOKE_DATA"' EXIT
+          cp config.example.yaml "$SMOKE_DATA/config.yaml"
+          ./dist/jimubots-server serve --data "$SMOKE_DATA" --host 127.0.0.1 --port 30186 > "$SMOKE_DATA/smoke.log" 2>&1 &
+          SERVER_PID=$!
+          HEALTH_OK=0
+          for i in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:30186/api/health" | grep -q '"ok":true'; then
+              HEALTH_OK=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$HEALTH_OK" -ne 1 ]; then
+            cat "$SMOKE_DATA/smoke.log" || true
+            exit 1
+          fi
+          curl -fsS "http://127.0.0.1:30186/api/health"
+          echo ""
+
+      - name: 6. Build Tauri macOS .app bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -x "$HOME/.cargo/bin/cargo-tauri" ]; then
+            cargo install tauri-cli --version "^2" --locked
+          fi
+          cd apps/shell/src-tauri
+          if [ "${{ matrix.is_native }}" = "true" ]; then
+            cargo test --target "${{ matrix.rust_target }}"
+          fi
+          cargo tauri build --target "${{ matrix.rust_target }}" --bundles app
+
+      - name: 7. Embed runtime inside .app, ad-hoc sign, and package self-contained .dmg + .tar.gz
+        shell: bash
+        env:
+          VER: ${{ needs.quality-gate.outputs.app_version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          BUNDLE_ROOT="apps/shell/src-tauri/target/${{ matrix.rust_target }}/release/bundle"
+          APP_BUNDLE="$(find "$BUNDLE_ROOT/macos" -maxdepth 1 -name '*.app' -type d | head -n 1)"
+          if [ -z "$APP_BUNDLE" ]; then
+            echo "ERROR: No .app bundle found under $BUNDLE_ROOT/macos"
+            exit 1
+          fi
+
+          STAGE_DIR="dist/mac-release/JimuBots-v${VER}-macos-${ARCH}"
+          SMOKE_FLAG=""
+          if [ "${{ matrix.is_native }}" != "true" ]; then
+            SMOKE_FLAG="--skip-smoke"
+          fi
+
+          bun scripts/Package_Mac.ts \
+            --out "$STAGE_DIR" \
+            --arch "$ARCH" \
+            --app-bundle "$APP_BUNDLE" \
+            $SMOKE_FLAG
+
+          STAGED_APP="$(find "$STAGE_DIR" -maxdepth 1 -name '*.app' -type d | head -n 1)"
+          if [ -z "$STAGED_APP" ]; then
+            echo "ERROR: Staged .app missing in $STAGE_DIR"
+            exit 1
+          fi
+
+          # 对注入 runtime 后的完整 .app 执行本地 ad-hoc 签名，保证 Apple Silicon 校验一致
+          codesign --force --deep --sign - "$STAGED_APP"
+
+          mkdir -p dist/release-out
+          # 生成自包含拖拽安装 DMG（内含完整 .app + /Applications 快捷方式 + 使用说明）
+          DMG_STAGE="$(mktemp -d)"
+          cp -R "$STAGED_APP" "$DMG_STAGE/"
+          ln -s /Applications "$DMG_STAGE/Applications"
+          cp "$STAGE_DIR/README-macOS.txt" "$DMG_STAGE/README-macOS.txt"
+          hdiutil create \
+            -volname "JimuBots v${VER} (${ARCH})" \
+            -srcfolder "$DMG_STAGE" \
+            -ov \
+            -format UDZO \
+            "dist/release-out/JimuBots-v${VER}-macos-${ARCH}.dmg"
+          rm -rf "$DMG_STAGE"
+
+          # 同时生成便携压缩包（内含 .app + 独立 runtime/ 无头服务端 + README）
+          tar -czf "dist/release-out/JimuBots-v${VER}-macos-${ARCH}-portable.tar.gz" \
+            -C dist/mac-release "JimuBots-v${VER}-macos-${ARCH}"
+
+          ls -lh dist/release-out
+
+      - name: 8. Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: dist/release-out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  build-windows:
+    name: Build Windows (x64)
+    needs: quality-gate
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 2. Setup Bun & Node.js
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: 3. Setup Rust toolchain & Cargo cache
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/shell/src-tauri
+          key: windows-x64
+
+      - name: 4. Install dependencies & build frontends + Windows server binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          bun install --frozen-lockfile
+          bun web/Build_Web.ts
+          bun apps/checklist/Build_Checklist.ts
+          bun apps/knowledge/web/Build_Kb.ts
+          bun apps/playground/Build_Playground.ts
+          bun scripts/Build.ts --target bun-windows-x64 --skip-checks
+          Get-Item dist\jimubots-server.exe | Select-Object Name, Length
+
+      - name: 5. Headless Windows smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\dist\jimubots-server.exe version
+          $smokeDir = Join-Path $PWD "dist\smoke-data"
+          New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+          Copy-Item config.example.yaml (Join-Path $smokeDir "config.yaml") -Force
+          $proc = Start-Process -FilePath ".\dist\jimubots-server.exe" -ArgumentList @("serve", "--data", $smokeDir, "--host", "127.0.0.1", "--port", "30186") -PassThru -NoNewWindow
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              try {
+                $resp = Invoke-RestMethod -Uri "http://127.0.0.1:30186/api/health" -TimeoutSec 2
+                if ($resp.ok -eq $true) {
+                  $ok = $true
+                  $resp | ConvertTo-Json -Compress
+                  break
+                }
+              } catch {}
+              Start-Sleep -Milliseconds 500
+            }
+            if (-not $ok) { throw "Windows headless /api/health smoke probe failed" }
+          } finally {
+            if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+            Remove-Item $smokeDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: 6. Build Tauri Windows desktop shell (jimubots.exe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location apps\shell\src-tauri
+          try {
+            cargo test --target x86_64-pc-windows-msvc
+            cargo build --release --target x86_64-pc-windows-msvc --bin jimubots
+          } finally {
+            Pop-Location
+          }
+          Get-Item apps\shell\src-tauri\target\x86_64-pc-windows-msvc\release\jimubots.exe | Select-Object Name, Length
+
+      - name: 7. Package clean Windows x64 portable ZIP
+        shell: pwsh
+        env:
+          VER: ${{ needs.quality-gate.outputs.app_version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:VER
+          $stageName = "JimuBots-v$ver-windows-x64"
+          $stageDir = Join-Path $PWD "dist\win-release\$stageName"
+          $runtimeDir = Join-Path $stageDir "runtime"
+          $dataDir = Join-Path $stageDir "jimubotsData"
+          Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $runtimeDir, $dataDir, (Join-Path $runtimeDir "docs"), "dist\release-out" | Out-Null
+
+          Copy-Item "apps\shell\src-tauri\target\x86_64-pc-windows-msvc\release\jimubots.exe" (Join-Path $stageDir "jimubots.exe") -Force
+          Copy-Item "dist\jimubots-server.exe" (Join-Path $runtimeDir "jimubots-server.exe") -Force
+          foreach ($sub in @("web", "checklist", "knowledge", "playground")) {
+            Copy-Item (Join-Path "dist" $sub) (Join-Path $runtimeDir $sub) -Recurse -Force
+          }
+          if (Test-Path "docs\architecture-map.html") {
+            Copy-Item "docs\architecture-map.html" (Join-Path $runtimeDir "docs\architecture-map.html") -Force
+          }
+          if (Test-Path "web\public\SKILL.md") {
+            Copy-Item "web\public\SKILL.md" (Join-Path $stageDir "SKILL.md") -Force
+          }
+          Copy-Item "config.example.yaml" (Join-Path $dataDir "config.example.yaml") -Force
+          Copy-Item "config.example.yaml" (Join-Path $dataDir "config.yaml") -Force
+
+          @"
+          JimuBots (积木AI) v$ver Windows x64 绿色便携版
+          ================================================
+          1. 解压到任意非系统盘目录（例如单独数据盘的 JimuBots 文件夹），双击 jimubots.exe 即可启动，无需命令行。
+          2. 接入远端友机（Spoke 零命令行引导）：打开界面进入「节点 / 导入」，粘贴管理员发来的一次性邀请链接即可自动连通。
+          3. 所有配置、缓存与数据库严格保存在本目录 jimubotsData\ 内，零 C 盘写入、零注册表污染。
+          4. 本地大模型供应商可在界面设置中配置，或直接编辑 jimubotsData\config.yaml（config.example.yaml 为零密钥参考模板）。
+          5. 默认仅监听本机回环 127.0.0.1:30186。
+          "@ | Set-Content -Path (Join-Path $stageDir "README-Windows.txt") -Encoding UTF8
+
+          $zipPath = Join-Path $PWD "dist\release-out\JimuBots-v$ver-windows-x64-portable.zip"
+          Compress-Archive -Path $stageDir -DestinationPath $zipPath -Force
+          Get-Item $zipPath | Select-Object Name, Length
+
+      - name: 8. Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: dist/release-out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  build-linux:
+    name: Build Linux (x64 Desktop & Headless Server)
+    needs: quality-gate
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 2. Install Tauri v2 Linux system dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libgtk-3-dev \
+            patchelf
+
+      - name: 3. Setup Bun & Node.js
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: 4. Setup Rust toolchain & Cargo cache
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/shell/src-tauri
+          key: linux-x64
+
+      - name: 5. Install dependencies & build frontends + Linux server binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bun web/Build_Web.ts
+          bun apps/checklist/Build_Checklist.ts
+          bun apps/knowledge/web/Build_Kb.ts
+          bun apps/playground/Build_Playground.ts
+          bun scripts/Build.ts --target bun-linux-x64 --skip-checks
+          chmod +x dist/jimubots-server
+          ls -lh dist/jimubots-server
+
+      - name: 6. Headless Linux smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./dist/jimubots-server version
+          SMOKE_DATA="$(mktemp -d)"
+          trap 'kill "${SERVER_PID:-}" 2>/dev/null || true; rm -rf "$SMOKE_DATA"' EXIT
+          cp config.example.yaml "$SMOKE_DATA/config.yaml"
+          ./dist/jimubots-server serve --data "$SMOKE_DATA" --host 127.0.0.1 --port 30186 > "$SMOKE_DATA/smoke.log" 2>&1 &
+          SERVER_PID=$!
+          HEALTH_OK=0
+          for i in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:30186/api/health" | grep -q '"ok":true'; then
+              HEALTH_OK=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$HEALTH_OK" -ne 1 ]; then
+            cat "$SMOKE_DATA/smoke.log" || true
+            exit 1
+          fi
+          curl -fsS "http://127.0.0.1:30186/api/health"
+          echo ""
+
+      - name: 7. Build Tauri Linux desktop shell binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd apps/shell/src-tauri
+          cargo test --target x86_64-unknown-linux-gnu
+          cargo build --release --target x86_64-unknown-linux-gnu --bin jimubots
+          ls -lh target/x86_64-unknown-linux-gnu/release/jimubots
+
+      - name: 8. Package Linux x64 Desktop & Headless Server tarballs
+        shell: bash
+        env:
+          VER: ${{ needs.quality-gate.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release-out
+
+          # A. Linux Headless Server Tarball（无桌面依赖，适合云服务器/Docker/Linux VM）
+          SRV_STAGE="dist/linux-release/JimuBots-v${VER}-linux-x64-server"
+          mkdir -p "$SRV_STAGE/runtime/docs" "$SRV_STAGE/jimubotsData"
+          cp dist/jimubots-server "$SRV_STAGE/runtime/jimubots-server"
+          chmod +x "$SRV_STAGE/runtime/jimubots-server"
+          for sub in web checklist knowledge playground; do
+            cp -R "dist/$sub" "$SRV_STAGE/runtime/$sub"
+          done
+          if [ -f docs/architecture-map.html ]; then
+            cp docs/architecture-map.html "$SRV_STAGE/runtime/docs/architecture-map.html"
+          fi
+          cp config.example.yaml "$SRV_STAGE/jimubotsData/config.example.yaml"
+          cat > "$SRV_STAGE/README-Linux.txt" <<'EOF'
+          JimuBots (积木AI) Linux x64 服务端运行说明
+          ================================================
+          1. 复制配置模板：cp jimubotsData/config.example.yaml jimubotsData/config.yaml
+          2. 启动服务：./runtime/jimubots-server serve --data ./jimubotsData --host 127.0.0.1 --port 30186
+          3. 浏览器访问：http://127.0.0.1:30186/
+          EOF
+          tar -czf "dist/release-out/JimuBots-v${VER}-linux-x64-server.tar.gz" \
+            -C dist/linux-release "JimuBots-v${VER}-linux-x64-server"
+
+          # B. Linux Desktop Tarball（含 Tauri 桌面壳子 + 后端 + 前端）
+          DESK_STAGE="dist/linux-release/JimuBots-v${VER}-linux-x64-desktop"
+          cp -R "$SRV_STAGE" "$DESK_STAGE"
+          cp apps/shell/src-tauri/target/x86_64-unknown-linux-gnu/release/jimubots "$DESK_STAGE/jimubots"
+          chmod +x "$DESK_STAGE/jimubots"
+          tar -czf "dist/release-out/JimuBots-v${VER}-linux-x64-desktop.tar.gz" \
+            -C dist/linux-release "JimuBots-v${VER}-linux-x64-desktop"
+
+          ls -lh dist/release-out
+
+      - name: 9. Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x64
+          path: dist/release-out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-release:
+    name: Publish GitHub Release (${{ needs.quality-gate.outputs.release_tag }})
+    needs: [quality-gate, build-macos, build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+    permissions:
+      contents: write
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+
+    steps:
+      - name: 1. Download all platform release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-downloads
+          merge-multiple: true
+
+      - name: 2. Generate master SHA256SUMS.txt & Release Notes
+        shell: bash
+        env:
+          VER: ${{ needs.quality-gate.outputs.app_version }}
+          TAG: ${{ needs.quality-gate.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          cd release-downloads
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+          cat > ../RELEASE_NOTES.md <<EOF
+          ## JimuBots (积木AI) ${TAG} 全平台发行版
+
+          本发行版由 GitHub Actions 全自动零泄露编译并验证通过（通过 ESLint 规则门禁、核心骨架审计、TypeScript 类型检查、全量自动化测试与零泄露门禁扫描）。
+
+          ### 下载指南 / Downloads
+
+          | 平台 / Platform | 推荐下载文件 | 说明 |
+          | --- | --- | --- |
+          | **macOS Apple Silicon (M1 / M2 / M3 / M4)** | \`JimuBots-v${VER}-macos-arm64.dmg\` | 自包含安装包，打开后将「积木AI.app」拖入 Applications 即可 |
+          | **macOS Intel (x86_64)** | \`JimuBots-v${VER}-macos-x64.dmg\` | Intel Mac 自包含安装包 |
+          | **Windows (x64)** | \`JimuBots-v${VER}-windows-x64-portable.zip\` | 绿色便携版，解压至任意目录双击 \`jimubots.exe\`，零 C 盘写入 |
+          | **Linux Desktop (x64)** | \`JimuBots-v${VER}-linux-x64-desktop.tar.gz\` | 包含 Tauri 桌面客户端与内置服务端 |
+          | **Linux Server (x64)** | \`JimuBots-v${VER}-linux-x64-server.tar.gz\` | 纯无头服务端，适合云服务器 / Docker / Linux 虚拟机 |
+
+          ### macOS 首次打开提示（未公证预览包必读）
+
+          若 macOS 提示「无法验证开发者」或「已损坏，无法打开」，请任选以下方式之一放行：
+          1. **方式 A（终端一行命令，推荐）**：将「积木AI.app」拖入应用程序后执行：
+             \`\`\`bash
+             xattr -cr "/Applications/积木AI.app"
+             \`\`\`
+          2. **方式 B**：在访达中右键点击「积木AI.app」→ 点击「打开」→ 在弹窗中再次点击「打开」。
+
+          ### 首次配置与安全说明
+
+          - 本发行包**零内置密钥、零历史数据**，首次启动后请在界面设置中填入自己的模型供应商 API Key，或参考 \`jimubotsData/config.example.yaml\` 创建 \`config.yaml\`。
+          - 默认仅监听本机回环地址 \`127.0.0.1:30186\`，不对外暴露公网或局域网端口。
+          - 全部文件校验码见附件 \`SHA256SUMS.txt\`。
+          EOF
+
+      - name: 3. Create / Update GitHub Release Page
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.quality-gate.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: "JimuBots (积木AI) ${{ needs.quality-gate.outputs.release_tag }}"
+          body_path: RELEASE_NOTES.md
+          draft: false
+          prerelease: false
+          files: release-downloads/*

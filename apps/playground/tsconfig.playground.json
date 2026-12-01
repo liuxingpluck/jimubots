@@ -1,0 +1,34 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node", "bun"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": [
+    "./main.tsx",
+    "./App.tsx",
+    "./ArchCanvasMode.tsx",
+    "./CodePlaygroundMode.tsx",
+    "./PluginsXrayMode.tsx",
+    "./PayloadDiffMode.tsx",
+    "./PayloadDiffAlgo.ts",
+    "./PlaygroundData.ts",
+    "./SandboxRunner.ts",
+    "./Build_Playground.ts"
+  ]
+}
