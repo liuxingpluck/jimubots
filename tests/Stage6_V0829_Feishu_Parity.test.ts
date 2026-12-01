@@ -431,7 +431,10 @@ void test.describe('Stage6 v0.8.029 Feishu / Relay / Workspace 全量对标与�
         assert.equal(claudeInbox.items[0].text.includes('cc你好'), true);
         assert.equal(claudeInbox.items[0].attachments.length, 1);
         assert.equal(claudeInbox.items[0].attachments[0].mimeType, 'image/png');
-        assert.equal(claudeInbox.items[0].attachments[0].name.includes('channels/feishu/inbox/'), true);
+        assert.equal(
+          claudeInbox.items[0].attachments[0].name.includes('channels/feishu/chats/guest_ou_external_guest/files/'),
+          true,
+        );
 
         //M 2c. file 消息携带路径穿越文件名（../../etc/passwd.txt）自动经 SEC-03 净化为安全单段名落盘 inbox。
         const textBuf = Buffer.from('hello safe file body', 'utf8');

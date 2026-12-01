@@ -98,7 +98,7 @@ export const contract = {
     coreServices: ['resources', 'sessions', 'tools'],
   },
   reads: {
-    configKeys: ['config.channels.feishu', 'plugins[feishu].*'],
+    configKeys: ['config.channels.feishu', 'config.raw.relay', 'plugins[feishu].*'],
     envVars: [],
     tables: [],
     events: ['http/register', 'ready', 'config/reloaded', 'channel/send', 'session-queue/settled'],
@@ -253,7 +253,7 @@ export interface FeishuInboundAttachment {
   readonly mimeType: string;                              /** 推断或响应的 MIME 类型 */
   readonly sizeBytes: number;                             /** 实际字节数（未下载为 0） */
   readonly sha256?: string;                               /** 可选文件内容 SHA-256 十六进制摘要 */
-  readonly savedPath?: string;                            /** 落盘至 channels/feishu/inbox/YYYY-MM-DD/ 的物理路径 */
+  readonly savedPath?: string;                            /** 落盘至 chats/<person>/files/YYYY-MM-DD/ 的物理路径 */
   readonly relPath?: string;                              /** 相对数据目录的 POSIX 安全路径 */
   readonly dataUrl?: string;                              /** 可选安全位图 Base64 Data URL（<= 4MB） */
   readonly textPreview?: string;                          /** 可选文本预览或落盘路径提示 */
@@ -1099,7 +1099,7 @@ function formatAtMentionPath(savedPath: string): string {
 }
 
 /**
- * 返回本地日期目录名 `YYYY-MM-DD`（用于按天分片落盘 `channels/feishu/inbox/YYYY-MM-DD/`）。
+ * 返回本地日期目录名 `YYYY-MM-DD`（用于按天分片落盘 `channels/feishu/chats/<person>/files/YYYY-MM-DD/`）。
  * @param nowMs 毫秒时间戳。
  * @returns `YYYY-MM-DD` 字符串。
  */
@@ -1109,6 +1109,98 @@ function formatInboxDateFolder(nowMs: number): string {
   const month = String(dt.getMonth() + 1).padStart(2, '0');
   const day = String(dt.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+/**
+ * 将飞书成员目录名严格净化为 `[A-Za-z0-9_-]` 安全单段目录名（满足 SEC-03 防路径穿越红线）。
+ * @param rawSegment 原始成员或助手目录名。
+ * @returns 仅含安全字符的非空目录段名。
+ */
+function sanitizeFeishuPersonFolderSegment(rawSegment: string): string {
+  const replaced = rawSegment.replace(/[^A-Za-z0-9_-]+/gu, '_').replace(/^_+|_+$/gu, '');
+  if (replaced.length > 0) return replaced.slice(0, 64);
+
+  return 'guest_unknown';
+}
+
+/**
+ * 为未匹配 `sender_p2p_direct` 的飞书外部访客构造 SEC-03 安全单段目录名 `guest_<safeOpenId>`。
+ * @param senderOpenId 发送者飞书 open_id。
+ * @returns 安全访客目录段名。
+ */
+function formatFeishuGuestFolderSegment(senderOpenId: string): string {
+  const cleaned = senderOpenId.replace(/[^A-Za-z0-9_-]+/gu, '_').replace(/^_+|_+$/gu, '');
+  if (cleaned.length > 0) return `guest_${cleaned.slice(0, 48)}`;
+
+  return 'guest_unknown';
+}
+
+/**
+ * 从单份 relay 配置对象中查找匹配 `(botId, senderOpenId)` 的 `sender_p2p_direct` 目标助手名称。
+ * @param input relay 配置对象、目标机器人 ID 与发送者 open_id（单对象入参 `#783`）。
+ * @returns 命中的助手名称；未命中返回 undefined。
+ */
+function matchSenderDirectInRelayRecord(input: {
+  readonly relayRecord: Record<string, unknown>;    /** relay 配置段对象 */
+  readonly botId: string;                           /** 目标前台机器人 ID */
+  readonly senderOpenId: string;                    /** 发送者飞书 open_id */
+}): string | undefined {
+  const rawList = input.relayRecord.senderP2pDirect ?? input.relayRecord.sender_p2p_direct;
+  if (!Array.isArray(rawList)) return undefined;
+
+  for (const entry of rawList) {
+    if (!checks.isRecord(entry)) {
+      continue;
+    }
+    const ruleBot = pickStringField(entry, ['bot']);
+    const ruleOpenId = pickStringField(entry, ['openId', 'open_id']);
+    const ruleHelper = pickStringField(entry, ['helper']);
+    if (ruleBot === input.botId && ruleOpenId === input.senderOpenId && ruleHelper.length > 0) {
+      return ruleHelper;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 从已加载的 `Resources` 配置快照（`config.raw.relay` 与 `plugins[collab|relay]`）解析 `(botId, senderOpenId)` 的专属好友目录名。
+ * @param input 配置快照、目标机器人 ID 与发送者 open_id（单对象入参 `#783`）。
+ * @returns 命中的助手名称；未命中返回 undefined。
+ */
+function findSenderDirectHelperInConfig(input: {
+  readonly resourcesSnapshot: checks.JimuConfig | undefined;    /** Resources 配置快照 */
+  readonly botId: string;                                       /** 目标前台机器人 ID */
+  readonly senderOpenId: string;                                /** 发送者飞书 open_id */
+}): string | undefined {
+  const rawRelay = input.resourcesSnapshot?.raw?.relay;
+  if (checks.isRecord(rawRelay)) {
+    const fromTop = matchSenderDirectInRelayRecord({
+      relayRecord: rawRelay,
+      botId: input.botId,
+      senderOpenId: input.senderOpenId,
+    });
+    if (fromTop !== undefined) return fromTop;
+  }
+
+  const pluginEntries = input.resourcesSnapshot?.plugins;
+  if (pluginEntries === undefined) return undefined;
+
+  for (const entry of pluginEntries) {
+    if (entry.name !== 'collab' && entry.name !== 'relay') {
+      continue;
+    }
+    let relayObj: Record<string, unknown> = entry.config;
+    if (entry.name === 'collab' && checks.isRecord(entry.config.relay)) {
+      relayObj = entry.config.relay;
+    }
+    const fromPlugin = matchSenderDirectInRelayRecord({
+      relayRecord: relayObj,
+      botId: input.botId,
+      senderOpenId: input.senderOpenId,
+    });
+    if (fromPlugin !== undefined) return fromPlugin;
+  }
+  return undefined;
 }
 
 /**
@@ -2203,7 +2295,13 @@ export class FeishuService extends cordis.Service {
         }
       }
 
-      //M 按图文顺序下载当前消息内嵌的图片/文件/语音/视频并安全落盘至 inbox/YYYY-MM-DD/。
+      const personFolder = this.resolveFeishuPersonFolder({
+        isOwner,
+        botId: params.targetBotId,
+        senderOpenId: params.senderOpenId,
+      });
+
+      //M 按图文顺序下载当前消息内嵌的图片/文件/语音/视频并安全落盘至 chats/<person>/files/YYYY-MM-DD/。
       if (params.parsedBody.mediaRefs.length > 0 && transport?.downloadResource !== undefined) {
         const mediaResult = await this.downloadAndSaveMediaRefs({
           transport,
@@ -2211,6 +2309,7 @@ export class FeishuService extends cordis.Service {
           mediaRefs: params.parsedBody.mediaRefs,
           rawMessageType: params.event.message.message_type ?? '',
           baseText: effectiveText,
+          personFolder,
         });
         effectiveText = mediaResult.text;
         attachments.push(...mediaResult.attachments);
@@ -2224,6 +2323,7 @@ export class FeishuService extends cordis.Service {
           parentId,
           botOpenId: params.selfOpenId,
           botName: params.targetBotName,
+          personFolder,
         });
         attachments.push(...quoteResult.attachments);
         if (effectiveText.length > 0) {
@@ -2952,9 +3052,37 @@ export class FeishuService extends cordis.Service {
   }
 
   /**
-   * 批量下载入站媒体资源并安全落盘至 `<dataDir>/channels/feishu/inbox/YYYY-MM-DD/`（32MB 上限 + SEC-03 安全文件名），
-   * 同时替换文本占位为 `[类型] @<落盘路径>` 并生成结构化 `FeishuInboundAttachment[]`。
-   * @param input 传输层、源消息 ID、媒体引用列表、原始消息类型与基础文本（单对象入参 `#783`）。
+   * 按统一三档身份规则解析飞书入站媒体归属的 per-person 单段目录名（零硬编码）：
+   * 1. `isOwner === true` -> `master`；
+   * 2. 配置 `relay.sender_p2p_direct` 匹配 `(botId, senderOpenId)` -> `<safeHelperName>`；
+   * 3. 其余外部访客 -> `guest_<safeOpenId>`。
+   * @param input 老板标识、目标机器人 ID 与发送者 open_id（单对象入参 `#783`）。
+   * @returns SEC-03 安全单段目录名。
+   */
+  private resolveFeishuPersonFolder(input: {
+    readonly isOwner: boolean;        /** 是否命中老板身份 */
+    readonly botId: string;           /** 当前前台机器人 ID */
+    readonly senderOpenId: string;    /** 发送者飞书 open_id */
+  }): string {
+    if (input.isOwner) return 'master';
+
+    const cleanBotId = input.botId.trim();
+    const cleanSenderOpenId = input.senderOpenId.trim();
+    if (cleanBotId.length > 0 && cleanSenderOpenId.length > 0) {
+      const matchedHelper = findSenderDirectHelperInConfig({
+        resourcesSnapshot: readResourcesSnapshot(this.ctx.resources),
+        botId: cleanBotId,
+        senderOpenId: cleanSenderOpenId,
+      });
+      if (matchedHelper !== undefined) return sanitizeFeishuPersonFolderSegment(matchedHelper);
+    }
+    return formatFeishuGuestFolderSegment(cleanSenderOpenId);
+  }
+
+  /**
+   * 批量下载入站媒体资源并安全落盘至 `<dataDir>/channels/feishu/chats/<personFolder>/files/YYYY-MM-DD/`
+   * （32MB 上限 + SEC-03 安全文件名），同时替换文本占位为 `[类型] @<落盘路径>` 并生成结构化 `FeishuInboundAttachment[]`。
+   * @param input 传输层、源消息 ID、媒体引用列表、原始消息类型、基础文本与成员目录（单对象入参 `#783`）。
    * @returns 替换路径后的文本与结构化附件清单。
    */
   private async downloadAndSaveMediaRefs(input: {
@@ -2963,13 +3091,15 @@ export class FeishuService extends cordis.Service {
     readonly mediaRefs: readonly FeishuParsedMediaRef[];    /** 待下载媒体引用列表 */
     readonly rawMessageType: string;                        /** 原始消息类型 */
     readonly baseText: string;                              /** 替换前的正文文本 */
+    readonly personFolder: string;                          /** 已解析的成员单段目录名 */
   }): Promise<{ readonly text: string; readonly attachments: readonly FeishuInboundAttachment[] }> {
     const attachments: FeishuInboundAttachment[] = [];
     const tokenReplacements: Array<{ readonly token: string; readonly replacement: string }> = [];
+    const safePersonFolder = sanitizeFeishuPersonFolderSegment(input.personFolder);
     const dateFolder = formatInboxDateFolder(Date.now());
-    const relInboxDir = `channels/feishu/inbox/${dateFolder}`;
-    const inboxDirAbs = this.ctx.resources.getRuntimeDir(relInboxDir);
-    const inboxDirReal = fs.realpathSync(inboxDirAbs);
+    const relFilesDir = `channels/feishu/chats/${safePersonFolder}/files/${dateFolder}`;
+    const filesDirAbs = this.ctx.resources.getRuntimeDir(relFilesDir);
+    const filesDirReal = fs.realpathSync(filesDirAbs);
 
     for (let idx = 0; idx < input.mediaRefs.length; idx += 1) {
       const mediaRef = input.mediaRefs[idx];
@@ -3001,15 +3131,15 @@ export class FeishuService extends cordis.Service {
           mimeType,
           messageId: input.sourceMessageId,
         });
-        const targetAbsPath = path.resolve(inboxDirReal, safeName);
-        //G SEC-03：落盘前复验目标文件绝对路径严格位于当日 inbox 真实目录内。
-        if (path.dirname(targetAbsPath) !== inboxDirReal) {
+        const targetAbsPath = path.resolve(filesDirReal, safeName);
+        //G SEC-03：落盘前复验目标文件绝对路径严格位于目标成员当日 files 真实目录内。
+        if (path.dirname(targetAbsPath) !== filesDirReal) {
           continue;
         }
 
         fs.writeFileSync(targetAbsPath, downloaded.buffer, { mode: 0o600 });
         const sha256 = crypto.createHash('sha256').update(downloaded.buffer).digest('hex');
-        const relPath = `${relInboxDir}/${safeName}`;
+        const relPath = `${relFilesDir}/${safeName}`;
 
         let dataUrl: string | undefined;
         if (
@@ -3126,6 +3256,7 @@ export class FeishuService extends cordis.Service {
     readonly parentId: string;              /** 被引用父消息 ID */
     readonly botOpenId?: string;            /** 机器人自身 open_id */
     readonly botName?: string;              /** 机器人展示名称 */
+    readonly personFolder: string;          /** 已解析的成员单段目录名 */
   }): Promise<{ readonly prefix: string; readonly attachments: readonly FeishuInboundAttachment[] }> {
     if (input.transport.getMessage === undefined) return { prefix: '【回复的消息未取到】', attachments: [] };
 
@@ -3155,6 +3286,7 @@ export class FeishuService extends cordis.Service {
           mediaRefs: parsedParent.mediaRefs,
           rawMessageType: targetItem.msgType,
           baseText: quoteText,
+          personFolder: input.personFolder,
         });
         quoteText = downloaded.text;
         quotedAttachments.push(...downloaded.attachments);

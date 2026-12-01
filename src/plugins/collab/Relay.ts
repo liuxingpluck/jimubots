@@ -1672,15 +1672,27 @@ function resolveResourcesRuntimeDir(resourcesService: unknown, subDir: string): 
 }
 
 /**
- * 将目标协同节点名严格净化为 `[A-Za-z0-9_-]` 安全单段目录名（满足 SEC-03 防路径穿越红线）。
- * @param rawWorker 原始节点名称。
+ * 将飞书成员目录名严格净化为 `[A-Za-z0-9_-]` 安全单段目录名（满足 SEC-03 防路径穿越红线）。
+ * @param rawSegment 原始节点或成员目录名。
  * @returns 仅含安全字符的非空目录段名。
  */
-function sanitizeTranscriptWorkerSegment(rawWorker: string): string {
-  const replaced = rawWorker.replace(/[^A-Za-z0-9_-]+/gu, '_').replace(/^_+|_+$/gu, '');
+function sanitizeFeishuPersonFolderSegment(rawSegment: string): string {
+  const replaced = rawSegment.replace(/[^A-Za-z0-9_-]+/gu, '_').replace(/^_+|_+$/gu, '');
   if (replaced.length > 0) return replaced.slice(0, 64);
 
   return 'worker';
+}
+
+/**
+ * 为未配置 `sender_p2p_direct` 的飞书外部访客构造 SEC-03 安全单段目录名 `guest_<safeOpenId>`。
+ * @param senderOpenId 发送者飞书 open_id。
+ * @returns 安全访客目录段名。
+ */
+function formatFeishuGuestFolderSegment(senderOpenId: string): string {
+  const cleaned = senderOpenId.replace(/[^A-Za-z0-9_-]+/gu, '_').replace(/^_+|_+$/gu, '');
+  if (cleaned.length > 0) return `guest_${cleaned.slice(0, 48)}`;
+
+  return 'guest_unknown';
 }
 
 /**
@@ -2471,17 +2483,15 @@ export class RelayService extends cordis.Service {
       this.relayBotMessageMap.delete(repliedMessage.id);
       const feishuTarget = this.resolveFeishuSendTarget(repliedMessage);
 
-      //M 0. 若本条回信对应 sender_p2p_direct 飞书私聊直通消息，同步追加人类可读本地 Markdown 对话记录。
-      const isSenderDirectReply =
-        cachedCtx?.matchedRule === 'sender_p2p_direct'
-        || (
-          cachedCtx === undefined
-          && repliedMessage.fromWorker.startsWith(FEISHU_FROM_WORKER_PREFIX)
-          && this.runtimeConfig.senderP2pDirect.some((rule) => rule.helper === repliedMessage.toWorker)
-        );
-      if (isSenderDirectReply) {
-        this.appendSenderP2pTranscript({
+      //M 0. 飞书来源回信（含老板 master、sender_p2p_direct 好友与外部访客，含 followUp）同步写入 per-person Markdown 日志。
+      const replyPersonFolder = this.resolveFeishuReplyPersonFolder({
+        repliedMessage,
+        cachedCtx,
+      });
+      if (replyPersonFolder !== undefined) {
+        this.appendFeishuChatTranscript({
           kind: 'outbound',
+          personFolder: replyPersonFolder,
           targetWorker: repliedMessage.toWorker,
           messageId: repliedMessage.id,
           timestampMs: repliedMessage.repliedAt ?? repliedAt,
@@ -4013,16 +4023,23 @@ export class RelayService extends cordis.Service {
       createdAt: nowMs,
     });
 
-    if (routeResolution.matchedRule === 'sender_p2p_direct') {
-      this.appendSenderP2pTranscript({
-        kind: 'inbound',
-        targetWorker: routeResolution.targetWorker,
-        messageId: enqueued.id,
-        timestampMs: nowMs,
-        text: enqueued.text,
-        senderOpenId,
-      });
-    }
+    const inboundPersonFolder = this.resolveFeishuInboundPersonFolder({
+      isOwner,
+      botId,
+      senderOpenId,
+      matchedRule: routeResolution.matchedRule,
+      targetWorker: routeResolution.targetWorker,
+    });
+    this.appendFeishuChatTranscript({
+      kind: 'inbound',
+      personFolder: inboundPersonFolder,
+      targetWorker: routeResolution.targetWorker,
+      messageId: enqueued.id,
+      timestampMs: nowMs,
+      text: enqueued.text,
+      senderOpenId,
+      isOwner,
+    });
 
     const relayPending = await this.buildRelayPendingMeta({
       workerId: routeResolution.targetWorker,
@@ -4106,35 +4123,120 @@ export class RelayService extends cordis.Service {
   }
 
   /**
-   * 为命中 `sender_p2p_direct` 的飞书私聊入站与回信追加人类可读本地 Markdown 对话记录：
-   * `<dataDir>/channels/feishu/transcripts/<safeTargetWorker>/<YYYY-MM-DD>.md`（SEC-02 脱敏 + SEC-03 路径约束）。
-   * @param input 包含方向、目标节点、消息 ID、时间戳、正文与可选发送者 open_id 的单对象入参。
+   * 按统一三档身份规则解析飞书入站消息的 per-person 归档目录名（零硬编码）：
+   * 1. `isOwner === true` -> `master`；
+   * 2. 命中 `sender_p2p_direct` 或配置表匹配 `(botId, senderOpenId)` -> `<safeHelperName>`；
+   * 3. 其余外部访客 -> `guest_<safeOpenId>`。
+   * @param input 老板标识、机器人 ID、发送者 open_id、命中规则与目标节点（单对象入参 `#783`）。
+   * @returns SEC-03 安全单段目录名。
    */
-  private appendSenderP2pTranscript(input: {
-    readonly kind: 'inbound' | 'outbound';    /** 记录方向（用户入站或节点回信） */
+  private resolveFeishuInboundPersonFolder(input: {
+    readonly isOwner: boolean;        /** 是否老板本人发送 */
+    readonly botId: string;           /** 命中的飞书前台机器人 ID */
+    readonly senderOpenId: string;    /** 发送者飞书 open_id */
+    readonly matchedRule: string;     /** 本条消息命中的路由规则 */
+    readonly targetWorker: string;    /** 命中的目标协同节点 ID */
+  }): string {
+    if (input.isOwner) return 'master';
+
+    if (input.matchedRule === 'sender_p2p_direct') {
+      return sanitizeFeishuPersonFolderSegment(input.targetWorker);
+    }
+
+    if (input.botId.length > 0 && input.senderOpenId.length > 0) {
+      const matchedRule = this.runtimeConfig.senderP2pDirect.find(
+        (rule) => rule.bot === input.botId && rule.openId === input.senderOpenId,
+      );
+      if (matchedRule !== undefined) return sanitizeFeishuPersonFolderSegment(matchedRule.helper);
+    }
+    return formatFeishuGuestFolderSegment(input.senderOpenId);
+  }
+
+  /**
+   * 为飞书来源的协同回执解析 per-person 归档目录名（优先复用内存 LRU 上下文，重启冷缓存后按规则兜底还原）。
+   * @param input 已回执消息记录与可选内存飞书上下文（单对象入参 `#783`）。
+   * @returns SEC-03 安全单段目录名；非飞书来源返回 undefined。
+   */
+  private resolveFeishuReplyPersonFolder(input: {
+    readonly repliedMessage: RelayMessageRecord;              /** 已回执的协同消息记录 */
+    readonly cachedCtx: FeishuReplyContext | undefined;       /** 可选内存飞书回发上下文 */
+  }): string | undefined {
+    const isFeishuSource =
+      input.cachedCtx !== undefined
+      || input.repliedMessage.fromWorker.startsWith(FEISHU_FROM_WORKER_PREFIX);
+    if (!isFeishuSource) return undefined;
+
+    if (input.cachedCtx !== undefined) {
+      return this.resolveFeishuInboundPersonFolder({
+        isOwner: input.cachedCtx.isOwner,
+        botId: input.cachedCtx.botId,
+        senderOpenId: input.cachedCtx.senderOpenId,
+        matchedRule: input.cachedCtx.matchedRule,
+        targetWorker: input.repliedMessage.toWorker,
+      });
+    }
+
+    const targetWorker = input.repliedMessage.toWorker;
+    if (this.runtimeConfig.senderP2pDirect.some((rule) => rule.helper === targetWorker)) {
+      return sanitizeFeishuPersonFolderSegment(targetWorker);
+    }
+
+    const isOwnerConfiguredWorker =
+      this.runtimeConfig.ownerP2pDirect.some((rule) => rule.helper === targetWorker)
+      || this.runtimeConfig.ownerGroupDirect.some((rule) => rule.helper === targetWorker)
+      || (this.runtimeConfig.feishuOwnerOnly && this.runtimeConfig.feishuDirectWorker === targetWorker)
+      || (
+        !this.runtimeConfig.nonOwnerPrefixRouting
+        && this.runtimeConfig.helpersMeta.some((helper) => helper.name === targetWorker)
+      );
+    if (isOwnerConfiguredWorker) return 'master';
+
+    return 'guest_unknown';
+  }
+
+  /**
+   * 为飞书直通入站与回信追加人类可读本地 Markdown 对话记录：
+   * `<dataDir>/channels/feishu/chats/<personFolder>/<YYYY-MM-DD>.md`（SEC-02 脱敏 + SEC-03 路径约束）。
+   * @param input 包含方向、成员目录、目标节点、消息 ID、时间戳、正文与身份信息的单对象入参。
+   */
+  private appendFeishuChatTranscript(input: {
+    readonly kind: 'inbound' | 'outbound';    /** 记录方向（入站消息或节点回信） */
+    readonly personFolder: string;            /** 已解析的成员单段目录名（master / helper / guest_*） */
     readonly targetWorker: string;            /** 目标协同节点 ID */
     readonly messageId: number;               /** 协同消息整数 ID */
     readonly timestampMs: number;             /** 毫秒时间戳 */
     readonly text: string;                    /** 待落盘正文（自动经 SEC-02 脱敏） */
     readonly senderOpenId?: string;           /** 可选入站用户飞书 open_id */
+    readonly isOwner?: boolean;               /** 可选入站是否为老板本人 */
     readonly isFollowUp?: boolean;            /** 可选是否为异步续发跟进回复 */
   }): void {
     try {
-      const safeWorker = sanitizeTranscriptWorkerSegment(input.targetWorker);
-      const workerDir = resolveResourcesRuntimeDir(this.ctx.resources, `channels/feishu/transcripts/${safeWorker}`);
-      if (workerDir === undefined) return;
+      const safeFolder = sanitizeFeishuPersonFolderSegment(input.personFolder);
+      const safeWorker = sanitizeFeishuPersonFolderSegment(input.targetWorker);
+      const personDir = resolveResourcesRuntimeDir(this.ctx.resources, `channels/feishu/chats/${safeFolder}`);
+      if (personDir === undefined) return;
 
+      const personDirReal = fs.realpathSync(personDir);
       const { dateStr, timeStr } = formatLocalDateStamp(input.timestampMs);
-      const filePath = path.join(workerDir, `${dateStr}.md`);
-      const safeText = sanitizeRelayText(input.text).trim();
+      const filePath = path.resolve(personDirReal, `${dateStr}.md`);
+      if (path.dirname(filePath) !== personDirReal) return;
 
+      const safeText = sanitizeRelayText(input.text).trim();
       let entryText = '';
       if (input.kind === 'inbound') {
         let senderLabel = 'unknown';
-        if (input.senderOpenId !== undefined && input.senderOpenId.trim().length > 0) {
-          senderLabel = input.senderOpenId.trim();
+        if (input.senderOpenId !== undefined) {
+          const cleanSender = input.senderOpenId.replace(/[\r\n`]+/gu, '').trim();
+          if (cleanSender.length > 0) {
+            senderLabel = cleanSender;
+          }
         }
-        entryText = `### [${timeStr}] 用户（\`${senderLabel}\` · msg #${String(input.messageId)}）\n${safeText}\n\n`;
+        let senderRole = '用户';
+        if (input.isOwner === true) {
+          senderRole = '老板';
+        }
+        const inboundHeader = `### [${timeStr}] ${senderRole}（\`${senderLabel}\` · msg #${String(input.messageId)}）`;
+        entryText = `${inboundHeader}\n${safeText}\n\n`;
       }
       if (input.kind === 'outbound') {
         let replyLabel = '回复';
@@ -4148,14 +4250,14 @@ export class RelayService extends cordis.Service {
       fs.appendFileSync(filePath, entryText, 'utf8');
     } catch (transcriptErr: unknown) {
       const summary = sessionHelpers.getErrorSummary(transcriptErr);
-      console.warn(`[relay] 写入 sender_p2p_direct 本地 Markdown 记录失败：${summary}`);
+      console.warn(`[relay] 写入飞书 per-person Markdown 记录失败：${summary}`);
     }
   }
 
   /**
    * 为源自飞书直通的协同回执解析 `channel/send` 目标参数：
    * 优先命中内存 LRU（携带 `appId`、`chatId` 与原飞书 `replyToMessageId`），
-   * 重启丢失缓存后自动从 `fromWorker`（`feishu:<appId>:<chatId>` 或 `feishu:<chatId>`）无状态还原。
+   * 首次回执后保留成员归属元数据以支持 `followUp` 续发精准落盘，重启丢失缓存后从 `fromWorker` 无状态还原。
    * @param repliedMessage 已回执的协同消息快照。
    * @returns 飞书回发目标对象；非飞书来源返回 undefined。
    */
@@ -4168,7 +4270,11 @@ export class RelayService extends cordis.Service {
     const parsedFromWorker = parseFeishuFromWorker(repliedMessage.fromWorker);
     const cached = this.feishuReplyMap.get(repliedMessage.id);
     if (cached !== undefined) {
-      this.feishuReplyMap.delete(repliedMessage.id);
+      this.feishuReplyMap.set(repliedMessage.id, {
+        ...cached,
+        replyToMessageId: undefined,
+        placeholderMessageId: undefined,
+      });
     }
 
     if (parsedFromWorker === undefined && cached === undefined) return undefined;

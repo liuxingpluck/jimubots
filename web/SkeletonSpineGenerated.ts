@@ -587,7 +587,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/collab/Relay.ts",
           "fileShortName": "Relay.ts",
           "eventName": "http/register",
-          "line": 1759,
+          "line": 1771,
           "prepend": false,
           "roleSummary": "挂载外部 AI 协同中继轮询与回信接口"
         },
@@ -627,7 +627,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/feishu/index.ts",
           "fileShortName": "index.ts",
           "eventName": "http/register",
-          "line": 1327,
+          "line": 1419,
           "prepend": false,
           "roleSummary": "挂载飞书事件回调、卡片交互与管理路由"
         },
@@ -801,7 +801,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/collab/Relay.ts",
           "fileShortName": "Relay.ts",
           "eventName": "ready",
-          "line": 1764,
+          "line": 1776,
           "prepend": false,
           "roleSummary": "初始化外部协同中继轮询与接管状态机"
         },
@@ -841,7 +841,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/feishu/index.ts",
           "fileShortName": "index.ts",
           "eventName": "ready",
-          "line": 1332,
+          "line": 1424,
           "prepend": false,
           "roleSummary": "建立飞书长连接/事件接收通道并准备收发消息"
         },
@@ -955,7 +955,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/collab/Relay.ts",
           "fileShortName": "Relay.ts",
           "eventName": "config/reloaded",
-          "line": 1769,
+          "line": 1781,
           "prepend": false,
           "roleSummary": "热同步外部协同节点白名单与中继参数"
         },
@@ -965,7 +965,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/feishu/index.ts",
           "fileShortName": "index.ts",
           "eventName": "config/reloaded",
-          "line": 1340,
+          "line": 1432,
           "prepend": false,
           "roleSummary": "热重载飞书应用凭证、群策略与机器人绑定"
         },

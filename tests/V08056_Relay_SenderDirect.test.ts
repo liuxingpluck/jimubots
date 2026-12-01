@@ -7,12 +7,15 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as test from 'node:test';
+import * as broadcastMod from '../scripts/Broadcast_Workers.ts';
 import * as mainMod from '../src/Main.ts';
 import * as feishuPlugin from '../src/plugins/feishu/index.ts';
 import type {
   FeishuReceiveMessageEvent,
   FeishuRecentSenderRecord,
   FeishuTransport,
+  FeishuTransportDownloadResourceInput,
+  FeishuTransportDownloadResourceResult,
   FeishuTransportSendInput,
   FeishuTransportSendResult,
   FeishuTransportStartInput,
@@ -21,11 +24,19 @@ import * as serverMod from '../src/Server.ts';
 import * as checks from '../src/utils/Checks.ts';
 import * as testTmp from './TestTmp.ts';
 
-/** 离线可控飞书传输桩：记录全部出站消息并允许主动模拟入站推送。 */
+/** 最小合法 1x1 PNG 像素缓冲区（供入站媒体落盘路径校验测试用）。 */
+const TINY_PNG_BUFFER = Buffer.from(
+  '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c'
+    + '6360000000020001e221bc330000000049454e44ae426082',
+  'hex',
+);
+
+/** 离线可控飞书传输桩：记录全部出站消息、支持模拟媒体下载并允许主动模拟入站推送。 */
 class MockSenderDirectTransport implements FeishuTransport {
-  readonly sentMessages: FeishuTransportSendInput[] = [];    /** 已发送出站飞书消息清单 */
-  private startInput: FeishuTransportStartInput | undefined; /** 启动回调上下文 */
-  private seq = 0;                                           /** 递增测试消息序列号 */
+  readonly sentMessages: FeishuTransportSendInput[] = [];                                     /** 已发送出站飞书消息清单 */
+  readonly resources = new Map<string, FeishuTransportDownloadResourceResult>();              /** 模拟媒体资源下载表 */
+  private startInput: FeishuTransportStartInput | undefined;                                  /** 启动回调上下文 */
+  private seq = 0;                                                                            /** 递增测试消息序列号 */
 
   /**
    * 启动离线测试传输桩并立即上报长连接就绪。
@@ -45,6 +56,20 @@ class MockSenderDirectTransport implements FeishuTransport {
     this.seq += 1;
     this.sentMessages.push(input);
     return { messageId: `om_sd_out_${String(this.seq)}` };
+  }
+
+  /**
+   * 按 `messageId:fileKey` 返回预置的离线测试媒体字节流。
+   * @param input 资源下载入参。
+   * @returns 模拟下载结果。
+   */
+  async downloadResource(input: FeishuTransportDownloadResourceInput): Promise<FeishuTransportDownloadResourceResult> {
+    const key = `${input.messageId}:${input.fileKey}`;
+    const found = this.resources.get(key);
+    if (found === undefined) {
+      throw new Error(`未找到测试媒体资源：${key}`);
+    }
+    return found;
   }
 
   /** 停止传输桩。 */
@@ -203,6 +228,7 @@ function buildFeishuTextEvent(params: {
 interface SenderDirectTestEnv {
   readonly jimu: mainMod.JimuApp;                      /** JimuApp 实例 */
   readonly httpServer: serverMod.JimuHttpServer;       /** Fastify HTTP 服务 */
+  readonly baseUrl: string;                            /** 本地回环服务基址 */
   readonly transport: MockSenderDirectTransport;       /** 注入的离线飞书传输桩 */
   readonly configPath: string;                         /** 临时 config.yaml 路径 */
   close(): Promise<void>;                              /** 关闭并释放资源 */
@@ -247,11 +273,13 @@ async function createSenderDirectEnv(options: {
     );
     httpServer = new serverMod.JimuHttpServer(serveOptions);
     await jimu.ctx.serial('http/register', httpServer);
-    await httpServer.start();
+    const bound = await httpServer.start();
+    const baseUrl = `http://${bound.host}:${String(bound.port)}`;
 
     return {
       jimu,
       httpServer,
+      baseUrl,
       transport,
       configPath,
       async close(): Promise<void> {
@@ -423,7 +451,7 @@ void test.describe('v0.8.056 sender_p2p_direct + 非老板前缀护盾 + 飞书�
         assert.equal(env.transport.sentMessages[0].chatId, 'oc_p2p_guest_c');
         assert.equal(env.transport.sentMessages[1].chatId, 'oc_group_shared_1');
 
-        //M 1e. Worker_A / Worker_B 经 POST /api/relay/reply 原路回发至各自用户的准确 chatId。
+        //M 1e. Worker_A / Worker_B / Owner_Worker 经 POST /api/relay/reply 原路回发至各自用户的准确 chatId。
         await postWorkerReply({
           httpServer: env.httpServer,
           id: workerAInbox[0].id,
@@ -436,25 +464,45 @@ void test.describe('v0.8.056 sender_p2p_direct + 非老板前缀护盾 + 飞书�
           workerId: 'Worker_B',
           text: '来自 Worker_B 的专属回复',
         });
+        await postWorkerReply({
+          httpServer: env.httpServer,
+          id: ownerInbox[0].id,
+          workerId: 'Owner_Worker',
+          text: '老板巡检回复：携带凭证 Bearer owner_secret_tok_999 均已脱敏',
+        });
 
-        assert.equal(env.transport.sentMessages.length, 4);
+        assert.equal(env.transport.sentMessages.length, 5);
         assert.equal(env.transport.sentMessages[2].chatId, 'oc_p2p_user_a');
         assert.equal(env.transport.sentMessages[2].replyToMessageId, 'om_sd_user_a_1');
         assert.equal(env.transport.sentMessages[2].text, '来自 Worker_A 的专属回复');
         assert.equal(env.transport.sentMessages[3].chatId, 'oc_p2p_user_b');
         assert.equal(env.transport.sentMessages[3].replyToMessageId, 'om_sd_user_b_1');
         assert.equal(env.transport.sentMessages[3].text, '来自 Worker_B 的专属回复');
+        assert.equal(env.transport.sentMessages[4].chatId, 'oc_p2p_owner');
+        assert.equal(env.transport.sentMessages[4].replyToMessageId, 'om_sd_owner_1');
 
-        //M 1f. 校验本地可读 Markdown 对话日志（channels/feishu/transcripts/<worker>/<YYYY-MM-DD>.md）含入站/回信与 SEC-02 脱敏。
+        //M 1f. 校验 per-person Markdown 日志（channels/feishu/chats/<person>/<YYYY-MM-DD>.md）：老板归 master、好友归各自目录、SEC-02 脱敏。
         const nowDate = new Date();
         const pad2 = (num: number): string => String(num).padStart(2, '0');
         const todayStr = `${String(nowDate.getFullYear())}-${pad2(nowDate.getMonth() + 1)}-${pad2(nowDate.getDate())}`;
-        const transcriptAPath = path.join(tmpDir, 'channels', 'feishu', 'transcripts', 'Worker_A', `${todayStr}.md`);
-        const transcriptBPath = path.join(tmpDir, 'channels', 'feishu', 'transcripts', 'Worker_B', `${todayStr}.md`);
-        assert.equal(fs.existsSync(transcriptAPath), true);
-        assert.equal(fs.existsSync(transcriptBPath), true);
+        const legacyTranscriptsDir = path.join(tmpDir, 'channels', 'feishu', 'transcripts');
+        assert.equal(fs.existsSync(legacyTranscriptsDir), false);
 
-        const mdA = fs.readFileSync(transcriptAPath, 'utf8');
+        const chatMasterPath = path.join(tmpDir, 'channels', 'feishu', 'chats', 'master', `${todayStr}.md`);
+        const chatAPath = path.join(tmpDir, 'channels', 'feishu', 'chats', 'Worker_A', `${todayStr}.md`);
+        const chatBPath = path.join(tmpDir, 'channels', 'feishu', 'chats', 'Worker_B', `${todayStr}.md`);
+        assert.equal(fs.existsSync(chatMasterPath), true);
+        assert.equal(fs.existsSync(chatAPath), true);
+        assert.equal(fs.existsSync(chatBPath), true);
+
+        const mdMaster = fs.readFileSync(chatMasterPath, 'utf8');
+        assert.equal(mdMaster.includes(`老板（\`ou_test_owner\` · msg #${String(ownerInbox[0].id)}）`), true);
+        assert.equal(mdMaster.includes('老板私聊巡检指令'), true);
+        assert.equal(mdMaster.includes(`Owner_Worker（回复 #${String(ownerInbox[0].id)}）`), true);
+        assert.equal(mdMaster.includes('owner_secret_tok_999'), false);
+        assert.equal(mdMaster.includes('Bearer ***'), true);
+
+        const mdA = fs.readFileSync(chatAPath, 'utf8');
         assert.equal(mdA.includes(`用户（\`ou_test_user_a\` · msg #${String(workerAInbox[0].id)}）`), true);
         assert.equal(mdA.includes('你好，我是用户 A'), true);
         assert.equal(mdA.includes('secret_transcript_tok_a'), false);
@@ -463,7 +511,7 @@ void test.describe('v0.8.056 sender_p2p_direct + 非老板前缀护盾 + 飞书�
         assert.equal(mdA.includes('来自 Worker_A 的专属回复'), true);
         assert.equal(mdA.includes('---'), true);
 
-        const mdB = fs.readFileSync(transcriptBPath, 'utf8');
+        const mdB = fs.readFileSync(chatBPath, 'utf8');
         assert.equal(mdB.includes(`用户（\`ou_test_user_b\` · msg #${String(workerBInbox[0].id)}）`), true);
         assert.equal(mdB.includes('你好，我是用户 B'), true);
         assert.equal(mdB.includes(`Worker_B（回复 #${String(workerBInbox[0].id)}）`), true);
@@ -857,17 +905,226 @@ void test.describe('v0.8.056 sender_p2p_direct + 非老板前缀护盾 + 飞书�
         assert.equal(env.transport.sentMessages[1].chatId, 'oc_fu_user_a');
         assert.equal(env.transport.sentMessages[1].text, '调研完成：这是第二条异步跟进结果。');
 
-        //M 5e. 验证 Markdown 本地对话日志同时记录了入站、首次回复与异步跟进三条内容。
+        //M 5e. 验证 per-person Markdown 日志同时记录了入站、首次回复与异步跟进三条内容（归档至 chats/Worker_A/）。
         const nowDate = new Date();
         const pad2 = (num: number): string => String(num).padStart(2, '0');
         const todayStr = `${String(nowDate.getFullYear())}-${pad2(nowDate.getMonth() + 1)}-${pad2(nowDate.getDate())}`;
-        const transcriptPath = path.join(tmpDir, 'channels', 'feishu', 'transcripts', 'Worker_A', `${todayStr}.md`);
-        assert.equal(fs.existsSync(transcriptPath), true);
-        const mdText = fs.readFileSync(transcriptPath, 'utf8');
+        const chatPath = path.join(tmpDir, 'channels', 'feishu', 'chats', 'Worker_A', `${todayStr}.md`);
+        assert.equal(fs.existsSync(chatPath), true);
+        const mdText = fs.readFileSync(chatPath, 'utf8');
         assert.equal(mdText.includes('帮我异步调研一下并分两次回复'), true);
         assert.equal(mdText.includes('收到，已启动后台调研，稍后同步结果。'), true);
         assert.equal(mdText.includes(`Worker_A（跟进 #${String(msgId)}）`), true);
         assert.equal(mdText.includes('调研完成：这是第二条异步跟进结果。'), true);
+      } finally {
+        await env.close();
+      }
+    } finally {
+      testTmp.removeTestTempDir(tmpDir);
+    }
+  });
+
+  void test.it('用例 6：飞书入站附件按成员分目录落盘 channels/feishu/chats/<person>/files/YYYY-MM-DD/ 并严守 SEC-03', async () => {
+    const tmpDir = testTmp.createTestTempDir('v08056-person-files-');
+    try {
+      const env = await createSenderDirectEnv({
+        dataDir: tmpDir,
+        relay: {
+          senderP2pDirect: [{ bot: 'bot_front', openId: 'ou_test_user_a', helper: 'Worker_A' }],
+          ownerP2pDirect: [{ bot: 'bot_front', helper: 'Owner_Worker' }],
+        },
+      });
+      try {
+        const nowDate = new Date();
+        const pad2 = (num: number): string => String(num).padStart(2, '0');
+        const todayStr = `${String(nowDate.getFullYear())}-${pad2(nowDate.getMonth() + 1)}-${pad2(nowDate.getDate())}`;
+
+        //M 6a. 老板发送图片附件 -> 落盘至 channels/feishu/chats/master/files/YYYY-MM-DD/。
+        env.transport.resources.set('om_att_owner:img_owner_1', {
+          buffer: TINY_PNG_BUFFER,
+          contentType: 'image/png',
+          fileName: 'owner_shot.png',
+        });
+        await env.transport.emitInbound({
+          app_id: 'cli_test_app_front',
+          sender: { sender_type: 'user', sender_id: { open_id: 'ou_test_owner' } },
+          message: {
+            message_id: 'om_att_owner',
+            chat_id: 'oc_att_owner',
+            chat_type: 'p2p',
+            message_type: 'image',
+            content: JSON.stringify({ image_key: 'img_owner_1' }),
+          },
+        });
+        const ownerInbox = await fetchWorkerInbox(env.httpServer, 'Owner_Worker');
+        assert.equal(ownerInbox.length, 1);
+        const ownerRelPrefix = `channels/feishu/chats/master/files/${todayStr}/`;
+        assert.equal(ownerInbox[0].text.replace(/\\/gu, '/').includes(ownerRelPrefix), true);
+        const ownerFilesDir = path.join(tmpDir, 'channels', 'feishu', 'chats', 'master', 'files', todayStr);
+        assert.equal(fs.existsSync(ownerFilesDir), true);
+        assert.equal(fs.readdirSync(ownerFilesDir).length, 1);
+
+        //M 6b. 老板同步验证 followUp=true 异步跟进也落盘至 channels/feishu/chats/master/YYYY-MM-DD.md。
+        await postWorkerReply({
+          httpServer: env.httpServer,
+          id: ownerInbox[0].id,
+          workerId: 'Owner_Worker',
+          text: '已收到老板截图，先分析中。',
+        });
+        const ownerFollowUpRes = await env.httpServer.getFastify().inject({
+          method: 'POST',
+          url: '/api/relay/reply',
+          headers: { authorization: 'Bearer worker_sd_tok_056' },
+          payload: {
+            id: ownerInbox[0].id,
+            workerId: 'Owner_Worker',
+            text: '截图分析完毕：全部正常。',
+            followUp: true,
+          },
+        });
+        assert.equal(ownerFollowUpRes.statusCode, 200);
+        const masterMd = fs.readFileSync(
+          path.join(tmpDir, 'channels', 'feishu', 'chats', 'master', `${todayStr}.md`),
+          'utf8',
+        );
+        assert.equal(masterMd.includes(`Owner_Worker（回复 #${String(ownerInbox[0].id)}）`), true);
+        assert.equal(masterMd.includes(`Owner_Worker（跟进 #${String(ownerInbox[0].id)}）`), true);
+        assert.equal(masterMd.includes('截图分析完毕：全部正常。'), true);
+
+        //M 6c. sender_p2p_direct 好友发送图片 -> 落盘至 channels/feishu/chats/Worker_A/files/YYYY-MM-DD/。
+        env.transport.resources.set('om_att_friend:img_friend_1', {
+          buffer: TINY_PNG_BUFFER,
+          contentType: 'image/png',
+          fileName: 'friend_shot.png',
+        });
+        await env.transport.emitInbound({
+          app_id: 'cli_test_app_front',
+          sender: { sender_type: 'user', sender_id: { open_id: 'ou_test_user_a' } },
+          message: {
+            message_id: 'om_att_friend',
+            chat_id: 'oc_att_friend',
+            chat_type: 'p2p',
+            message_type: 'image',
+            content: JSON.stringify({ image_key: 'img_friend_1' }),
+          },
+        });
+        const friendInbox = await fetchWorkerInbox(env.httpServer, 'Worker_A');
+        assert.equal(friendInbox.length, 1);
+        const friendRelPrefix = `channels/feishu/chats/Worker_A/files/${todayStr}/`;
+        assert.equal(friendInbox[0].text.replace(/\\/gu, '/').includes(friendRelPrefix), true);
+        const friendFilesDir = path.join(tmpDir, 'channels', 'feishu', 'chats', 'Worker_A', 'files', todayStr);
+        assert.equal(fs.existsSync(friendFilesDir), true);
+        assert.equal(fs.readdirSync(friendFilesDir).length, 1);
+
+        //M 6d. 未配置 sender_p2p_direct 的访客发送附件 -> 落盘至 channels/feishu/chats/guest_<safeId>/files/YYYY-MM-DD/。
+        env.transport.resources.set('om_att_guest:img_guest_1', {
+          buffer: TINY_PNG_BUFFER,
+          contentType: 'image/png',
+          fileName: 'guest_shot.png',
+        });
+        await env.transport.emitInbound({
+          app_id: 'cli_test_app_front',
+          sender: { sender_type: 'user', sender_id: { open_id: 'ou_test_guest_c' } },
+          message: {
+            message_id: 'om_att_guest',
+            chat_id: 'oc_att_guest',
+            chat_type: 'p2p',
+            message_type: 'image',
+            content: JSON.stringify({ image_key: 'img_guest_1' }),
+          },
+        });
+        const guestFilesDir = path.join(
+          tmpDir,
+          'channels',
+          'feishu',
+          'chats',
+          'guest_ou_test_guest_c',
+          'files',
+          todayStr,
+        );
+        assert.equal(fs.existsSync(guestFilesDir), true);
+        assert.equal(fs.readdirSync(guestFilesDir).length, 1);
+
+        //M 6e. 恶意路径穿越 open_id 必须经 SEC-03 严格净化，落盘至安全目录且零 `..` 越界。
+        env.transport.resources.set('om_att_evil:img_evil_1', {
+          buffer: TINY_PNG_BUFFER,
+          contentType: 'image/png',
+          fileName: '../../evil.png',
+        });
+        await env.transport.emitInbound({
+          app_id: 'cli_test_app_front',
+          sender: { sender_type: 'user', sender_id: { open_id: '../../evil/guest' } },
+          message: {
+            message_id: 'om_att_evil',
+            chat_id: 'oc_att_evil',
+            chat_type: 'p2p',
+            message_type: 'image',
+            content: JSON.stringify({ image_key: 'img_evil_1' }),
+          },
+        });
+        const evilSanitizedDir = path.join(
+          tmpDir,
+          'channels',
+          'feishu',
+          'chats',
+          'guest_evil_guest',
+          'files',
+          todayStr,
+        );
+        assert.equal(fs.existsSync(evilSanitizedDir), true);
+        assert.equal(fs.readdirSync(evilSanitizedDir).length, 1);
+      } finally {
+        await env.close();
+      }
+    } finally {
+      testTmp.removeTestTempDir(tmpDir);
+    }
+  });
+
+  void test.it('用例 7：Broadcast_Workers.ts 按需向指定节点广播 [SYSTEM_NOTICE] 内部通知并拦截自发自收', async () => {
+    const tmpDir = testTmp.createTestTempDir('v08056-broadcast-');
+    try {
+      const env = await createSenderDirectEnv({ dataDir: tmpDir });
+      try {
+        const parsed = broadcastMod.parseBroadcastCliArgs({
+          args: [
+            '--workers',
+            'Worker_A, Worker_B, Worker_A',
+            '--message',
+            '新策略已上线，请查看文档',
+            '--from',
+            'XiaoHe',
+            '--url',
+            env.baseUrl,
+            '--token',
+            'worker_sd_tok_056',
+          ],
+          env: {},
+        });
+        assert.deepEqual(parsed.workers, ['Worker_A', 'Worker_B']);
+        assert.equal(parsed.message, '[SYSTEM_NOTICE] 新策略已上线，请查看文档');
+        assert.equal(parsed.fromWorker, 'XiaoHe');
+
+        assert.throws(() => {
+          broadcastMod.parseBroadcastCliArgs({
+            args: ['--workers', 'XiaoHe,Worker_A', '--message', '禁止发给自己'],
+            env: {},
+          });
+        }, /不能包含发送方自身节点/u);
+
+        const deliveries = await broadcastMod.broadcastSystemNotice({ options: parsed });
+        assert.equal(deliveries.length, 2);
+        assert.equal(deliveries[0].ok, true);
+        assert.equal(deliveries[1].ok, true);
+
+        const inboxA = await fetchWorkerInbox(env.httpServer, 'Worker_A');
+        const inboxB = await fetchWorkerInbox(env.httpServer, 'Worker_B');
+        assert.equal(inboxA.length, 1);
+        assert.equal(inboxA[0].fromWorker, 'XiaoHe');
+        assert.equal(inboxA[0].text, '[SYSTEM_NOTICE] 新策略已上线，请查看文档');
+        assert.equal(inboxB.length, 1);
+        assert.equal(inboxB[0].fromWorker, 'XiaoHe');
+        assert.equal(inboxB[0].text, '[SYSTEM_NOTICE] 新策略已上线，请查看文档');
       } finally {
         await env.close();
       }
