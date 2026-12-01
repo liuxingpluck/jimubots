@@ -8,6 +8,7 @@
  * 6. 强制 `SEC-01` `boss_admin` vs `worker_relay` 双令牌角色隔离：外部 `worker_relay` 严禁自审批或越权操作管理接口。
  */
 import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as cordis from 'cordis';
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -140,7 +141,22 @@ export interface RelayExclusiveBotRule {
   readonly helper: string;    /** 目标协同消费节点 workerId */
 }
 
-/** 外部助手前缀直通规则（第 2 级优先级，外部人员与群聊均可用）。 */
+/** 按发送者 `open_id` 精确匹配指定机器人私聊免前缀直通规则（第 1.5 级优先级）。 */
+export interface RelaySenderP2pDirectRule {
+  readonly bot: string;       /** 目标飞书前台机器人 ID */
+  readonly openId: string;    /** 目标发送者飞书 open_id */
+  readonly helper: string;    /** 目标协同消费节点 workerId */
+}
+
+/** 配置输入形态的按发送者私聊直通规则（同时兼容 camelCase `openId` 与 YAML snake_case `open_id`）。 */
+export interface RelaySenderP2pDirectRuleInput {
+  readonly bot: string;         /** 目标飞书前台机器人 ID */
+  readonly openId?: string;     /** 目标发送者飞书 open_id（camelCase） */
+  readonly open_id?: string;    /** 目标发送者飞书 open_id（snake_case） */
+  readonly helper: string;      /** 目标协同消费节点 workerId */
+}
+
+/** 外部助手前缀直通规则（第 2 级优先级，默认仅老板可用，可经配置开放给非老板）。 */
 export interface RelayHelperRule {
   readonly name: string;                     /** 外部助手唯一名称（对应目标 workerId） */
   readonly title?: string;                   /** 可选展示名称 */
@@ -177,25 +193,29 @@ export interface RelayFeishuMeta {
 
 /** relay 插件挂载配置参数（可通过 apply 参数或 config.yaml 的 relay 段配置）。 */
 export interface RelayPluginConfig {
-  readonly workerToken?: string;                                         /** 共享的外部 worker_relay Bearer 令牌 */
-  readonly workerTokens?: Readonly<Record<string, string>>;              /** 按 workerId 绑定的专用令牌映射表 */
-  readonly defaultLeaseTtlMs?: number;                                   /** 默认节点心跳租约毫秒数（默认 60000） */
-  readonly sweepIntervalMs?: number;                                     /** 可选后台定时扫尾间隔毫秒数（默认 0 关闭） */
-  readonly exclusiveBots?: readonly RelayExclusiveBotRule[];             /** 独占机器人直通规则列表（camelCase） */
-  readonly exclusive_bots?: readonly RelayExclusiveBotRule[];            /** 独占机器人直通规则列表（snake_case） */
-  readonly helpers?: readonly RelayHelperRule[];                         /** 外部助手前缀直通规则列表 */
-  readonly ownerP2pDirect?: readonly RelayOwnerP2pDirectRule[];          /** 老板私聊免前缀直通规则（camelCase） */
-  readonly owner_p2p_direct?: readonly RelayOwnerP2pDirectRule[];        /** 老板私聊免前缀直通规则（snake_case） */
-  readonly ownerGroupDirect?: readonly RelayOwnerGroupDirectRule[];      /** 老板群聊免前缀直通规则（camelCase） */
-  readonly owner_group_direct?: readonly RelayOwnerGroupDirectRule[];    /** 老板群聊免前缀直通规则（snake_case） */
-  readonly feishuDirectWorker?: string;                                  /** 兜底飞书直通目标 workerId（camelCase） */
-  readonly feishu_direct_worker?: string;                                /** 兜底飞书直通目标 workerId（snake_case） */
-  readonly feishuOwnerOnly?: boolean;                                    /** 兜底直通是否仅接管老板消息（camelCase） */
-  readonly feishu_owner_only?: boolean;                                  /** 兜底直通是否仅接管老板消息（snake_case） */
-  readonly feishuBotIds?: readonly string[];                             /** 兜底直通限定机器人 ID（camelCase） */
-  readonly feishu_bot_ids?: readonly string[];                           /** 兜底直通限定机器人 ID（snake_case） */
-  readonly feishuPlaceholder?: boolean | string;                         /** 是否在飞书直通转发时发送占位提示（回信后自动撤回） */
-  readonly feishu_placeholder?: boolean | string;                        /** 飞书直通占位提示配置（snake_case） */
+  readonly workerToken?: string;                                            /** 共享的外部 worker_relay Bearer 令牌 */
+  readonly workerTokens?: Readonly<Record<string, string>>;                 /** 按 workerId 绑定的专用令牌映射表 */
+  readonly defaultLeaseTtlMs?: number;                                      /** 默认节点心跳租约毫秒数（默认 60000） */
+  readonly sweepIntervalMs?: number;                                        /** 可选后台定时扫尾间隔毫秒数（默认 0 关闭） */
+  readonly exclusiveBots?: readonly RelayExclusiveBotRule[];                /** 独占机器人直通规则列表（camelCase） */
+  readonly exclusive_bots?: readonly RelayExclusiveBotRule[];               /** 独占机器人直通规则列表（snake_case） */
+  readonly senderP2pDirect?: readonly RelaySenderP2pDirectRuleInput[];      /** 按发送者 open_id 私聊直通（camelCase） */
+  readonly sender_p2p_direct?: readonly RelaySenderP2pDirectRuleInput[];    /** 按发送者 open_id 私聊直通（snake_case） */
+  readonly helpers?: readonly RelayHelperRule[];                            /** 外部助手前缀直通规则列表 */
+  readonly nonOwnerPrefixRouting?: boolean;                                 /** 非老板可触发助手前缀（camelCase） */
+  readonly non_owner_prefix_routing?: boolean;                              /** 非老板可触发助手前缀（snake_case） */
+  readonly ownerP2pDirect?: readonly RelayOwnerP2pDirectRule[];             /** 老板私聊免前缀直通规则（camelCase） */
+  readonly owner_p2p_direct?: readonly RelayOwnerP2pDirectRule[];           /** 老板私聊免前缀直通规则（snake_case） */
+  readonly ownerGroupDirect?: readonly RelayOwnerGroupDirectRule[];         /** 老板群聊免前缀直通规则（camelCase） */
+  readonly owner_group_direct?: readonly RelayOwnerGroupDirectRule[];       /** 老板群聊免前缀直通规则（snake_case） */
+  readonly feishuDirectWorker?: string;                                     /** 兜底飞书直通目标 workerId（camelCase） */
+  readonly feishu_direct_worker?: string;                                   /** 兜底飞书直通目标 workerId（snake_case） */
+  readonly feishuOwnerOnly?: boolean;                                       /** 兜底直通是否仅接管老板消息（camelCase） */
+  readonly feishu_owner_only?: boolean;                                     /** 兜底直通是否仅接管老板消息（snake_case） */
+  readonly feishuBotIds?: readonly string[];                                /** 兜底直通限定机器人 ID（camelCase） */
+  readonly feishu_bot_ids?: readonly string[];                              /** 兜底直通限定机器人 ID（snake_case） */
+  readonly feishuPlaceholder?: boolean | string;                            /** 是否在飞书直通转发时发送占位提示（自动撤回） */
+  readonly feishu_placeholder?: boolean | string;                           /** 飞书直通占位提示配置（snake_case） */
 }
 
 /** 飞书聊天运行时 Relay 直通模式枚举（auto 走规则矩阵 / on 强制直通 / off 强制关闭仅走本地模型）。 */
@@ -408,6 +428,7 @@ export interface ReplyMessageInput {
   readonly alsoCloseIds?: readonly number[];                    /** 可选同批关闭的历史积压消息 ID 数组 */
   readonly attachments?: readonly ValidateAttachmentInput[];    /** 可选回执附件列表（SEC-03/SEC-05） */
   readonly closeNote?: string;                                  /** 可选连带关闭备注文本 */
+  readonly followUp?: boolean;                                  /** 可选异步续发跟进标记（允许向已回执原消息追加跟进） */
 }
 
 /** `replyMessage` 回执结果快照。 */
@@ -1096,8 +1117,10 @@ interface NormalizedRelayConfig {
   readonly defaultLeaseTtlMs: number;                                  /** 默认租约有效期毫秒数 */
   readonly sweepIntervalMs: number;                                    /** 后台定时扫尾间隔毫秒数 */
   readonly exclusiveBots: readonly RelayExclusiveBotRule[];            /** 第 1 级独占机器人直通规则 */
+  readonly senderP2pDirect: readonly RelaySenderP2pDirectRule[];       /** 第 1.5 级按发送者 open_id 私聊直通规则 */
   readonly helpersMeta: readonly RelayHelperDescriptor[];              /** 外部助手元信息清单 */
   readonly compiledPrefixes: readonly CompiledHelperPrefix[];          /** 第 2 级按长度降序的助手前缀 */
+  readonly nonOwnerPrefixRouting: boolean;                             /** 是否允许非老板触发第 2 级助手前缀（默认 false） */
   readonly ownerP2pDirect: readonly RelayOwnerP2pDirectRule[];         /** 第 3 级老板私聊直通规则 */
   readonly ownerGroupDirect: readonly NormalizedOwnerGroupRule[];      /** 第 4 级老板群聊直通规则 */
   readonly feishuDirectWorker: string;                                 /** 第 5 级兜底飞书直通 workerId */
@@ -1335,6 +1358,39 @@ function parseBotHelperRuleList(rawRules: unknown): Array<{ readonly bot: string
 }
 
 /**
+ * 解析 `sender_p2p_direct` 规则列表（支持 `openId` 与 `open_id` 双命名）。
+ * @param rawRules 原始配置数组。
+ * @returns 归一化按发送者私聊直通规则数组。
+ */
+function parseSenderP2pDirectList(rawRules: unknown): RelaySenderP2pDirectRule[] {
+  if (!Array.isArray(rawRules)) return [];
+
+  const parsed: RelaySenderP2pDirectRule[] = [];
+  for (const entry of rawRules) {
+    if (!checks.isRecord(entry)) {
+      continue;
+    }
+    const rawOpenId = entry.openId ?? entry.open_id;
+    let openId = '';
+    if (typeof rawOpenId === 'string') {
+      openId = rawOpenId.trim();
+    }
+    let bot = '';
+    if (typeof entry.bot === 'string') {
+      bot = entry.bot.trim();
+    }
+    let helper = '';
+    if (typeof entry.helper === 'string') {
+      helper = entry.helper.trim();
+    }
+    if (openId.length > 0 && bot.length > 0 && helper.length > 0) {
+      parsed.push({ bot, openId, helper });
+    }
+  }
+  return parsed;
+}
+
+/**
  * 解析 `owner_group_direct` 规则列表（支持 `chatId` 与 `chat_id` 双命名）。
  * @param rawRules 原始配置数组。
  * @returns 归一化群聊直通规则数组。
@@ -1524,8 +1580,14 @@ function parseRelayRuntimeConfig(rawConfig: Record<string, unknown>, adminServer
   }
 
   const exclusiveBots = parseBotHelperRuleList(rawConfig.exclusiveBots ?? rawConfig.exclusive_bots);
+  const senderP2pDirect = parseSenderP2pDirectList(rawConfig.senderP2pDirect ?? rawConfig.sender_p2p_direct);
   const helpersMeta = parseHelperDescriptors(rawConfig.helpers);
   const compiledPrefixes = parseCompiledHelperPrefixes(rawConfig.helpers);
+  let nonOwnerPrefixRouting = false;
+  const rawNonOwnerPrefix = rawConfig.nonOwnerPrefixRouting ?? rawConfig.non_owner_prefix_routing;
+  if (typeof rawNonOwnerPrefix === 'boolean') {
+    nonOwnerPrefixRouting = rawNonOwnerPrefix;
+  }
   const ownerP2pDirect = parseBotHelperRuleList(rawConfig.ownerP2pDirect ?? rawConfig.owner_p2p_direct);
   const ownerGroupDirect = parseOwnerGroupDirectList(rawConfig.ownerGroupDirect ?? rawConfig.owner_group_direct);
 
@@ -1566,8 +1628,10 @@ function parseRelayRuntimeConfig(rawConfig: Record<string, unknown>, adminServer
     defaultLeaseTtlMs,
     sweepIntervalMs,
     exclusiveBots,
+    senderP2pDirect,
     helpersMeta,
     compiledPrefixes,
+    nonOwnerPrefixRouting,
     ownerP2pDirect,
     ownerGroupDirect,
     feishuDirectWorker,
@@ -1587,6 +1651,49 @@ function readResourcesConfigSnapshot(resourcesService: unknown): checks.JimuConf
   if (!checks.isRecord(resourcesService.config)) return undefined;
 
   return resourcesService.config as unknown as checks.JimuConfig;
+}
+
+/**
+ * 安全调用 `ctx.resources.getRuntimeDir(subDir)`，获取并按需创建数据目录下的安全运行时子目录。
+ * @param resourcesService Cordis 上下文挂载的 resources 服务对象。
+ * @param subDir 相对数据根目录的安全子目录路径。
+ * @returns 已创建的绝对路径；不可用时返回 undefined。
+ */
+function resolveResourcesRuntimeDir(resourcesService: unknown, subDir: string): string | undefined {
+  if (!checks.isRecord(resourcesService)) return undefined;
+
+  const getRuntimeDir = resourcesService.getRuntimeDir;
+  if (typeof getRuntimeDir !== 'function') return undefined;
+
+  const result: unknown = (getRuntimeDir as (dir: string) => unknown).call(resourcesService, subDir);
+  if (typeof result === 'string' && result.trim().length > 0) return result;
+
+  return undefined;
+}
+
+/**
+ * 将目标协同节点名严格净化为 `[A-Za-z0-9_-]` 安全单段目录名（满足 SEC-03 防路径穿越红线）。
+ * @param rawWorker 原始节点名称。
+ * @returns 仅含安全字符的非空目录段名。
+ */
+function sanitizeTranscriptWorkerSegment(rawWorker: string): string {
+  const replaced = rawWorker.replace(/[^A-Za-z0-9_-]+/gu, '_').replace(/^_+|_+$/gu, '');
+  if (replaced.length > 0) return replaced.slice(0, 64);
+
+  return 'worker';
+}
+
+/**
+ * 将毫秒时间戳格式化为本地日期（`YYYY-MM-DD`）与时分秒（`HH:mm:ss`）。
+ * @param timestampMs 毫秒时间戳。
+ * @returns 格式化后的本地日期与时间字符串。
+ */
+function formatLocalDateStamp(timestampMs: number): { readonly dateStr: string; readonly timeStr: string } {
+  const dt = new Date(timestampMs);
+  const pad2 = (num: number): string => String(num).padStart(2, '0');
+  const dateStr = `${String(dt.getFullYear())}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+  const timeStr = `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}:${pad2(dt.getSeconds())}`;
+  return { dateStr, timeStr };
 }
 
 /**
@@ -2250,10 +2357,14 @@ export class RelayService extends cordis.Service {
     const primaryId = parsePositiveMessageId(input.id, 'id');
     const rawReplyText = parseRequiredRelayText(input.text, 'text');
     const safeReplyText = sanitizeRelayText(rawReplyText);
+    const isFollowUp = input.followUp === true;
 
     let expectedWorkerId: string | undefined;
     if (input.workerId !== undefined && input.workerId.trim().length > 0) {
       expectedWorkerId = parseRequiredIdentifier(input.workerId, 'workerId');
+    }
+    if (isFollowUp && expectedWorkerId === undefined) {
+      throw new RelayError(400, 'BAD_INPUT', 'followUp 续发必须显式提供与目标消息 toWorker 一致的 workerId');
     }
 
     const alsoCloseIds = parseAlsoCloseIds(input.alsoCloseIds, primaryId);
@@ -2276,7 +2387,9 @@ export class RelayService extends cordis.Service {
           `节点 ${expectedWorkerId} 无权回执投递给 ${primaryRow.toWorker} 的消息 #${String(primaryId)}`,
         );
       }
-      if (primaryRow.state !== 'pending') {
+
+      const isFollowUpOnReplied = isFollowUp && primaryRow.state === 'replied';
+      if (!isFollowUpOnReplied && primaryRow.state !== 'pending') {
         throw new RelayError(
           409,
           'MESSAGE_ALREADY_SETTLED',
@@ -2284,15 +2397,17 @@ export class RelayService extends cordis.Service {
         );
       }
 
-      await tx.updateWhere(
-        schema.relayMessagesTable,
-        {
-          state: 'replied',
-          replyText: safeReplyText,
-          repliedAt,
-        },
-        { id: primaryId },
-      );
+      if (!isFollowUpOnReplied) {
+        await tx.updateWhere(
+          schema.relayMessagesTable,
+          {
+            state: 'replied',
+            replyText: safeReplyText,
+            repliedAt,
+          },
+          { id: primaryId },
+        );
+      }
 
       const updatedPrimaryRow: RelayMessageRow = {
         ...primaryRow,
@@ -2342,6 +2457,7 @@ export class RelayService extends cordis.Service {
 
       return {
         primaryRow: updatedPrimaryRow,
+        isFollowUpOnReplied,
         closedIds,
         closedRows,
         skippedIds,
@@ -2354,6 +2470,25 @@ export class RelayService extends cordis.Service {
       const relayBotLink = this.relayBotMessageMap.get(repliedMessage.id);
       this.relayBotMessageMap.delete(repliedMessage.id);
       const feishuTarget = this.resolveFeishuSendTarget(repliedMessage);
+
+      //M 0. 若本条回信对应 sender_p2p_direct 飞书私聊直通消息，同步追加人类可读本地 Markdown 对话记录。
+      const isSenderDirectReply =
+        cachedCtx?.matchedRule === 'sender_p2p_direct'
+        || (
+          cachedCtx === undefined
+          && repliedMessage.fromWorker.startsWith(FEISHU_FROM_WORKER_PREFIX)
+          && this.runtimeConfig.senderP2pDirect.some((rule) => rule.helper === repliedMessage.toWorker)
+        );
+      if (isSenderDirectReply) {
+        this.appendSenderP2pTranscript({
+          kind: 'outbound',
+          targetWorker: repliedMessage.toWorker,
+          messageId: repliedMessage.id,
+          timestampMs: repliedMessage.repliedAt ?? repliedAt,
+          text: safeReplyText,
+          isFollowUp: txOutcome.isFollowUpOnReplied,
+        });
+      }
 
       //M 1. 若飞书入站曾发送过占位提示消息，在真实回信前安全撤回占位。
       if (cachedCtx?.placeholderMessageId !== undefined) {
@@ -2375,10 +2510,14 @@ export class RelayService extends cordis.Service {
         const botsSvc = this.ctx.get('bots');
         if (botsSvc !== undefined) {
           try {
+            let mirrorBotMessageId: string | undefined;
+            if (!txOutcome.isFollowUpOnReplied) {
+              mirrorBotMessageId = cachedCtx?.botMessageId ?? relayBotLink?.botMessageId;
+            }
             await botsSvc.mirrorReplyMessage({
               sessionId: targetMirrorSessionId,
-              botMessageId: cachedCtx?.botMessageId ?? relayBotLink?.botMessageId,
-              replyText: repliedMessage.replyText ?? '',
+              botMessageId: mirrorBotMessageId,
+              replyText: safeReplyText,
               workerId: repliedMessage.toWorker,
               from: `relay:${repliedMessage.toWorker}`,
               channel: 'relay',
@@ -2717,6 +2856,13 @@ export class RelayService extends cordis.Service {
         if (workerId !== undefined) {
           this.assertWorkerIdentityMatchesToken(authCtx, workerId);
         }
+        let followUp = false;
+        if (body.followUp !== undefined && body.followUp !== null) {
+          if (typeof body.followUp !== 'boolean') {
+            throw new RelayError(400, 'BAD_INPUT', 'followUp 必须为布尔值');
+          }
+          followUp = body.followUp;
+        }
         const replyResult = await this.replyMessage({
           id: body.id as number,
           text: body.text as string,
@@ -2724,6 +2870,7 @@ export class RelayService extends cordis.Service {
           alsoCloseIds: body.alsoCloseIds as readonly number[] | undefined,
           attachments: body.attachments as readonly ValidateAttachmentInput[] | undefined,
           closeNote: body.closeNote as string | undefined,
+          followUp,
         });
         await reply.code(200).send({
           ok: true,
@@ -3658,19 +3805,21 @@ export class RelayService extends cordis.Service {
   }
 
   /**
-   * 按运行时模式开关（on/off/auto）与五级严格优先级解析飞书入站消息的目标协同节点：
-   * `exclusive_bots` > `helpers[].prefixes` > `owner_p2p_direct` > `owner_group_direct` > `feishuDirectWorker`。
-   * @param params 包含应用 ID、机器人 ID、机器人名、聊天 ID、聊天类型、是否老板与正文文本的单对象入参。
+   * 按运行时模式开关（on/off/auto）与多级严格优先级解析飞书入站消息的目标协同节点：
+   * `exclusive_bots` > `sender_p2p_direct` > `helpers[].prefixes`（默认仅老板） >
+   * `owner_p2p_direct` > `owner_group_direct` > `feishuDirectWorker`。
+   * @param params 包含应用 ID、机器人 ID、机器人名、聊天 ID、聊天类型、发送者 open_id、是否老板与正文文本的单对象入参。
    * @returns 命中的路由结果；未命中任何规则或被 `/relay off` 关闭时返回 undefined。
    */
   private resolveFeishuRoute(params: {
-    readonly appId?: string;                     /** 入站飞书应用 ID */
-    readonly botId: string;                      /** 入站飞书前台机器人 ID */
-    readonly botName?: string;                   /** 可选入站机器人展示名 */
-    readonly chatId: string;                     /** 入站飞书聊天 ID */
-    readonly chatType: string;                   /** 聊天类型（p2p / group） */
-    readonly isOwner: boolean;                   /** 发送者是否为老板 */
-    readonly text: string;                       /** 提取纯化后的正文 */
+    readonly appId?: string;          /** 入站飞书应用 ID */
+    readonly botId: string;           /** 入站飞书前台机器人 ID */
+    readonly botName?: string;        /** 可选入站机器人展示名 */
+    readonly chatId: string;          /** 入站飞书聊天 ID */
+    readonly chatType: string;        /** 聊天类型（p2p / group） */
+    readonly senderOpenId: string;    /** 发送者飞书 open_id */
+    readonly isOwner: boolean;        /** 发送者是否为老板 */
+    readonly text: string;            /** 提取纯化后的正文 */
   }): FeishuRouteResolution | undefined {
     const modeState = this.getFeishuRelayMode({ appId: params.appId, chatId: params.chatId });
     if (modeState.mode === 'off') return undefined;
@@ -3689,19 +3838,31 @@ export class RelayService extends cordis.Service {
       }
     }
 
-    //M 第 2 级：外部助手前缀路由（外部成员与群聊均可用，按前缀长度降序匹配）。
-    const prefixHit = matchHelperPrefixRule({
-      compiledPrefixes: cfg.compiledPrefixes,
-      text: params.text,
-      extraBotLabels,
-    });
-    if (prefixHit !== undefined) {
-      return {
-        targetWorker: prefixHit.helperName,
-        matchedRule: 'helpers.prefixes',
-        matchedPrefix: prefixHit.matchedPrefix,
-        isLegacyDirect: false,
-      };
+    //M 第 1.5 级：按发送者 open_id 精确匹配指定机器人私聊免前缀直通（高于前缀与老板私聊直通）。
+    if (params.chatType === 'p2p' && params.botId.length > 0 && params.senderOpenId.length > 0) {
+      const senderRule = cfg.senderP2pDirect.find(
+        (rule) => rule.bot === params.botId && rule.openId === params.senderOpenId,
+      );
+      if (senderRule !== undefined) {
+        return { targetWorker: senderRule.helper, matchedRule: 'sender_p2p_direct', isLegacyDirect: false };
+      }
+    }
+
+    //M 第 2 级：外部助手前缀路由（安全护盾：默认仅老板可触发，需显式开启 non_owner_prefix_routing 才放行非老板）。
+    if (params.isOwner || cfg.nonOwnerPrefixRouting) {
+      const prefixHit = matchHelperPrefixRule({
+        compiledPrefixes: cfg.compiledPrefixes,
+        text: params.text,
+        extraBotLabels,
+      });
+      if (prefixHit !== undefined) {
+        return {
+          targetWorker: prefixHit.helperName,
+          matchedRule: 'helpers.prefixes',
+          matchedPrefix: prefixHit.matchedPrefix,
+          isLegacyDirect: false,
+        };
+      }
     }
 
     //M 第 3 级：仅老板私聊指定机器人免前缀直通。
@@ -3818,6 +3979,7 @@ export class RelayService extends cordis.Service {
       botName,
       chatId,
       chatType,
+      senderOpenId,
       isOwner,
       text,
     });
@@ -3850,6 +4012,17 @@ export class RelayService extends cordis.Service {
       attachments: relayAttachmentsArg,
       createdAt: nowMs,
     });
+
+    if (routeResolution.matchedRule === 'sender_p2p_direct') {
+      this.appendSenderP2pTranscript({
+        kind: 'inbound',
+        targetWorker: routeResolution.targetWorker,
+        messageId: enqueued.id,
+        timestampMs: nowMs,
+        text: enqueued.text,
+        senderOpenId,
+      });
+    }
 
     const relayPending = await this.buildRelayPendingMeta({
       workerId: routeResolution.targetWorker,
@@ -3930,6 +4103,53 @@ export class RelayService extends cordis.Service {
       placeholderMessageId,
     });
     rawEvent.handled = true;
+  }
+
+  /**
+   * 为命中 `sender_p2p_direct` 的飞书私聊入站与回信追加人类可读本地 Markdown 对话记录：
+   * `<dataDir>/channels/feishu/transcripts/<safeTargetWorker>/<YYYY-MM-DD>.md`（SEC-02 脱敏 + SEC-03 路径约束）。
+   * @param input 包含方向、目标节点、消息 ID、时间戳、正文与可选发送者 open_id 的单对象入参。
+   */
+  private appendSenderP2pTranscript(input: {
+    readonly kind: 'inbound' | 'outbound';    /** 记录方向（用户入站或节点回信） */
+    readonly targetWorker: string;            /** 目标协同节点 ID */
+    readonly messageId: number;               /** 协同消息整数 ID */
+    readonly timestampMs: number;             /** 毫秒时间戳 */
+    readonly text: string;                    /** 待落盘正文（自动经 SEC-02 脱敏） */
+    readonly senderOpenId?: string;           /** 可选入站用户飞书 open_id */
+    readonly isFollowUp?: boolean;            /** 可选是否为异步续发跟进回复 */
+  }): void {
+    try {
+      const safeWorker = sanitizeTranscriptWorkerSegment(input.targetWorker);
+      const workerDir = resolveResourcesRuntimeDir(this.ctx.resources, `channels/feishu/transcripts/${safeWorker}`);
+      if (workerDir === undefined) return;
+
+      const { dateStr, timeStr } = formatLocalDateStamp(input.timestampMs);
+      const filePath = path.join(workerDir, `${dateStr}.md`);
+      const safeText = sanitizeRelayText(input.text).trim();
+
+      let entryText = '';
+      if (input.kind === 'inbound') {
+        let senderLabel = 'unknown';
+        if (input.senderOpenId !== undefined && input.senderOpenId.trim().length > 0) {
+          senderLabel = input.senderOpenId.trim();
+        }
+        entryText = `### [${timeStr}] 用户（\`${senderLabel}\` · msg #${String(input.messageId)}）\n${safeText}\n\n`;
+      }
+      if (input.kind === 'outbound') {
+        let replyLabel = '回复';
+        if (input.isFollowUp === true) {
+          replyLabel = '跟进';
+        }
+        entryText = `### [${timeStr}] ${safeWorker}（${replyLabel} #${String(input.messageId)}）\n${safeText}\n\n---\n\n`;
+      }
+      if (entryText.length === 0) return;
+
+      fs.appendFileSync(filePath, entryText, 'utf8');
+    } catch (transcriptErr: unknown) {
+      const summary = sessionHelpers.getErrorSummary(transcriptErr);
+      console.warn(`[relay] 写入 sender_p2p_direct 本地 Markdown 记录失败：${summary}`);
+    }
   }
 
   /**

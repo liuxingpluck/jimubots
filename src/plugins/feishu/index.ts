@@ -163,6 +163,12 @@ const SAFE_FEISHU_SEND_DATA_SUBDIRS = new Set([
 const FEISHU_TOOL_SESSION_KINDS: readonly string[] = ['front', 'work', 'background'];
 const APP_KEY_SEPARATOR = '::';
 
+/** 内存记录的最近入站飞书发送者有界上限条目数。 */
+const MAX_RECENT_FEISHU_SENDERS = 100;
+
+/** 最近入站发送者预览正文最大保留字符数。 */
+const MAX_RECENT_SENDER_PREVIEW_CHARS = 40;
+
 /** 定时清理过期去重记录的最小与最大扫描周期（毫秒）。 */
 const MIN_DEDUP_SWEEP_MS = 1_000;
 const MAX_DEDUP_SWEEP_MS = 60_000;
@@ -310,16 +316,29 @@ export interface FeishuAppStatusSnapshot {
   readonly processedCount: number;     /** 该应用累计受理并处理的非重复入站消息数 */
 }
 
+/** 最近入站飞书发送者脱敏摘要记录（供 `GET /api/feishu/status` 快速发现发送者 `open_id` 与 `chatId`）。 */
+export interface FeishuRecentSenderRecord {
+  readonly appId: string;           /** 接收消息的飞书应用 ID */
+  readonly botId: string;           /** 归属前台机器人 ID */
+  readonly senderOpenId: string;    /** 发送者飞书 open_id */
+  readonly chatId: string;          /** 所属飞书聊天 ID */
+  readonly chatType: string;        /** 聊天场景类型（p2p / group） */
+  readonly isOwner: boolean;        /** 是否命中老板身份 */
+  readonly lastSeenAt: number;      /** 最近一次入站毫秒时间戳 */
+  readonly previewText: string;     /** 经 SEC-02 脱敏并截断至 40 字符的消息预览 */
+}
+
 /** `GET /api/feishu/status` 与 `getStatus()` 返回的脱敏状态快照（SEC-02 绝不含 appSecret）。 */
 export interface FeishuStatusSnapshot {
-  readonly enabled: boolean;                               /** 飞书渠道是否至少启用 1 个应用 */
-  readonly connected: boolean;                             /** 当前是否至少有 1 个长连接已连通 */
-  readonly botId: string;                                  /** 主入口默认路由的机器人 ID */
-  readonly hasCredentials: boolean;                        /** 是否至少有 1 个应用已配置非空凭证 */
-  readonly activeChatCount: number;                        /** 已映射持久化会话的活跃聊天计数 */
-  readonly processedCount: number;                         /** 全部应用累计受理并处理的非重复入站消息总数 */
-  readonly pairedOwnerCount?: number;                      /** 已通过一次性配对码自动认主绑定的主人数量 */
-  readonly apps?: readonly FeishuAppStatusSnapshot[];      /** 多应用并发状态明细列表 */
+  readonly enabled: boolean;                                       /** 飞书渠道是否至少启用 1 个应用 */
+  readonly connected: boolean;                                     /** 当前是否至少有 1 个长连接已连通 */
+  readonly botId: string;                                          /** 主入口默认路由的机器人 ID */
+  readonly hasCredentials: boolean;                                /** 是否至少有 1 个应用已配置非空凭证 */
+  readonly activeChatCount: number;                                /** 已映射持久化会话的活跃聊天计数 */
+  readonly processedCount: number;                                 /** 全部应用累计受理并处理的非重复入站消息总数 */
+  readonly pairedOwnerCount?: number;                              /** 已通过一次性配对码自动认主绑定的主人数量 */
+  readonly apps?: readonly FeishuAppStatusSnapshot[];              /** 多应用并发状态明细列表 */
+  readonly recentSenders?: readonly FeishuRecentSenderRecord[];    /** 最近入站飞书发送者脱敏摘要列表（最多 100 条） */
 }
 
 /** 一次性飞书配对认主码签发结果（单次有效、超时自动作废）。 */
@@ -1271,6 +1290,9 @@ export class FeishuService extends cordis.Service {
     }
   >();
 
+  /** 最近入站飞书发送者有界 LRU 映射（上限 100 条，键为 `${appId}::${senderOpenId}::${chatId}`）。 */
+  private readonly recentSenders = new Map<string, FeishuRecentSenderRecord>();
+
   /** 当前有效的一次性配对码。 */
   private activePairingCode: { readonly code: string; readonly expiresAt: number } | undefined;
   private disposed = false;                                               /** 服务是否已进入停机清理状态 */
@@ -1410,6 +1432,7 @@ export class FeishuService extends cordis.Service {
       processedCount,
       pairedOwnerCount: this.pairedOwnerOpenIds.size,
       apps: appSnapshots,
+      recentSenders: Array.from(this.recentSenders.values()).reverse(),
     };
   }
 
@@ -1883,8 +1906,60 @@ export class FeishuService extends cordis.Service {
     this.activeChatRuns.clear();
     this.activeRunsByMessageId.clear();
     this.sessionOwnerMap.clear();
+    this.recentSenders.clear();
     await this.disconnect();
     this.inFlightMessageIds.clear();
+  }
+
+  /**
+   * 记录最近入站飞书发送者脱敏摘要到有界 LRU 映射（最多 100 条，预览正文经 SEC-02 脱敏并截断至 40 字符）。
+   * @param input 飞书入站发送者与消息预览上下文（单对象入参 `#783`）。
+   */
+  private recordRecentSender(input: {
+    readonly appId: string;             /** 接收消息的飞书应用 ID */
+    readonly botId: string;             /** 归属前台机器人 ID */
+    readonly senderOpenId: string;      /** 发送者飞书 open_id */
+    readonly chatId: string;            /** 所属飞书聊天 ID */
+    readonly chatType: string;          /** 聊天场景类型（p2p / group） */
+    readonly isOwner: boolean;          /** 是否命中老板身份 */
+    readonly lastSeenAt: number;        /** 最近一次入站毫秒时间戳 */
+    readonly rawText: string;           /** 原始提取正文 */
+    readonly rawMessageType: string;    /** 原始飞书消息类型 */
+  }): void {
+    if (input.senderOpenId.length === 0) return;
+
+    let previewSource = input.rawText.replace(/\s+/gu, ' ').trim();
+    if (previewSource.length === 0 && input.rawMessageType.trim().length > 0) {
+      previewSource = `[${input.rawMessageType.trim()}]`;
+    }
+    const redacted = transportMod.sanitizeSecretText(previewSource, this.getAllAppSecrets());
+    const chars = Array.from(redacted);
+    let previewText = redacted;
+    if (chars.length > MAX_RECENT_SENDER_PREVIEW_CHARS) {
+      previewText = chars.slice(0, MAX_RECENT_SENDER_PREVIEW_CHARS).join('');
+    }
+
+    const senderKey = `${input.appId}${APP_KEY_SEPARATOR}${input.senderOpenId}${APP_KEY_SEPARATOR}${input.chatId}`;
+    if (this.recentSenders.has(senderKey)) {
+      this.recentSenders.delete(senderKey);
+    }
+    this.recentSenders.set(senderKey, {
+      appId: input.appId,
+      botId: input.botId,
+      senderOpenId: input.senderOpenId,
+      chatId: input.chatId,
+      chatType: input.chatType,
+      isOwner: input.isOwner,
+      lastSeenAt: input.lastSeenAt,
+      previewText,
+    });
+    while (this.recentSenders.size > MAX_RECENT_FEISHU_SENDERS) {
+      const oldestKey = this.recentSenders.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      this.recentSenders.delete(oldestKey);
+    }
   }
 
   /**
@@ -1966,6 +2041,20 @@ export class FeishuService extends cordis.Service {
         nowMs,
       });
       if (pairedResult !== undefined) return pairedResult;
+
+      const observedChatType = (event.message.chat_type ?? '').trim().toLowerCase();
+      const observedIsOwner = senderOpenId.length > 0 && appRuntime.ownerOpenIdSet.has(senderOpenId);
+      this.recordRecentSender({
+        appId: effectiveAppId,
+        botId: targetBotId,
+        senderOpenId,
+        chatId,
+        chatType: observedChatType,
+        isOwner: observedIsOwner,
+        lastSeenAt: nowMs,
+        rawText: parsedBody.text,
+        rawMessageType: event.message.message_type ?? '',
+      });
 
       //G 3. 仅当显式配置了非空 allowedOpenIds 时才白名单拦截；未配置（为空）则放行外部群与外部人发话。
       if (

@@ -175,6 +175,7 @@ function buildParityConfigYaml(options: {
     lines.push(`  feishu_placeholder: ${JSON.stringify(options.feishuPlaceholder)}`);
   }
   lines.push(
+    '  non_owner_prefix_routing: true',
     '  helpers:',
     '    - name: "Claude"',
     '      title: "周小灵"',

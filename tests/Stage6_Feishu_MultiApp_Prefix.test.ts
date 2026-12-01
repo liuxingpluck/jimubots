@@ -83,6 +83,7 @@ interface TestRelayRoutingSpec {
     readonly prefixes: readonly string[];
     readonly caseInsensitive?: boolean;
   }>;
+  readonly nonOwnerPrefixRouting?: boolean;
   readonly ownerP2pDirect?: ReadonlyArray<{ readonly bot: string; readonly helper: string }>;
   readonly ownerGroupDirect?: ReadonlyArray<{ readonly chatId: string; readonly bot: string; readonly helper: string }>;
   readonly feishuDirectWorker?: string;
@@ -171,6 +172,9 @@ function buildMultiAppConfigYaml(options: {
           lines.push(`        - ${JSON.stringify(prefix)}`);
         }
       }
+    }
+    if (options.relay.nonOwnerPrefixRouting !== undefined) {
+      lines.push(`  non_owner_prefix_routing: ${String(options.relay.nonOwnerPrefixRouting)}`);
     }
     if (options.relay.ownerP2pDirect !== undefined && options.relay.ownerP2pDirect.length > 0) {
       lines.push('  owner_p2p_direct:');
@@ -466,6 +470,7 @@ void test.describe('Stage6 飞书多应用 + 五级直通与前缀路由矩阵�
           { appId: 'cli_app_zxl', botId: 'zxl' },
         ],
         relay: {
+          nonOwnerPrefixRouting: true,
           helpers: [
             { name: 'Claude', title: '哈基米', prefixes: ['cc ', 'CC ', '北美大豆包', '哈基米大帝', '哈基米'] },
             { name: 'HanXin', title: '韩信', prefixes: ['hx ', '韩信 '] },
@@ -612,6 +617,7 @@ void test.describe('Stage6 飞书多应用 + 五级直通与前缀路由矩阵�
           apps,
           relay: {
             exclusiveBots: [{ bot: 'excl_bot', helper: 'ExclusiveWorker' }],
+            nonOwnerPrefixRouting: true,
             helpers: [
               //M 故将短前缀放前面、长前缀放后面，验证按前缀长度降序匹配。
               { name: 'ShortHjmWorker', prefixes: ['哈基米'] },
@@ -810,6 +816,7 @@ void test.describe('Stage6 飞书多应用 + 五级直通与前缀路由矩阵�
             { appId: 'cli_app_zxl', botId: 'zxl' },
           ],
           relay: {
+            nonOwnerPrefixRouting: true,
             helpers: [{ name: 'HanXin', title: '韩信', prefixes: ['hx ', '韩信 '] }],
           },
         });
