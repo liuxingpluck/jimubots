@@ -70,6 +70,7 @@ pub const DEFAULT_DATA_DIR_NAME: &str = "jimubotsData";
 pub const LOOPBACK_HOST: &str = "127.0.0.1";
 
 const CONFIG_FILE_NAME: &str = "config.yaml";
+const CONFIG_EXAMPLE_FILE_NAME: &str = "config.example.yaml";
 const HEALTH_PATH: &str = "/api/health";
 const PROGRAMS_PATH: &str = "/api/programs";
 const BACKEND_EXE_STEM: &str = "jimubots-server";
@@ -914,6 +915,103 @@ fn discover_bun_executable() -> String {
     )
 }
 
+/// 按优先级定位随包分发的零密钥配置模板 `config.example.yaml`（支持 macOS `.app`、Linux AppImage/XDG 与便携目录）。
+pub fn discover_config_example_template(
+    exe_dir: &Path,
+    data_dir: &Path,
+    runtime_dir: &Path,
+) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(bundle_dirs) = macos_app_bundle_dirs(exe_dir) {
+        candidates.push(bundle_dirs.resources_dir.join("runtime").join(CONFIG_EXAMPLE_FILE_NAME));
+        candidates.push(bundle_dirs.resources_dir.join(CONFIG_EXAMPLE_FILE_NAME));
+        candidates.push(
+            bundle_dirs
+                .bundle_parent
+                .join(DEFAULT_DATA_DIR_NAME)
+                .join(CONFIG_EXAMPLE_FILE_NAME),
+        );
+        candidates.push(bundle_dirs.bundle_parent.join("runtime").join(CONFIG_EXAMPLE_FILE_NAME));
+        candidates.push(bundle_dirs.bundle_parent.join(CONFIG_EXAMPLE_FILE_NAME));
+    }
+    if let Some(appdir) = std::env::var_os("APPDIR").map(PathBuf::from) {
+        candidates.push(appdir.join("usr").join("share").join("jimubots").join(CONFIG_EXAMPLE_FILE_NAME));
+        candidates.push(appdir.join("runtime").join(CONFIG_EXAMPLE_FILE_NAME));
+        candidates.push(appdir.join(CONFIG_EXAMPLE_FILE_NAME));
+    }
+    candidates.push(runtime_dir.join(CONFIG_EXAMPLE_FILE_NAME));
+    candidates.push(exe_dir.join("runtime").join(CONFIG_EXAMPLE_FILE_NAME));
+    candidates.push(exe_dir.join(CONFIG_EXAMPLE_FILE_NAME));
+    candidates.push(exe_dir.join(DEFAULT_DATA_DIR_NAME).join(CONFIG_EXAMPLE_FILE_NAME));
+    candidates.push(data_dir.join(CONFIG_EXAMPLE_FILE_NAME));
+
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// 首次启动安全预置 `<data_dir>/config.yaml`：
+/// 仅当 `<data_dir>/config.yaml` 尚未存在时，才从随包分发的 `config.example.yaml` 原子新建一份（绝不覆盖已有配置）；
+/// 若未找到模板则安静返回 `Ok(None)`，兼容开发态与自定义配置目录。
+pub fn seed_config_yaml_if_missing(
+    exe_dir: &Path,
+    data_dir: &Path,
+    runtime_dir: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let config_path = data_dir.join(CONFIG_FILE_NAME);
+    if fs::symlink_metadata(&config_path).is_ok() {
+        return Ok(None);
+    }
+
+    let Some(template_path) = discover_config_example_template(exe_dir, data_dir, runtime_dir) else {
+        return Ok(None);
+    };
+
+    let template_bytes = fs::read(&template_path).map_err(|err| {
+        format!(
+            "读取随包配置模板失败：{} ({err})",
+            clean_path_string(&template_path)
+        )
+    })?;
+
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&config_path)
+    {
+        Ok(mut file) => {
+            file.write_all(&template_bytes).map_err(|err| {
+                format!(
+                    "写入初始配置失败：{} ({err})",
+                    clean_path_string(&config_path)
+                )
+            })?;
+            let _ = file.flush();
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Ok(None);
+        }
+        Err(err) => {
+            return Err(format!(
+                "创建初始配置失败：{} ({err})",
+                clean_path_string(&config_path)
+            ));
+        }
+    }
+
+    // 若目标数据目录尚无 config.example.yaml，同步留存一份零密钥参考模板（已存在或失败时静默忽略）。
+    let target_example = data_dir.join(CONFIG_EXAMPLE_FILE_NAME);
+    if target_example != template_path && fs::symlink_metadata(&target_example).is_err() {
+        if let Ok(mut example_file) = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target_example)
+        {
+            let _ = example_file.write_all(&template_bytes);
+        }
+    }
+
+    Ok(Some(template_path))
+}
+
 /// 在 Tauri/WebView2 初始化之前完成便携目录创建与环境变量锁定，确保 Windows 便携态零写 `C:\` 且 macOS/Linux 只读包安全回退。
 pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
     let exe_dir = std::env::current_exe()
@@ -952,6 +1050,20 @@ pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
             "数据目录无法创建：{} ({err})。请使用 --data 或 JIMUBOTS_DATA_DIR 指定可写目录",
             clean_path_string(&data_dir)
         ));
+    }
+
+    match seed_config_yaml_if_missing(&exe_dir, &data_dir, &runtime_dir) {
+        Ok(Some(seeded_from)) => {
+            eprintln!(
+                "[jimubots-shell] 已从随包模板预置初始配置：{} -> {}",
+                clean_path_string(&seeded_from),
+                clean_path_string(&data_dir.join(CONFIG_FILE_NAME))
+            );
+        }
+        Ok(None) => {}
+        Err(err) => {
+            eprintln!("[jimubots-shell] WARN: 首次预置 config.yaml 失败：{err}");
+        }
     }
 
     let updates_dir = data_dir.join(UPDATES_DIR_NAME);
@@ -4024,6 +4136,62 @@ mod tests {
             discover_backend_target(&macos_dir, &isolated_cwd),
             BackendTarget::Binary(res_bin)
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn seed_config_yaml_from_macos_bundle_resources_and_never_overwrites_existing() {
+        let root = temp_test_dir("macos-config-seed");
+        let app_dir = root.join("JimuBots.app");
+        let macos_dir = app_dir.join("Contents").join("MacOS");
+        let resources_runtime = app_dir.join("Contents").join("Resources").join("runtime");
+        let app_support_data = root.join("ApplicationSupport").join("JimuBots").join("jimubotsData");
+        let app_support_runtime = app_support_data.join("runtime");
+        for dir in [&macos_dir, &resources_runtime, &app_support_data, &app_support_runtime] {
+            fs::create_dir_all(dir).expect("mkdir macos seed layout");
+        }
+
+        let template_path = resources_runtime.join(CONFIG_EXAMPLE_FILE_NAME);
+        let template_yaml = "server:\n  host: 127.0.0.1\n  port: 30186\nplugins:\n  - peer-node\n";
+        fs::write(&template_path, template_yaml).expect("write bundled config.example.yaml");
+
+        // 1. 首次启动：自动从 Contents/Resources/runtime/config.example.yaml 预置到 dataDir/config.yaml
+        let seeded = seed_config_yaml_if_missing(&macos_dir, &app_support_data, &app_support_runtime)
+            .expect("seed should succeed");
+        assert_eq!(seeded.as_deref(), Some(template_path.as_path()));
+        let config_path = app_support_data.join(CONFIG_FILE_NAME);
+        assert_eq!(
+            fs::read_to_string(&config_path).expect("read seeded config.yaml"),
+            template_yaml
+        );
+        assert_eq!(
+            fs::read_to_string(app_support_data.join(CONFIG_EXAMPLE_FILE_NAME)).expect("read seeded example"),
+            template_yaml
+        );
+
+        // 2. 二次启动：已有用户自定义 config.yaml 时绝不覆盖
+        let custom_yaml = "server:\n  port: 30999\nplugins:\n  - custom-plugin\n";
+        fs::write(&config_path, custom_yaml).expect("write custom config.yaml");
+        let second = seed_config_yaml_if_missing(&macos_dir, &app_support_data, &app_support_runtime)
+            .expect("second seed should be no-op");
+        assert!(second.is_none(), "existing config.yaml must never be overwritten");
+        assert_eq!(
+            fs::read_to_string(&config_path).expect("custom config intact"),
+            custom_yaml
+        );
+
+        // 3. 无模板目录时静默返回 None，不阻断启动
+        let empty_exe = root.join("empty_exe");
+        let empty_data = root.join("empty_data");
+        let empty_runtime = empty_data.join("runtime");
+        for dir in [&empty_exe, &empty_data, &empty_runtime] {
+            fs::create_dir_all(dir).expect("mkdir empty layout");
+        }
+        let missing = seed_config_yaml_if_missing(&empty_exe, &empty_data, &empty_runtime)
+            .expect("missing template must not fail");
+        assert!(missing.is_none());
+        assert!(!empty_data.join(CONFIG_FILE_NAME).exists());
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -2237,7 +2237,7 @@ export class RelayService extends cordis.Service {
     const createdAt = resolveTimestampMs(input.createdAt, 'createdAt');
     const sanitizedText = sanitizeRelayText(cleanText);
     const traceSessionId = sessionId ?? '';
-    const isDebug = paramDiff.isStackDocDebugText(sanitizedText);
+    const isDebug = !/^(?:peer|feishu):/iu.test(fromWorker) && paramDiff.isStackDocDebugText(sanitizedText);
     const parsedCmdMatch = /^(?:\/\S+|#\S+)/u.exec(sanitizedText.trim());
     const traceParams: Record<string, unknown> = {
       channel: 'relay',
@@ -4777,6 +4777,19 @@ export class RelayService extends cordis.Service {
       sessionKinds: ['front', 'work', 'background'],
       /** 执行受控 relay_peer_send 工具调用。 */
       run: async (args, session) => {
+        //G SEC-01：模型工具严禁伪造内部渠道保留前缀 peer:/feishu: 冒充友机或飞书消息投递至协同收件箱。
+        const toolAuthCtx: RelayAuthContext = {
+          verified: true,
+          isLocal: true,
+          role: 'worker_relay',
+          reason: 'relay_peer_send_tool',
+        };
+        let rawFromWorker: string | undefined;
+        if (typeof args.fromWorker === 'string') {
+          rawFromWorker = args.fromWorker;
+        }
+        this.assertNotReservedChannelFromWorker(toolAuthCtx, rawFromWorker);
+
         let originSessionId: string | undefined;
         if (typeof args.originSessionId === 'string' && args.originSessionId.trim().length > 0) {
           originSessionId = args.originSessionId;

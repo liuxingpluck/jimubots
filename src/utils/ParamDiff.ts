@@ -64,6 +64,10 @@ const SENSITIVE_EXACT_KEYS = new Set<string>([
   'set-cookie',
   'set_cookie',
   'x-jimu-token',
+  'x-api-key',
+  'x_api_key',
+  'x-auth-token',
+  'x-access-token',
 ]);
 
 /** 原型链保留危险键名集合。 */
@@ -79,17 +83,43 @@ const SENSITIVE_SNAKE_SUFFIX_RE = /(?:^|[_-])(?:token|secret|key|authorization|p
 const SENSITIVE_CAMEL_SUFFIX_RE =
   /(?<=[a-z0-9])(?:Token|Secret|Key|Authorization|Password|Passwd|Passphrase|Cookie)s?$/u;
 
-/** 匹配裸密钥串（Bearer / Basic / sk-* / jbp_* / eyJ JWT / PEM）。 */
+/** 匹配裸密钥串（PEM/URL凭证/Bearer/Basic/sk/jbp/gh/xox/glpat/AKIA/JWT/Cookie/KV/中文标签）。 */
 const INLINE_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/giu;
-const INLINE_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/giu;
-const INLINE_SK_RE = /\b(?:sk-[A-Za-z0-9._-]{6,}|jbp_[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{10,}|AKIA[0-9A-Z]{16})\b/gu;
-const INLINE_JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/gu;
-const INLINE_KV_RE = new RegExp(
-  '(["\']?(?:password_scrypt|password_sha256|password|passwd|passphrase|api_key|apiKey|apikey|'
-    + 'app_secret|access_token|refresh_token|worker_token|encrypt_key|client_secret|private_key|'
-    + 'secret|token|authorization|cookie)["\']?\\s*[:=]\\s*)'
-    + '(?:"([^"\\r\\n]*)"|\'([^\'\\r\\n]*)\'|([^\\s,;}\\]\\r\\n]+))',
+const INLINE_URL_CRED_RE = new RegExp(
+  '(\\b(?:https?|socks5h?|wss?|ftp|ftps|redis|rediss|postgres|postgresql|mysql|'
+    + 'mongodb(?:\\+srv)?|amqp|amqps):\\/\\/)([^:@/\\s]+):([^@/\\s]+)@',
   'giu',
+);
+const INLINE_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/giu;
+const INLINE_SK_RE = new RegExp(
+  '\\b(?:sk-[A-Za-z0-9._-]{6,}|jbp_[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{10,}|gho_[A-Za-z0-9]{10,}|'
+    + 'github_pat_[A-Za-z0-9_]{10,}|xoxb-[A-Za-z0-9-]{8,}|xoxp-[A-Za-z0-9-]{10,}|'
+    + 'glpat-[A-Za-z0-9_-]{10,}|AKIA[0-9A-Z]{16})\\b',
+  'gu',
+);
+const INLINE_JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/gu;
+const INLINE_COOKIE_RE = /\b(set-cookie|cookie)\s*[:=]\s*[^\r\n]+/giu;
+const INLINE_KV_RE = new RegExp(
+  '((?:\\\\"|["\'])?(?:password_scrypt|password_sha256|password|passwd|passphrase|'
+    + 'x-api-key|x_api_key|x-jimu-token|x-auth-token|x-access-token|'
+    + 'api_key|apiKey|apikey|api_keys|apiKeys|app_secret|appSecret|app-secret|'
+    + 'access_token|accessToken|refresh_token|refreshToken|verification_token|verificationToken|'
+    + 'worker_token|workerToken|encrypt_key|encryptKey|client_secret|clientSecret|'
+    + 'private_key|privateKey|secret|token|authorization|set-cookie|set_cookie|cookie|cookies)'
+    + '(?:\\\\"|["\'])?\\s*[:=]\\s*)'
+    + '(?:\\\\"((?:(?!\\\\")[^\\r\\n])*)\\\\"|"([^"\\r\\n]*)"|\'([^\'\\r\\n]*)\'|'
+    + '((?:(?!\\\\["\'])[^\\s,;}\\]"\'\\r\\n])+))',
+  'giu',
+);
+const INLINE_FEISHU_SECRET_SPACE_RE = new RegExp(
+  '(\\b(?:app_secret|appSecret|app-secret|feishu[_-]?secret)\\b\\s+)'
+    + '(?:"([A-Za-z0-9_-]{24,64})"|\'([A-Za-z0-9_-]{24,64})\'|([A-Za-z0-9]{28,64}))\\b',
+  'giu',
+);
+const INLINE_ZH_SECRET_RE = new RegExp(
+  '((?:密码|密钥|秘钥|口令|令牌|私钥)\\s*[：:=]\\s*)'
+    + '(?:"([^"\\r\\n]*)"|\'([^\'\\r\\n]*)\'|“([^”\\r\\n]*)”|([^\\s,;，；。！？!?}\\]\\r\\n]+))',
+  'gu',
 );
 
 /** 参数快照脱敏配置选项。 */
@@ -163,18 +193,26 @@ export function redactParamString(raw: string, maxLen: number = DEFAULT_MAX_STRI
   }
 
   let cleaned = raw.replace(INLINE_PEM_RE, STACK_DOC_REDACTED);
+  cleaned = cleaned.replace(INLINE_URL_CRED_RE, '$1***:***@');
   cleaned = cleaned.replace(INLINE_BEARER_RE, `$1 ${STACK_DOC_REDACTED}`);
   cleaned = cleaned.replace(INLINE_JWT_RE, STACK_DOC_REDACTED);
   cleaned = cleaned.replace(INLINE_SK_RE, STACK_DOC_REDACTED);
+  cleaned = cleaned.replace(INLINE_COOKIE_RE, `$1: ${STACK_DOC_REDACTED}`);
   cleaned = cleaned.replace(
     INLINE_KV_RE,
     (
       full: string,
       prefix: string,
+      escapedDq: string | undefined,
       dq: string | undefined,
       sq: string | undefined,
       bare: string | undefined,
     ): string => {
+      if (escapedDq !== undefined) {
+        if (escapedDq.length === 0 || escapedDq === STACK_DOC_REDACTED) return full;
+
+        return `${prefix}\\"${STACK_DOC_REDACTED}\\"`;
+      }
       if (dq !== undefined) {
         if (dq.length === 0 || dq === STACK_DOC_REDACTED) return full;
 
@@ -194,6 +232,60 @@ export function redactParamString(raw: string, maxLen: number = DEFAULT_MAX_STRI
       return `${prefix}${STACK_DOC_REDACTED}`;
     },
   );
+  cleaned = cleaned.replace(
+    INLINE_FEISHU_SECRET_SPACE_RE,
+    (
+      full: string,
+      prefix: string,
+      dq: string | undefined,
+      sq: string | undefined,
+      bare: string | undefined,
+    ): string => {
+      if (dq !== undefined) {
+        if (dq === STACK_DOC_REDACTED) return full;
+
+        return `${prefix}"${STACK_DOC_REDACTED}"`;
+      }
+      if (sq !== undefined) {
+        if (sq === STACK_DOC_REDACTED) return full;
+
+        return `${prefix}'${STACK_DOC_REDACTED}'`;
+      }
+      if (bare === undefined || bare === STACK_DOC_REDACTED) return full;
+
+      return `${prefix}${STACK_DOC_REDACTED}`;
+    },
+  );
+  cleaned = cleaned.replace(
+    INLINE_ZH_SECRET_RE,
+    (
+      full: string,
+      prefix: string,
+      dq: string | undefined,
+      sq: string | undefined,
+      cnq: string | undefined,
+      bare: string | undefined,
+    ): string => {
+      if (dq !== undefined) {
+        if (dq.length === 0 || dq === STACK_DOC_REDACTED) return full;
+
+        return `${prefix}"${STACK_DOC_REDACTED}"`;
+      }
+      if (sq !== undefined) {
+        if (sq.length === 0 || sq === STACK_DOC_REDACTED) return full;
+
+        return `${prefix}'${STACK_DOC_REDACTED}'`;
+      }
+      if (cnq !== undefined) {
+        if (cnq.length === 0 || cnq === STACK_DOC_REDACTED) return full;
+
+        return `${prefix}“${STACK_DOC_REDACTED}”`;
+      }
+      if (bare === undefined || bare.length === 0 || bare === STACK_DOC_REDACTED) return full;
+
+      return `${prefix}${STACK_DOC_REDACTED}`;
+    },
+  );
 
   if (cleaned.length > maxLen) {
     const omitted = cleaned.length - maxLen;
@@ -205,18 +297,47 @@ export function redactParamString(raw: string, maxLen: number = DEFAULT_MAX_STRI
   return { text: cleaned, truncated: false };
 }
 
-/** 匹配用户消息中显式触发全链路深度调试采集的 `#调试` 或 `#debug` 标记。 */
-const STACK_DOC_DEBUG_TAG_RE = /#(?:调试|debug(?![A-Za-z0-9_]))/iu;
+/** 切分围栏代码块、行内代码与 URL 的正则（跳过这些区段以防误触发 `#debug` / `#调试`）。 */
+const STACK_DOC_DEBUG_SKIP_SEGMENT_RE =
+  /(```[\s\S]*?```|`[^`]*`|\b(?:https?|ftp|wss?):\/\/[^\s<>()[\]"'`]+)/giu;
+
+/** 匹配用户消息非代码、非 URL 区段中独立边界的 `#调试` / `#debug` / `#追踪` / `#trace` 触发标记。 */
+const STACK_DOC_DEBUG_TAG_RE = new RegExp(
+  '(?:^|(?<=[\\s,;:，；：。！？!?（）【】\\u4e00-\\u9fff]))'
+    + '#(?:调试追踪|调试|追踪|trace|debug)'
+    + '(?=$|[\\s,;:，；：。！？!?（）【】\\u4e00-\\u9fff])',
+  'iu',
+);
 
 /**
- * 判断用户消息正文是否包含 `#调试` 或 `#debug` 深度采集触发标记。
+ * 判断用户消息正文是否包含独立边界的 `#调试` 或 `#debug` 深度采集触发标记（自动跳过代码块与 URL）。
  * @param text 用户原始消息文本。
  * @returns 命中调试标记返回 true。
  */
 export function isStackDocDebugText(text: string): boolean {
   if (text.trim().length === 0) return false;
 
-  return STACK_DOC_DEBUG_TAG_RE.test(text);
+  const segments = text.split(STACK_DOC_DEBUG_SKIP_SEGMENT_RE);
+  let cursor = 0;
+  for (let idx = 0; idx < segments.length; idx += 1) {
+    const seg = segments[idx] ?? '';
+    const segStart = cursor;
+    cursor += seg.length;
+    const segEnd = cursor;
+    if (idx % 2 === 1 || seg.length === 0) {
+      continue;
+    }
+    let leftGuard = '';
+    if (segStart > 0) {
+      leftGuard = '`';
+    }
+    let rightGuard = '';
+    if (segEnd < text.length) {
+      rightGuard = '`';
+    }
+    if (STACK_DOC_DEBUG_TAG_RE.test(`${leftGuard}${seg}${rightGuard}`)) return true;
+  }
+  return false;
 }
 
 /**

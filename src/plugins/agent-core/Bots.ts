@@ -86,8 +86,8 @@ const INLINE_TRACE_DEBUG_BEFORE = '(?:^|(?<=[\\s,;:，；：。！？!?（）【
 /** 行内调试追踪标签后置边界（句尾、空白、标点或紧接中文汉字，剔除 ASCII 括号/方括号以防误伤代码与 Markdown 链接）。 */
 const INLINE_TRACE_DEBUG_AFTER = '(?=$|[\\s,;:，；：。！？!?（）【】\\u4e00-\\u9fff])';
 
-/** 按 Markdown 围栏代码块与行内代码分段切分的捕获正则（代码段原样跳过，绝不误伤）。 */
-const MARKDOWN_CODE_SEGMENT_RE = /(```[\s\S]*?```|`[^`]*`)/gu;
+/** 按 Markdown 围栏代码块、行内代码与 URL 分段切分的捕获正则（代码段与 URL 原样跳过，绝不误伤）。 */
+const MARKDOWN_CODE_SEGMENT_RE = /(```[\s\S]*?```|`[^`]*`|\b(?:https?|ftp|wss?):\/\/[^\s<>()[\]"'`]+)/giu;
 
 /** 检测用户输入是否携带行内调试追踪标签的正则（无全局状态污染，支持前后缀与大小写）。 */
 const INLINE_TRACE_DEBUG_TEST_RE = new RegExp(
@@ -721,6 +721,35 @@ export function resolveSessionChannel(input: ResolveSessionChannelInput): Messag
   if (input.meta?.channel === 'peer') return 'peer';
 
   return 'http';
+}
+
+/** 判断单轮入站消息是否具备触发 `#debug` / `#调试` 调试附录与深度采集权限的入参（`#783`）。 */
+export interface TraceDebugAuthCheckInput {
+  readonly messageChannel: MessageChannel;      /** 服务端核验后的真实渠道标识 */
+  readonly sessionId?: string;                  /** 目标会话 ID（防 peer 会话绕过） */
+  readonly turnPolicy?: TurnPolicy;             /** 可选单轮隔离策略（飞书主人 owner / 访客 guest / 友机 guest） */
+  readonly actor?: security.AuthContext;        /** 可选 HTTP/CLI 鉴权上下文 */
+}
+
+/**
+ * 校验当前消息调用方是否有权触发 `#debug` / `#调试` 调试附录与全链路深度采集（SEC-01）：
+ * 仅允许 `boss_admin`、已核验飞书主人（`turnPolicy.role === 'owner'`）或本机进程直调（无外部 guest/member 限制且非 peer 渠道）。
+ * @param input 渠道、会话 ID、单轮策略与鉴权上下文。
+ * @returns 允许触发调试追踪返回 true，否则返回 false。
+ */
+export function isTraceDebugAuthorized(input: TraceDebugAuthCheckInput): boolean {
+  if (input.messageChannel === 'peer') return false;
+
+  if (input.sessionId !== undefined && channelHelpers.isPeerSessionId(input.sessionId)) {
+    return false;
+  }
+
+  if (input.turnPolicy !== undefined) return input.turnPolicy.role === 'owner';
+
+  if (input.actor !== undefined) {
+    return input.actor.verified === true && input.actor.role === 'boss_admin';
+  }
+  return true;
 }
 
 /**
@@ -2618,7 +2647,13 @@ export class BotsService extends cordis.Service {
       cleanClientMsgId = input.clientMsgId.trim();
     }
 
-    const isDebug = paramDiff.isStackDocDebugText(cleanText) || input.debug === true;
+    const debugAuthorized = isTraceDebugAuthorized({
+      messageChannel,
+      sessionId: targetSessionId,
+      turnPolicy: input.turnPolicy,
+      actor: input.actor,
+    });
+    const isDebug = debugAuthorized && (paramDiff.isStackDocDebugText(cleanText) || input.debug === true);
     const parsedCmdMatch = /^(?:\/\S+|#\S+)/u.exec(cleanText.trim());
     const memHistoryCount = this.ctx.sessions.get(targetSessionId)?.messages.length ?? 0;
     let systemPromptCount = 0;
@@ -2933,15 +2968,26 @@ export class BotsService extends cordis.Service {
       };
     }
 
-    const parsedDebugTag = parseInlineTraceDebugTag(cleanText);
-    const traceDebugEnabled = parsedDebugTag.enabled || input.debug === true;
+    const debugAuthorized = isTraceDebugAuthorized({
+      messageChannel,
+      sessionId: targetSessionId,
+      turnPolicy: input.turnPolicy,
+      actor: input.actor,
+    });
+    let promptText = cleanText;
+    let traceDebugEnabled = false;
+    if (debugAuthorized) {
+      const parsedDebugTag = parseInlineTraceDebugTag(cleanText);
+      traceDebugEnabled = parsedDebugTag.enabled || input.debug === true;
+      promptText = parsedDebugTag.promptText;
+    }
     const effectiveActorRole = input.turnPolicy?.role ?? input.actor?.role;
     //M 同 sessionId 请求在队列内严格串行执行，避免并发写穿状态或消息轨迹乱序。
     return this.sessionQueue.run(targetSessionId, async () => {
       return this.processMessageLocked({
         sessionId: targetSessionId,                   /** 目标会话 ID */
         cleanText,                                    /** 校验后的非空入站文本 */
-        promptText: parsedDebugTag.promptText,        /** 剥离行内调试标签后送往模型的纯净文本 */
+        promptText,                                   /** 剥离行内调试标签后送往模型的纯净文本 */
         traceDebugEnabled,                            /** 是否启用本轮全链路调试追踪 */
         sender,                                       /** 消息发送方标识 */
         channel: messageChannel,                      /** 服务端核验后的真实传输渠道 */

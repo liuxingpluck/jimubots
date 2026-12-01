@@ -2096,7 +2096,9 @@ export class WebApiService extends cordis.Service {
       try {
         const requestArrivedAt = Date.now();
         const sessionQueueSvc = this.ctx.get('sessionQueue');
-        const isDebug = paramDiff.isStackDocDebugText(payload.text) || payload.debug === true;
+        const isAdminDebugAllowed = requestAuth.verified && requestAuth.role === 'boss_admin';
+        const effectiveDebugFlag = isAdminDebugAllowed && payload.debug === true;
+        const isDebug = isAdminDebugAllowed && (paramDiff.isStackDocDebugText(payload.text) || effectiveDebugFlag);
         const syncTraceParams: Record<string, unknown> = {
           channel: 'web',
           endpoint: '/api/message',
@@ -2147,7 +2149,7 @@ export class WebApiService extends cordis.Service {
                   thinkingEffort: payload.thinkingEffort,
                   model: payload.model,
                   attachments: payload.attachments,
-                  debug: payload.debug,
+                  debug: effectiveDebugFlag,
                   traceEnabled: payload.traceEnabled,
                   owner: serverOwner,
                   actor: buildPersistedQueueActor(requestAuth),
@@ -2188,7 +2190,7 @@ export class WebApiService extends cordis.Service {
                 thinkingEffort: payload.thinkingEffort,    /** 可选思考强度 */
                 model: payload.model,                      /** 可选单轮模型覆盖标识 */
                 attachments: payload.attachments,          /** 可选图片或文本文件附件列表 */
-                debug: payload.debug,                      /** 可选单轮开启全链路事件轨迹调试录制 */
+                debug: effectiveDebugFlag,                 /** 仅 boss_admin 允许单轮开启全链路事件轨迹调试录制 */
                 traceEnabled: payload.traceEnabled,        /** 可选新建会话时直接持久化开启调试录制 */
                 owner: serverOwner,                        /** 服务端依据 requestAuth 强制写入的只读会话归属信息 */
                 actor: requestAuth,                        /** 服务端鉴权上下文（服务层纵深校验归属与工作区边界） */
@@ -2370,6 +2372,8 @@ export class WebApiService extends cordis.Service {
         effectiveChannel = 'feishu';
       }
 
+      const isAdminDebugAllowed = requestAuth.verified && requestAuth.role === 'boss_admin';
+      const effectiveDebugFlag = isAdminDebugAllowed && payload.debug === true;
       const asyncInput: ReceiveMessageInput & { readonly actor?: security.AuthContext } = {
         text: payload.text,
         bot: resolvedBot.id,
@@ -2382,7 +2386,7 @@ export class WebApiService extends cordis.Service {
         thinkingEffort: payload.thinkingEffort,
         model: payload.model,
         attachments: payload.attachments,
-        debug: payload.debug,
+        debug: effectiveDebugFlag,
         traceEnabled: payload.traceEnabled,
         owner: serverOwner,
         actor: requestAuth,
@@ -2417,7 +2421,7 @@ export class WebApiService extends cordis.Service {
             thinkingEffort: payload.thinkingEffort,
             model: payload.model,
             attachments: payload.attachments,
-            debug: payload.debug,
+            debug: effectiveDebugFlag,
             traceEnabled: payload.traceEnabled,
             owner: serverOwner,
             actor: buildPersistedQueueActor(requestAuth),
@@ -3837,7 +3841,8 @@ export class WebApiService extends cordis.Service {
     let handedOffToRelay = false;
     let turnTerminalState: SessionState = 'done';
     try {
-      const isDebug = paramDiff.isStackDocDebugText(input.text) || input.debug === true;
+      const isAdminDebugAllowed = input.actor?.verified === true && input.actor.role === 'boss_admin';
+      const isDebug = isAdminDebugAllowed && (paramDiff.isStackDocDebugText(input.text) || input.debug === true);
       const asyncTraceParams: Record<string, unknown> = {
         channel: 'web',
         endpoint: '/api/message/async',

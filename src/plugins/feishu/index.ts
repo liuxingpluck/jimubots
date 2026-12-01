@@ -2056,14 +2056,14 @@ export class FeishuService extends cordis.Service {
         rawPreviewText = event.message.content;
       }
     }
-    const isDebug = paramDiff.isStackDocDebugText(rawPreviewText);
+    //G 入口阶段尚未核验发送者是否为主人，禁止访客借 `#debug` 提前翻开 Stack-Doc 深度采集标记（由 processChatMessageLocked 验权后按需补全）。
     const traceParams: Record<string, unknown> = {
       channel: 'feishu',
       chatType: event.message?.chat_type ?? '',
       rawMessageType: event.message?.message_type ?? '',
       userText: paramDiff.redactParamString(rawPreviewText, 2000).text,
       userTextPreview: paramDiff.buildRedactedTextPreview(rawPreviewText, 120),
-      isDebug,
+      isDebug: false,
       status: 'received',
     };
     return await spanContext.traceFn({
@@ -2612,7 +2612,7 @@ export class FeishuService extends cordis.Service {
       const isOwner = params.senderOpenId.length > 0 && params.appRuntime.ownerOpenIdSet.has(params.senderOpenId);
       this.sessionOwnerMap.set(sessionId, isOwner);
 
-      const isDebug = paramDiff.isStackDocDebugText(effectiveText);
+      const isDebug = isOwner && paramDiff.isStackDocDebugText(effectiveText);
       const parsedCmdMatch = /^(?:\/\S+|#\S+)/u.exec(effectiveText.trim());
       const traceParams: Record<string, unknown> = {
         channel: 'feishu',

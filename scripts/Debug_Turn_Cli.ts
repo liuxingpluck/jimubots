@@ -155,6 +155,12 @@ export async function runDebugTurnCli(options: DebugTurnCliOptions): Promise<num
       sessionId: options.sessionId,
       model: options.model,
       debug: true,
+      actor: {
+        verified: true,
+        isLocal: true,
+        role: 'boss_admin',
+        reason: 'debug_turn_cli',
+      },
     });
 
     const collectReq: StackDocCollectRequest = {

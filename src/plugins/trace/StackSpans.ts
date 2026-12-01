@@ -561,6 +561,7 @@ export class StackSpanCollector {
   private readonly turns = new Map<string, TurnRecordState>();                       /** turnId -> 单轮摘要记录（LRU） */
   private readonly activeTurnIdBySession = new Map<string, string>();                /** sessionId -> 当前活跃 turnId */
   private readonly spanIdToTurnId = new Map<string, string>();                       /** spanId -> 归属 turnId */
+  private readonly turnSpanIds = new Map<string, Set<string>>();                     /** turnId -> spanId 集合 */
   private readonly sessionCursors = new Map<string, SessionCursorState>();           /** sessionId -> 步/工具游标 */
   private readonly openGates = new Map<string, OpenGateBracket>();                   /** 夹击中关口 */
   private readonly openAlsSpans = new Map<string, OpenAlsSpan>();                    /** spanId -> 活动 traceFn 跨度 */
@@ -643,6 +644,7 @@ export class StackSpanCollector {
     };
     this.turns.set(turnId, state);
     this.turnSpans.set(turnId, []);
+    this.turnSpanIds.set(turnId, new Set<string>());
     if (init.sessionId.length > 0) {
       this.activeTurnIdBySession.set(init.sessionId, turnId);
     }
@@ -652,10 +654,75 @@ export class StackSpanCollector {
       if (oldestTurnId === undefined) {
         break;
       }
-      this.turns.delete(oldestTurnId);
-      this.turnSpans.delete(oldestTurnId);
+      this.evictTurn(oldestTurnId);
     }
     return state;
+  }
+
+  /**
+   * 登记跨度与单轮 ID 的双向映射，便于单轮被 LRU 淘汰时同步回收 `spanIdToTurnId`。
+   * @param spanId 跨度唯一 ID。
+   * @param turnId 归属单轮 ID。
+   */
+  private registerSpanTurn(spanId: string, turnId: string): void {
+    if (spanId.length === 0 || turnId.length === 0) return;
+
+    this.spanIdToTurnId.set(spanId, turnId);
+    let spanSet = this.turnSpanIds.get(turnId);
+    if (spanSet === undefined) {
+      spanSet = new Set<string>();
+      this.turnSpanIds.set(turnId, spanSet);
+    }
+    spanSet.add(spanId);
+  }
+
+  /**
+   * 淘汰指定单轮并同步清理 `turnSpans`、`spanIdToTurnId` 与 `activeTurnIdBySession` 中的陈旧索引，防止长运行进程内存泄漏。
+   * @param turnId 待淘汰的单轮 ID。
+   */
+  private evictTurn(turnId: string): void {
+    const evictedTurn = this.turns.get(turnId);
+    this.turns.delete(turnId);
+    this.turnSpans.delete(turnId);
+
+    const trackedSpanIds = this.turnSpanIds.get(turnId);
+    if (trackedSpanIds !== undefined) {
+      for (const spanId of trackedSpanIds) {
+        if (this.spanIdToTurnId.get(spanId) === turnId) {
+          this.spanIdToTurnId.delete(spanId);
+        }
+      }
+      this.turnSpanIds.delete(turnId);
+    }
+
+    if (evictedTurn !== undefined && evictedTurn.sessionId.length > 0) {
+      if (this.activeTurnIdBySession.get(evictedTurn.sessionId) === turnId) {
+        this.activeTurnIdBySession.delete(evictedTurn.sessionId);
+      }
+    }
+    for (const [sid, mappedTurnId] of this.activeTurnIdBySession.entries()) {
+      if (mappedTurnId === turnId || !this.turns.has(mappedTurnId)) {
+        this.activeTurnIdBySession.delete(sid);
+      }
+    }
+  }
+
+  /**
+   * 返回内部追踪映射表的当前条数快照（供单测与健康自检验证有界回收）。
+   * @returns 各类追踪映射表的当前条目计数。
+   */
+  getDebugMapSizes(): {
+    readonly turns: number;                    /** 当前保留的单轮摘要条数 */
+    readonly turnSpans: number;                /** 当前保留的单轮跨度队列数 */
+    readonly spanIdToTurnId: number;           /** spanId -> turnId 索引条数 */
+    readonly activeTurnIdBySession: number;    /** sessionId -> 活跃 turnId 索引条数 */
+  } {
+    return {
+      turns: this.turns.size,
+      turnSpans: this.turnSpans.size,
+      spanIdToTurnId: this.spanIdToTurnId.size,
+      activeTurnIdBySession: this.activeTurnIdBySession.size,
+    };
   }
 
   /**
@@ -874,7 +941,7 @@ export class StackSpanCollector {
           turnId = this.activeTurnIdBySession.get(cleanSid) ?? '';
         }
         if (turnId.length > 0) {
-          this.spanIdToTurnId.set(startInput.frame.spanId, turnId);
+          this.registerSpanTurn(startInput.frame.spanId, turnId);
           const activeTurn = this.turns.get(turnId);
           if (activeTurn !== undefined) {
             this.enrichTurnFromParams(activeTurn, paramsBefore, cleanSid);
@@ -1627,7 +1694,12 @@ export class StackSpanCollector {
               existingTurn = this.turns.get(activeTurnId);
             }
             const preview = paramDiff.buildRedactedTextPreview(message.text, 80);
-            const isDebug = paramDiff.isStackDocDebugText(message.text);
+            const isGuestOrPeerSession =
+              session.row.kind === 'guest'
+              || sid.startsWith('ses_peer_')
+              || sid.startsWith('peer_')
+              || (checks.isRecord(session.row.meta.turnPolicy) && session.row.meta.turnPolicy.role === 'guest');
+            const isDebug = !isGuestOrPeerSession && paramDiff.isStackDocDebugText(message.text);
             if (existingTurn === undefined || existingTurn.openRootCount === 0) {
               let fallbackChannel = 'internal';
               if (sid.startsWith('ses_feishu_')) {
@@ -1646,9 +1718,6 @@ export class StackSpanCollector {
             if (existingTurn !== undefined && existingTurn.openRootCount > 0) {
               if (existingTurn.userTextPreview.length === 0 && preview.length > 0) {
                 existingTurn.userTextPreview = preview;
-              }
-              if (isDebug) {
-                existingTurn.isDebug = true;
               }
             }
           }
@@ -1964,7 +2033,7 @@ export class StackSpanCollector {
       turnId = this.activeTurnIdBySession.get(sessionId) ?? '';
     }
     if (turnId.length > 0) {
-      this.spanIdToTurnId.set(spanId, turnId);
+      this.registerSpanTurn(spanId, turnId);
     }
     const key = `${sessionId}:${eventName}`;
     this.openGates.set(key, {
@@ -2094,7 +2163,13 @@ export class StackSpanCollector {
     if (list === undefined) return;
 
     if (list.length >= MAX_SPANS_PER_SESSION) {
-      list.shift();
+      const dropped = list.shift();
+      if (dropped !== undefined) {
+        if (this.spanIdToTurnId.get(dropped.evidence.spanId) === turnId) {
+          this.spanIdToTurnId.delete(dropped.evidence.spanId);
+        }
+        this.turnSpanIds.get(turnId)?.delete(dropped.evidence.spanId);
+      }
     }
     list.push(record);
     const turn = this.turns.get(turnId);
@@ -2151,6 +2226,7 @@ export class StackSpanCollector {
       const dropped = this.sessionSpans.get(oldestKey);
       this.sessionSpans.delete(oldestKey);
       this.sessionCursors.delete(oldestKey);
+      this.sessionFitMetrics.delete(oldestKey);
       this.globalSpanCount = Math.max(0, this.globalSpanCount - (dropped?.length ?? 0));
     }
 

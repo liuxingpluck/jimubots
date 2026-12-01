@@ -697,7 +697,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "http/register",
-          "line": 557,
+          "line": 781,
           "prepend": true,
           "roleSummary": "向 Fastify HTTP 实例注册插件业务路由"
         },
@@ -707,7 +707,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "http/register",
-          "line": 565,
+          "line": 790,
           "prepend": false,
           "roleSummary": "向 Fastify HTTP 实例注册插件业务路由"
         },
@@ -881,7 +881,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "ready",
-          "line": 596,
+          "line": 860,
           "prepend": false,
           "roleSummary": "响应系统就绪信号完成工具注册或后台启动"
         },
@@ -935,7 +935,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/Bots.ts",
           "fileShortName": "Bots.ts",
           "eventName": "config/reloaded",
-          "line": 2005,
+          "line": 2034,
           "prepend": false,
           "roleSummary": "热同步机器人列表、默认模型与人设配置"
         },
@@ -1049,7 +1049,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/Bots.ts",
           "fileShortName": "Bots.ts",
           "eventName": "session/before-model",
-          "line": 2015,
+          "line": 2044,
           "prepend": true,
           "roleSummary": "前置注入基因提示词、活跃消息窗口与访客隔离护栏"
         },
@@ -1089,7 +1089,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/before-model",
-          "line": 1204,
+          "line": 1789,
           "prepend": true,
           "roleSummary": "在模型调用前参与请求改写或推理响应"
         },
@@ -1099,7 +1099,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/before-model",
-          "line": 1232,
+          "line": 1818,
           "prepend": false,
           "roleSummary": "在模型调用前参与请求改写或推理响应"
         },
@@ -1148,7 +1148,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/Bots.ts",
           "fileShortName": "Bots.ts",
           "eventName": "session/after-model",
-          "line": 2358,
+          "line": 2387,
           "prepend": false,
           "roleSummary": "拦截访客工具调用并校验对话思考强度上限"
         },
@@ -1158,7 +1158,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/after-model",
-          "line": 1248,
+          "line": 1835,
           "prepend": true,
           "roleSummary": "在模型返回后执行回答审查与约束校验"
         },
@@ -1168,7 +1168,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/after-model",
-          "line": 1266,
+          "line": 1861,
           "prepend": false,
           "roleSummary": "在模型返回后执行回答审查与约束校验"
         },
@@ -1217,7 +1217,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/Bots.ts",
           "fileShortName": "Bots.ts",
           "eventName": "session/before-tool",
-          "line": 2381,
+          "line": 2410,
           "prepend": true,
           "roleSummary": "按访客与轮次工具策略阻断越权工具调用"
         },
@@ -1237,7 +1237,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/before-tool",
-          "line": 1282,
+          "line": 1878,
           "prepend": true,
           "roleSummary": "在工具执行前参与权限与安全拦截审查"
         },
@@ -1247,7 +1247,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/before-tool",
-          "line": 1311,
+          "line": 1908,
           "prepend": false,
           "roleSummary": "在工具执行前参与权限与安全拦截审查"
         },
@@ -1296,7 +1296,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/after-tool",
-          "line": 1331,
+          "line": 1929,
           "prepend": true,
           "roleSummary": "在工具产出入历史前审查或改写输出结果"
         },
@@ -1306,7 +1306,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/after-tool",
-          "line": 1355,
+          "line": 1955,
           "prepend": false,
           "roleSummary": "在工具产出入历史前审查或改写输出结果"
         },
@@ -1355,7 +1355,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/new-message",
-          "line": 1104,
+          "line": 1678,
           "prepend": false,
           "roleSummary": "监听会话新增消息事件执行旁路处理"
         }
@@ -1404,7 +1404,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/change",
-          "line": 1039,
+          "line": 1605,
           "prepend": false,
           "roleSummary": "监听会话状态切换事件同步外部状态"
         },

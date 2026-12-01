@@ -409,17 +409,47 @@ function isBotMentionTarget(input: {
 export const MAX_FEISHU_POST_MEDIA_REFS = 16;
 
 /**
- * 清洗飞书 `post` 附件文件名（剥离换行/制表符防注入，并截断至 200 字符）。
+ * 清洗飞书入站附件文件名（剥离目录穿越段、控制字符与换行/Unicode 行分隔符，并截断至 200 字符）。
+ * @param rawName 原始文件名字段。
+ * @returns 安全单行基础文件名或 undefined。
+ */
+export function sanitizeInboundFileName(rawName: unknown): string | undefined {
+  if (typeof rawName !== 'string') return undefined;
+
+  let stripped = '';
+  for (let idx = 0; idx < rawName.length; idx += 1) {
+    const code = rawName.charCodeAt(idx);
+    if (code < 0x20 || code === 0x7f || code === 0x85 || code === 0x2028 || code === 0x2029) {
+      stripped += ' ';
+      continue;
+    }
+    stripped += rawName[idx];
+  }
+  const noControls = stripped.trim();
+  if (noControls.length === 0) return undefined;
+
+  const segments = noControls
+    .split(/[/\\]+/u)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && part !== '.' && part !== '..');
+  if (segments.length === 0) return undefined;
+
+  const baseName = segments[segments.length - 1]
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .slice(0, 200);
+  if (baseName.length === 0 || baseName === '.' || baseName === '..') return undefined;
+
+  return baseName;
+}
+
+/**
+ * 清洗飞书 `post` 附件文件名（委托 `sanitizeInboundFileName` 统一防目录穿越与换行注入）。
  * @param rawName 原始文件名字段。
  * @returns 安全单行文件名或 undefined。
  */
 function sanitizePostFileName(rawName: unknown): string | undefined {
-  if (typeof rawName !== 'string') return undefined;
-
-  const cleaned = rawName.replace(/[\r\n\t]+/gu, ' ').trim().slice(0, 200);
-  if (cleaned.length === 0) return undefined;
-
-  return cleaned;
+  return sanitizeInboundFileName(rawName);
 }
 
 /**
@@ -822,10 +852,7 @@ export function parseFeishuMessageBody(input: ExtractMessageTextInput): ParsedFe
 
   if (msgType === 'file') {
     const mediaRefs: FeishuParsedMediaRef[] = [];
-    let fileName: string | undefined;
-    if (typeof record.file_name === 'string' && record.file_name.trim().length > 0) {
-      fileName = record.file_name.trim();
-    }
+    const fileName = sanitizeInboundFileName(record.file_name);
     if (typeof record.file_key === 'string' && record.file_key.trim().length > 0) {
       mediaRefs.push({
         kind: 'file',
@@ -867,10 +894,7 @@ export function parseFeishuMessageBody(input: ExtractMessageTextInput): ParsedFe
     if (seconds !== undefined) {
       token = `[视频 ${String(seconds)}s]`;
     }
-    let fileName: string | undefined;
-    if (typeof record.file_name === 'string' && record.file_name.trim().length > 0) {
-      fileName = record.file_name.trim();
-    }
+    const fileName = sanitizeInboundFileName(record.file_name);
     const mediaRefs: FeishuParsedMediaRef[] = [];
     if (typeof record.file_key === 'string' && record.file_key.trim().length > 0) {
       mediaRefs.push({
