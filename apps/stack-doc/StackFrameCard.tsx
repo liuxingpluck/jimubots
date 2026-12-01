@@ -1,8 +1,8 @@
 /**
  * JimuBots #266 调用栈分层栈帧卡片组件（apps/stack-doc/StackFrameCard.tsx）：
- * 1. 左侧绘制 6 色可点击垂直缩进轨道，点击任意一层轨道即可折叠该层所属祖先作用域；
- * 2. 卡片直接展示执行语义徽章、四关口序号、真实耗时/证据药丸、源码行号锚点与 AST 抽取 JSDoc 摘要；
- * 3. 内联展开 `Before ➔ After` 参数差异块（支持原始脱敏 JSON 切换，全程无侧边抽屉、无 dangerouslySetInnerHTML）。
+ * 1. 纯净缩进层次（零左侧多层彩色竖线围栏），仅在卡片本体保留单条轻柔状态强调边；
+ * 2. 零静态冗余徽章：仅当节点具备真实运行时捕获时，在右侧展示紧凑实测药丸（如 `⚡ 14.2ms` / `⚡ 3 vars` / `❌ err`）；
+ * 3. 已捕获节点直接内联展示真实 `before ➔ after` 变量键值，并支持一键展开完整脱敏差异表与原始 JSON。
  */
 import * as React from 'react';
 import type {
@@ -21,19 +21,12 @@ export interface StackFrameCardProps {
   readonly copiedAnchorId: string;                      /** 刚复制完源码锚点的节点 ID */
   readonly onSelect: (nodeId: string) => void;          /** 选中当前节点回调 */
   readonly onToggleExpand: (nodeId: string) => void;    /** 展开/折叠当前节点回调 */
-  readonly onCollapseScope: (scopeId: string) => void;  /** 点击左侧缩进轨道折叠祖先回调 */
   readonly onCopySource: (node: StackDocNode) => void;  /** 点击源码行号锚点复制回调 */
 }
 
-/** 6 种缩进轨道颜色 CSS 变量名。 */
-const RAIL_VARS: readonly string[] = [
-  'var(--rail-0)',
-  'var(--rail-1)',
-  'var(--rail-2)',
-  'var(--rail-3)',
-  'var(--rail-4)',
-  'var(--rail-5)',
-];
+/** 单层缩进像素宽度（上限 10 层防窄屏溢出）。 */
+const INDENT_STEP_PX = 20;
+const MAX_INDENT_DEPTH = 10;
 
 /**
  * 将执行语义枚举映射为中文标签。
@@ -99,28 +92,42 @@ function getDiffKindTag(kind: ParamDiffEntry['kind']): string {
  */
 export function StackFrameCard(props: StackFrameCardProps): React.ReactElement {
   const { row, isSelected, copiedAnchorId } = props;
-  const { node, isExpanded, hasVisibleChildren, isMatchHighlight, ancestorIds } = row;
+  const { node, isExpanded, hasVisibleChildren, isMatchHighlight } = row;
   const [diffOpen, setDiffOpen] = React.useState<boolean>(false);
   const [rawMode, setRawMode] = React.useState<'none' | 'before' | 'after'>('none');
 
   const hasDiff = stackDocView.hasParamChanges(node);
   const hasRawSnapshots = node.paramsBefore !== null || node.paramsAfter !== null;
   const isNotObserved = node.runtimeEvidence?.status === 'not_observed';
+  const hasLiveCapture = stackDocView.isCapturedNode(node);
   const durationLabel = formatDuration(node.runtimeEvidence?.durationMs);
+  const varCount = hasLiveCapture ? stackDocView.countCapturedVariables(node) : 0;
+  const inlineVars = React.useMemo(
+    () => (hasLiveCapture ? stackDocView.extractNodeInlineVariables(node) : []),
+    [hasLiveCapture, node],
+  );
 
-  let evidenceLabel = '○ 静态 AST';
-  let evidenceClass = 'is-static_ast';
-  if (isNotObserved) {
-    evidenceLabel = '◌ 未启用 / 未观测';
-    evidenceClass = 'is-not_observed';
-  }
-  if (!isNotObserved && node.evidenceSource === 'runtime_captured') {
-    evidenceLabel = `● 真实捕获 ${durationLabel}`.trim();
-    evidenceClass = 'is-runtime_captured';
-  }
-  if (!isNotObserved && node.evidenceSource === 'hybrid_merged') {
-    evidenceLabel = `◐ AST+实测 ${durationLabel}`.trim();
-    evidenceClass = 'is-hybrid_merged';
+  //M 仅对真实运行时捕获节点构建紧凑右侧状态药丸（纯静态节点保持干净零徽章）。
+  let livePillText = '';
+  let livePillClass = 'is-live';
+  if (hasLiveCapture && node.runtimeEvidence !== null) {
+    const st = node.runtimeEvidence.status;
+    if (st === 'error' || st === 'aborted') {
+      livePillClass = 'is-error';
+      livePillText = `❌ ${st === 'error' ? 'err' : 'aborted'}${durationLabel.length > 0 ? ` ${durationLabel}` : ''}`;
+    } else if (st === 'bailed') {
+      livePillClass = 'is-warn';
+      livePillText = `⚡ bailed${durationLabel.length > 0 ? ` ${durationLabel}` : ''}`;
+    } else {
+      const parts: string[] = [];
+      if (durationLabel.length > 0) {
+        parts.push(durationLabel);
+      }
+      if (varCount > 0) {
+        parts.push(`${String(varCount)} vars`);
+      }
+      livePillText = parts.length > 0 ? `⚡ ${parts.join(' · ')}` : '⚡ captured';
+    }
   }
 
   let sourceLabel = node.file;
@@ -141,6 +148,9 @@ export function StackFrameCard(props: StackFrameCardProps): React.ReactElement {
   if (isNotObserved) {
     cardClasses.push('is-not-observed');
   }
+  if (hasLiveCapture) {
+    cardClasses.push('is-captured');
+  }
   if (node.parallelGroupId.startsWith('event:') && node.execKind !== 'event') {
     cardClasses.push('is-event-child');
   }
@@ -156,32 +166,15 @@ export function StackFrameCard(props: StackFrameCardProps): React.ReactElement {
     chevronText = '▸';
   }
 
+  const indentPx = Math.min(node.depth, MAX_INDENT_DEPTH) * INDENT_STEP_PX;
   const showDiffArea = diffOpen && (hasDiff || hasRawSnapshots);
 
   return (
-    <div className="sd-row" data-node-id={node.id}>
-      {ancestorIds.length > 0 && (
-        <div className="sd-rails" aria-hidden="false">
-          {ancestorIds.map((ancestorId, depthIdx) => {
-            const railColor = RAIL_VARS[depthIdx % RAIL_VARS.length];
-            return (
-              <button
-                key={`${node.id}-rail-${String(depthIdx)}`}
-                type="button"
-                className="sd-rail"
-                style={{ ['--rail-color' as string]: railColor }}
-                title="点击折叠该层父作用域"
-                aria-label={`折叠第 ${String(depthIdx + 1)} 层父作用域`}
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  props.onCollapseScope(ancestorId);
-                }}
-              />
-            );
-          })}
-        </div>
-      )}
-
+    <div
+      className="sd-row"
+      data-node-id={node.id}
+      style={indentPx > 0 ? { paddingLeft: `${String(indentPx)}px` } : undefined}
+    >
       <article
         className={cardClasses.join(' ')}
         onClick={() => props.onSelect(node.id)}
@@ -226,22 +219,24 @@ export function StackFrameCard(props: StackFrameCardProps): React.ReactElement {
 
           <div className="sd-card-right">
             {node.diffSummary.added > 0 && (
-              <span className="sd-diff-pill is-add">+{node.diffSummary.added} added</span>
+              <span className="sd-diff-pill is-add">+{node.diffSummary.added}</span>
             )}
             {node.diffSummary.changed > 0 && (
-              <span className="sd-diff-pill is-chg">~{node.diffSummary.changed} changed</span>
+              <span className="sd-diff-pill is-chg">~{node.diffSummary.changed}</span>
             )}
             {node.diffSummary.removed > 0 && (
-              <span className="sd-diff-pill is-rem">-{node.diffSummary.removed} removed</span>
+              <span className="sd-diff-pill is-rem">-{node.diffSummary.removed}</span>
             )}
             {node.diffSummary.redacted > 0 && (
-              <span className="sd-diff-pill is-red">🔒 {node.diffSummary.redacted} redacted</span>
+              <span className="sd-diff-pill is-red">🔒 {node.diffSummary.redacted}</span>
             )}
 
-            <span className={`sd-ev-pill ${evidenceClass}`}>{evidenceLabel}</span>
+            {livePillText.length > 0 && (
+              <span className={`sd-ev-pill ${livePillClass} sd-mono`}>{livePillText}</span>
+            )}
 
-            {node.runtimeEvidence?.status === 'bailed' && (
-              <span className="sd-unanchored-pill">⚡ bailed 提前终止</span>
+            {isNotObserved && (
+              <span className="sd-ev-pill is-not_observed">◌ 未启用</span>
             )}
 
             {node.unanchored && (
@@ -275,10 +270,42 @@ export function StackFrameCard(props: StackFrameCardProps): React.ReactElement {
                 setDiffOpen((prev) => !prev);
               }}
             >
-              {diffOpen ? '收起参数差异' : '展开 Before ➔ After 参数差异'}
+              {diffOpen ? '收起 JSON 详情' : '查看 Before ➔ After JSON'}
             </button>
           )}
         </div>
+
+        {hasLiveCapture && inlineVars.length > 0 && (
+          <div className="sd-live-vars" onClick={(ev) => ev.stopPropagation()}>
+            {inlineVars.map((item) => (
+              <span
+                key={`${node.id}-var-${item.key}`}
+                className={`sd-var-chip is-${item.kind} sd-mono`}
+              >
+                <span className="sd-var-k">{item.key}</span>
+                {item.kind === 'snapshot' && (
+                  <span className="sd-var-v">={item.after}</span>
+                )}
+                {item.kind === 'added' && (
+                  <span className="sd-var-after">+{item.after}</span>
+                )}
+                {item.kind === 'removed' && (
+                  <span className="sd-var-before">-{item.before}</span>
+                )}
+                {item.kind === 'changed' && (
+                  <>
+                    <span className="sd-var-before">{item.before}</span>
+                    <span className="sd-var-arrow">➔</span>
+                    <span className="sd-var-after">{item.after}</span>
+                  </>
+                )}
+                {item.kind === 'redacted' && (
+                  <span className="sd-var-redacted">🔒 ***REDACTED***</span>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
 
         {showDiffArea && (
           <div className="sd-diff-box" onClick={(ev) => ev.stopPropagation()}>
@@ -290,14 +317,14 @@ export function StackFrameCard(props: StackFrameCardProps): React.ReactElement {
                   className={rawMode === 'before' ? 'sd-pill is-active' : 'sd-pill'}
                   onClick={() => setRawMode((cur) => (cur === 'before' ? 'none' : 'before'))}
                 >
-                  查看原始 paramsBefore
+                  paramsBefore
                 </button>
                 <button
                   type="button"
                   className={rawMode === 'after' ? 'sd-pill is-active' : 'sd-pill'}
                   onClick={() => setRawMode((cur) => (cur === 'after' ? 'none' : 'after'))}
                 >
-                  查看原始 paramsAfter
+                  paramsAfter
                 </button>
               </div>
             </div>

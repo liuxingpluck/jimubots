@@ -51,37 +51,118 @@ const ASSET_MIME_MAP: Readonly<Record<string, string>> = {
 /** 静态资产路径编码穿越预检正则（拦 `%00`/`%2e`/`%2f`/`%5c`）。 */
 const FORBIDDEN_ASSET_ENCODINGS_RE = /%(?:00|2e|2f|5c)/iu;
 
+/** 解析后的外部 StackDoc 插件包目录及其来源标识。 */
+export interface ResolvedStackDocLocation {
+  readonly dir: string;                                         /** 包含 index.html 或静态快照的目录绝对路径 */
+  readonly source: 'custom' | 'data-plugins' | 'dev-dist';      /** 目录命中来源（绝不暴露宿主机绝对路径） */
+}
+
+/** 外部 StackDoc 插件清单结构（`plugin.json`）。 */
+export interface StackDocPluginManifest {
+  readonly name: string;            /** 插件包唯一标识 */
+  readonly displayName: string;     /** 插件展示名称 */
+  readonly version: string;         /** 插件语义版本号 */
+  readonly entry: string;           /** 入口页面文件名 */
+  readonly route: string;           /** 挂载路由前缀 */
+  readonly type: string;            /** 插件分类标识 */
+}
+
 /**
- * 解析 `dist/stack-doc` 产物目录（同时兼容单文件二进制同级 `stack-doc/` 与源码开发态 `dist/stack-doc/`）。
- * @param customDir 可选测试覆盖目录。
- * @returns 包含 `index.html` 或 `stack-doc.static.json` 的目录绝对路径；未找到返回 null。
+ * 检查目标目录是否包含有效的 StackDoc 静态产物（`index.html` 或 `stack-doc.static.json`）。
+ * @param dir 待检测目录绝对路径。
+ * @returns 目录包含产物返回 true。
  */
-export function resolveStackDocDistDir(customDir?: string): string | null {
+function hasStackDocArtifacts(dir: string): boolean {
+  return (
+    fsSync.existsSync(path.join(dir, 'index.html'))
+    || fsSync.existsSync(path.join(dir, 'stack-doc.static.json'))
+  );
+}
+
+/**
+ * 按优先级解析外部 StackDoc 插件包目录及来源：
+ * 1. `customDir`（测试/配置覆盖）；
+ * 2. `<dataDir>/plugins/stack-doc/`（外部可导入插件标准安装位，严禁依赖 runtime/）；
+ * 3. `dist/stack-doc/`（开发态构建产物回退）。
+ * @param customDir 可选测试覆盖目录。
+ * @param dataDir 可选 JimuBots 数据根目录（`ctx.resources.root`）。
+ * @returns 命中位置与来源；未找到返回 null。
+ */
+export function resolveStackDocLocation(customDir?: string, dataDir?: string): ResolvedStackDocLocation | null {
   if (customDir !== undefined && customDir.trim().length > 0) {
     const resolved = path.resolve(customDir);
-    if (
-      fsSync.existsSync(path.join(resolved, 'index.html'))
-      || fsSync.existsSync(path.join(resolved, 'stack-doc.static.json'))
-    ) {
-      return resolved;
-    }
+    if (hasStackDocArtifacts(resolved)) return { dir: resolved, source: 'custom' };
+
     return null;
   }
 
-  const candidates = [
-    path.resolve(path.dirname(process.execPath), 'stack-doc'),
+  if (dataDir !== undefined && dataDir.trim().length > 0) {
+    const pluginDir = path.join(path.resolve(dataDir), 'plugins', 'stack-doc');
+    if (hasStackDocArtifacts(pluginDir)) return { dir: pluginDir, source: 'data-plugins' };
+  }
+
+  const devCandidates = [
     path.resolve(process.cwd(), 'dist', 'stack-doc'),
     path.resolve(import.meta.dirname, '..', '..', '..', 'dist', 'stack-doc'),
   ];
-  for (const dir of candidates) {
-    if (
-      fsSync.existsSync(path.join(dir, 'index.html'))
-      || fsSync.existsSync(path.join(dir, 'stack-doc.static.json'))
-    ) {
-      return dir;
-    }
+  for (const dir of devCandidates) {
+    if (hasStackDocArtifacts(dir)) return { dir, source: 'dev-dist' };
   }
   return null;
+}
+
+/**
+ * 解析 StackDoc 产物目录绝对路径（优先 `<dataDir>/plugins/stack-doc/`，其次开发态 `dist/stack-doc/`）。
+ * @param customDir 可选测试覆盖目录。
+ * @param dataDir 可选 JimuBots 数据根目录（`ctx.resources.root`）。
+ * @returns 包含 `index.html` 或 `stack-doc.static.json` 的目录绝对路径；未找到返回 null。
+ */
+export function resolveStackDocDistDir(customDir?: string, dataDir?: string): string | null {
+  const located = resolveStackDocLocation(customDir, dataDir);
+  if (located === null) return null;
+
+  return located.dir;
+}
+
+/**
+ * 安全读取插件目录下的 `plugin.json` 清单文件（不存在或损坏返回 null）。
+ * @param distDir StackDoc 插件包根目录。
+ * @returns 解析后的插件清单或 null。
+ */
+async function readPluginManifest(distDir: string): Promise<StackDocPluginManifest | null> {
+  try {
+    const safeFile = security.resolveSafeWorkspacePath(distDir, 'plugin.json');
+    const text = await fs.readFile(safeFile, 'utf8');
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (typeof parsed.name !== 'string' || typeof parsed.version !== 'string') return null;
+
+    let displayName = parsed.name;
+    if (typeof parsed.displayName === 'string' && parsed.displayName.trim().length > 0) {
+      displayName = parsed.displayName.trim();
+    }
+    let entry = 'index.html';
+    if (typeof parsed.entry === 'string' && parsed.entry.trim().length > 0) {
+      entry = parsed.entry.trim();
+    }
+    let route = '/stack-doc/';
+    if (typeof parsed.route === 'string' && parsed.route.trim().length > 0) {
+      route = parsed.route.trim();
+    }
+    let pluginType = 'external-inspector-plugin';
+    if (typeof parsed.type === 'string' && parsed.type.trim().length > 0) {
+      pluginType = parsed.type.trim();
+    }
+    return {
+      name: parsed.name,
+      displayName,
+      version: parsed.version,
+      entry,
+      route,
+      type: pluginType,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -241,6 +322,7 @@ function verifyStackDocApiAccess(auth: security.AuthContext): boolean {
 export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void {
   const { ctx, server, stackDocDistDir } = input;
   const app = server.getFastify();
+  const dataDir = ctx.get('resources')?.root;
 
   //M 1. GET /stack-doc：RFC 3986 相对 302 跳转（兼容 /v8/stack-doc -> /v8/stack-doc/）。
   app.get('/stack-doc', async (req: FastifyRequest, reply: FastifyReply) => {
@@ -254,13 +336,13 @@ export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void
 
   //M 2. GET /stack-doc/ 与 /stack-doc/index.html：返回内联静态 JSON 的独立实验页面。
   const serveIndex = async (_req: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const distDir = resolveStackDocDistDir(stackDocDistDir);
+    const distDir = resolveStackDocDistDir(stackDocDistDir, dataDir);
     if (distDir === null) {
       await reply.code(503).send({
         ok: false,
         error: {
           code: 'STACK_DOC_NOT_BUILT',
-          message: 'dist/stack-doc/index.html 尚未构建，请运行 bun run build:stack-doc',
+          message: '未找到外部 stack-doc 插件包（<dataDir>/plugins/stack-doc/ 或 dist/stack-doc/），请运行 bun run build:stack-doc',
         },
       });
       return;
@@ -285,7 +367,7 @@ export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void
 
   //M 3. GET /stack-doc/assets/*：SEC-03 严格路径边界、realpath 与扩展名白名单。
   app.get('/stack-doc/assets/*', async (req: FastifyRequest, reply: FastifyReply) => {
-    const distDir = resolveStackDocDistDir(stackDocDistDir);
+    const distDir = resolveStackDocDistDir(stackDocDistDir, dataDir);
     if (distDir === null) {
       await reply.code(404).send({ ok: false, error: { code: 'STACK_DOC_NOT_BUILT', message: '产物目录不存在' } });
       return;
@@ -337,7 +419,7 @@ export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void
       maxSteps = parsedSteps;
     }
 
-    const distDir = resolveStackDocDistDir(stackDocDistDir);
+    const distDir = resolveStackDocDistDir(stackDocDistDir, dataDir);
     if (distDir === null) {
       await reply.code(503).send({
         ok: false,
@@ -453,6 +535,28 @@ export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void
       ok: true,
       traceEnabled: collectReq.responded,
       sessions: collectReq.recentSessions,
+    });
+  });
+
+  //M 6. GET /api/playground/stack-doc/manifest：返回当前已安装外部插件包清单与来源（不暴露宿主机绝对路径）。
+  app.get('/api/playground/stack-doc/manifest', async (req: FastifyRequest, reply: FastifyReply) => {
+    const auth = server.getRequestAuth(req);
+    verifyStackDocApiAccess(auth);
+    void reply.header('cache-control', 'no-store');
+
+    const located = resolveStackDocLocation(stackDocDistDir, dataDir);
+    if (located === null) {
+      await reply.code(404).send({
+        ok: false,
+        error: { code: 'STACK_DOC_NOT_BUILT', message: '未检测到外部 stack-doc 插件包' },
+      });
+      return;
+    }
+    const manifest = await readPluginManifest(located.dir);
+    await reply.code(200).send({
+      ok: true,
+      source: located.source,
+      manifest,
     });
   });
 }

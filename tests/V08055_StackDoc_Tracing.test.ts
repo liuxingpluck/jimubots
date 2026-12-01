@@ -13,6 +13,7 @@ import * as stackDocView from '../apps/stack-doc/StackDocView.ts';
 import * as genStackDoc from '../scripts/Gen_Stack_Doc.ts';
 import * as rustScanner from '../scripts/stackdoc/RustDocScanner.ts';
 import * as mainMod from '../src/Main.ts';
+import * as stackDocRoutes from '../src/plugins/playground/StackDocRoutes.ts';
 import type {
   RuntimeSpanEvidence,
   StackDocBundle,
@@ -342,39 +343,227 @@ testMod.describe('#266 StackDocMerge 确定性合流与 StackDocView 过滤', ()
     );
     testMod.expect(notObsNode).toBeDefined();
 
-    //M StackDocView 过滤与 overrides 优先级测试
+    //M StackDocView 搜索过滤、overrides 优先级与实时变量摘要测试
     const overrides = new Map<string, boolean>([[mergedA.rootIds[0], false]]);
     const collapsedRows = stackDocView.computeVisibleRows({
       chain: mergedA,
       filter: {
         expandDepth: 5,
         overrides,
-        onlyChangedParams: false,
-        onlyFourGates: false,
-        onlyCaptured: false,
         searchQuery: '',
         stepFilter: 'all',
       },
     });
     testMod.expect(collapsedRows.length).toBe(1);
 
-    const gateRows = stackDocView.computeVisibleRows({
+    const searchRows = stackDocView.computeVisibleRows({
       chain: mergedA,
       filter: {
         expandDepth: 1,
         overrides: new Map(),
-        onlyChangedParams: false,
-        onlyFourGates: true,
-        onlyCaptured: false,
-        searchQuery: '',
+        searchQuery: 'systemCount',
         stepFilter: 'all',
       },
     });
-    testMod.expect(gateRows.some((r) => r.node.execKind === 'gate')).toBe(true);
-    testMod.expect(gateRows[0].node.depth).toBe(0);
+    testMod.expect(searchRows.some((r) => r.node.execKind === 'gate' && r.isMatchHighlight)).toBe(true);
+    testMod.expect(searchRows[0].node.depth).toBe(0);
+
+    const step0Rows = stackDocView.computeVisibleRows({
+      chain: mergedA,
+      filter: {
+        expandDepth: 5,
+        overrides: new Map(),
+        searchQuery: '',
+        stepFilter: 'step#0',
+      },
+    });
+    testMod.expect(step0Rows.some((r) => r.node.instancePath.includes('step#0'))).toBe(true);
+    testMod.expect(step0Rows.some((r) => r.node.instancePath.includes('step#1'))).toBe(false);
+
+    const summary = stackDocView.summarizeChainRuntime(mergedA);
+    testMod.expect(summary.capturedNodes).toBeGreaterThanOrEqual(2);
+    testMod.expect(summary.variables.some((v) => v.key === 'sessionId' && v.value === 'ses_demo')).toBe(true);
+    const capturedGateNode = mergedA.nodes.find(
+      (n) => n.eventName === 'session/before-model' && n.runtimeEvidence !== null,
+    );
+    testMod.expect(capturedGateNode).toBeDefined();
+    if (capturedGateNode !== undefined) {
+      const inlineVars = stackDocView.extractNodeInlineVariables(capturedGateNode);
+      testMod.expect(inlineVars.some((v) => v.key === 'systemCount')).toBe(true);
+    }
 
     const invalidImport = stackDocView.parseImportedStackDocJson('{"meta":{"schemaVersion":2}}');
     testMod.expect(invalidImport.ok).toBe(false);
+  });
+});
+
+testMod.describe('#266 外部插件包目录解析（<dataDir>/plugins/stack-doc）与实时 traceFn 锚点合流', () => {
+  testMod.test('优先从 <dataDir>/plugins/stack-doc/ 加载外部插件包，产出 plugin.json 与 ZIP 并完成 traceFn 实测变量合流', async () => {
+    const tempDataDir = createTempDir('jimu-stackdoc-extdata-');
+    const pluginInstallDir = path.join(tempDataDir, 'plugins', 'stack-doc');
+    const tempZipPath = path.join(tempDataDir, 'stack-doc-plugin.zip');
+
+    try {
+      const built = await buildStackDoc.buildStackDocApp({
+        outDir: pluginInstallDir,
+        zipOutPath: tempZipPath,
+      });
+      testMod.expect(fs.existsSync(built.manifestPath)).toBe(true);
+      testMod.expect(fs.existsSync(built.zipPath)).toBe(true);
+
+      const manifestObj = JSON.parse(fs.readFileSync(built.manifestPath, 'utf8')) as {
+        readonly name: string;
+        readonly route: string;
+        readonly type: string;
+      };
+      testMod.expect(manifestObj.name).toBe('stack-doc');
+      testMod.expect(manifestObj.route).toBe('/stack-doc/');
+      testMod.expect(manifestObj.type).toBe('external-inspector-plugin');
+
+      //M 验证 ZIP 文件头魔数 PK\x03\x04
+      const zipHead = fs.readFileSync(tempZipPath).subarray(0, 4);
+      testMod.expect(zipHead[0]).toBe(0x50);
+      testMod.expect(zipHead[1]).toBe(0x4b);
+      testMod.expect(zipHead[2]).toBe(0x03);
+      testMod.expect(zipHead[3]).toBe(0x04);
+
+      //M 验证 resolveStackDocLocation 优先命中 <dataDir>/plugins/stack-doc/ 而非 runtime/
+      const located = stackDocRoutes.resolveStackDocLocation(undefined, tempDataDir);
+      testMod.expect(located?.source).toBe('data-plugins');
+      testMod.expect(located?.dir).toBe(path.resolve(pluginInstallDir));
+
+      //M 启动完整应用（不传 stackDocDistDir 覆盖，验证自动从 <dataDir>/plugins/stack-doc/ 加载）
+      const app = await mainMod.createApp({
+        dataDir: tempDataDir,
+        startHttp: true,
+        host: '127.0.0.1',
+        port: 0,
+        token: 'boss-ext-token-08055',
+        plugins: ['db', 'trace', 'playground', 'mock-echo'],
+        configYaml: [
+          'server:',
+          '  host: 127.0.0.1',
+          '  port: 0',
+          '  token: boss-ext-token-08055',
+          'plugins:',
+          '  - name: db',
+          '  - name: trace',
+          '  - name: playground',
+          '  - name: mock-echo',
+        ].join('\n'),
+      });
+
+      try {
+        const fastify = app.server?.getFastify();
+        testMod.expect(fastify).toBeDefined();
+        if (fastify === undefined) return;
+
+        //M 1. 验证 manifest 接口返回 data-plugins 来源与清单（无宿主机路径泄漏）
+        const manifestRes = await fastify.inject({
+          method: 'GET',
+          url: '/api/playground/stack-doc/manifest',
+          remoteAddress: '10.0.0.9',
+          headers: { authorization: 'Bearer boss-ext-token-08055' },
+        });
+        testMod.expect(manifestRes.statusCode).toBe(200);
+        const manifestBody = manifestRes.json<{
+          readonly ok: boolean;
+          readonly source: string;
+          readonly manifest: { readonly name: string; readonly type: string } | null;
+        }>();
+        testMod.expect(manifestBody.ok).toBe(true);
+        testMod.expect(manifestBody.source).toBe('data-plugins');
+        testMod.expect(manifestBody.manifest?.name).toBe('stack-doc');
+        testMod.expect(JSON.stringify(manifestBody)).not.toContain(tempDataDir);
+
+        //M 2. 模拟真实 traceFn 埋点（BotsService.receiveMessage 与 RelayService.enqueueInbound）触发后校验实测合流与变量提取
+        const botsParams: Record<string, unknown> = {
+          botId: 'assistant_1',
+          sessionId: 'ses_tracefn_live',
+          channel: 'feishu',
+          workspace: 'default',
+          model: 'mock/echo',
+          textLength: 18,
+          status: 'running',
+        };
+        await spanContext.traceFn({
+          anchorKey: 'turn/src/plugins/agent-core/Bots.ts#BotsService.receiveMessage',
+          sessionId: 'ses_tracefn_live',
+          params: botsParams,
+          run: async () => {
+            botsParams.status = 'done';
+            botsParams.replyLength = 64;
+            botsParams.steps = 1;
+          },
+        });
+
+        const relayParams: Record<string, unknown> = {
+          channel: 'relay',
+          direction: 'inbound',
+          toWorker: 'worker-a',
+          sessionId: 'ses_tracefn_live',
+          textLength: 18,
+          status: 'enqueueing',
+        };
+        await spanContext.traceFn({
+          anchorKey: 'turn/src/plugins/collab/Relay.ts#RelayService.enqueueInbound',
+          sessionId: 'ses_tracefn_live',
+          params: relayParams,
+          run: async () => {
+            relayParams.relayMessageId = 101;
+            relayParams.status = 'enqueued';
+          },
+        });
+
+        const sessRes = await fastify.inject({
+          method: 'GET',
+          url: '/api/playground/stack-doc/sessions?limit=10',
+          remoteAddress: '10.0.0.9',
+          headers: { authorization: 'Bearer boss-ext-token-08055' },
+        });
+        testMod.expect(sessRes.statusCode).toBe(200);
+        const sessJson = sessRes.json<{
+          readonly sessions: ReadonlyArray<{ readonly sessionId: string; readonly spanCount: number }>;
+        }>();
+        const hasTraceSession = sessJson.sessions.some(
+          (s) => s.sessionId === 'ses_tracefn_live' && s.spanCount >= 2,
+        );
+        testMod.expect(hasTraceSession).toBe(true);
+
+        const turnRes = await fastify.inject({
+          method: 'GET',
+          url: '/api/playground/stack-doc?chain=turn&sessionId=ses_tracefn_live',
+          remoteAddress: '10.0.0.9',
+          headers: { authorization: 'Bearer boss-ext-token-08055' },
+        });
+        testMod.expect(turnRes.statusCode).toBe(200);
+        const turnJson = turnRes.json<{ readonly ok: boolean; readonly bundle: StackDocBundle }>();
+        const turnChain = turnJson.bundle.chains.find((c) => c.chainId === 'turn');
+        testMod.expect(turnChain).toBeDefined();
+
+        const botsRecvNode = turnChain?.nodes.find(
+          (n) => n.anchorId === 'turn/src/plugins/agent-core/Bots.ts#BotsService.receiveMessage',
+        );
+        testMod.expect(botsRecvNode?.evidenceSource).toBe('hybrid_merged');
+        testMod.expect(botsRecvNode?.unanchored).toBe(false);
+        testMod.expect(botsRecvNode?.paramDiff.some((d) => d.path === '/status')).toBe(true);
+        testMod.expect(botsRecvNode?.paramDiff.some((d) => d.path === '/replyLength')).toBe(true);
+
+        const relayNode = turnChain?.nodes.find(
+          (n) => n.anchorId === 'turn/src/plugins/collab/Relay.ts#RelayService.enqueueInbound',
+        );
+        testMod.expect(relayNode?.evidenceSource).toBe('hybrid_merged');
+        testMod.expect(relayNode?.unanchored).toBe(false);
+
+        const liveSummary = stackDocView.summarizeChainRuntime(turnChain);
+        testMod.expect(liveSummary.variables.some((v) => v.key === 'botId' && v.value === 'assistant_1')).toBe(true);
+        testMod.expect(liveSummary.variables.some((v) => v.key === 'channel' && v.value === 'feishu')).toBe(true);
+      } finally {
+        await app.close();
+      }
+    } finally {
+      fs.rmSync(tempDataDir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -22,6 +22,7 @@ import type { Tools, ToolSpec } from '../../Tools.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
+import * as spanContext from '../../utils/SpanContext.ts';
 import type { ChatAttachment, ReceiveMessageResult, TurnPolicy } from '../../types/AgentCore.ts';
 import type { QueueSettled } from '../agent-core/SessionQueue.ts';
 import type { PluginContract } from '../Contract.ts';
@@ -2019,7 +2020,35 @@ export class FeishuService extends cordis.Service {
    * @returns 结构化处理结果摘要（单条失败只记脱敏日志，不崩主循环）。
    */
   async handleInboundEvent(event: FeishuReceiveMessageEvent): Promise<FeishuInboundResult> {
-    return await this.processInboundEvent({ event });
+    const traceParams: Record<string, unknown> = {
+      channel: 'feishu',
+      chatType: event.message?.chat_type ?? '',
+      rawMessageType: event.message?.message_type ?? '',
+      status: 'received',
+    };
+    return await spanContext.traceFn({
+      anchorKey: 'turn/src/plugins/feishu/index.ts#FeishuService.handleInboundEvent',
+      sessionId: '',
+      params: traceParams,
+      run: async (): Promise<FeishuInboundResult> => {
+        const res = await this.processInboundEvent({ event });
+        traceParams.handled = res.handled;
+        traceParams.action = res.action ?? '';
+        traceParams.reason = res.reason ?? '';
+        traceParams.botId = res.botId ?? '';
+        traceParams.sessionId = res.sessionId ?? '';
+        traceParams.replySent = res.replySent ?? false;
+        let finalStatus = 'ignored';
+        if (res.handled) {
+          finalStatus = 'ok';
+        }
+        if (res.error !== undefined && res.error.length > 0) {
+          finalStatus = 'error';
+        }
+        traceParams.status = finalStatus;
+        return res;
+      },
+    });
   }
 
   /**
@@ -2470,7 +2499,7 @@ export class FeishuService extends cordis.Service {
     readonly observedAt: number;                     /** 入站首次观测毫秒时间戳（用于 /stop 截断） */
   }): Promise<FeishuInboundResult> {
     const commandCheck = parseNewSessionCommand(params.parsedBody.text);
-    let effectiveText = commandCheck.restText;
+    const effectiveText = commandCheck.restText;
     let sessionId = '';
 
     //M 收到合法入站消息立刻加 `Typing` 敲键盘表情回应，失败静默降级不崩主流程。
@@ -2518,19 +2547,115 @@ export class FeishuService extends cordis.Service {
       const isOwner = params.senderOpenId.length > 0 && params.appRuntime.ownerOpenIdSet.has(params.senderOpenId);
       this.sessionOwnerMap.set(sessionId, isOwner);
 
-      //M 登记正在进行的活跃会话运行句柄，确保 `/stop` 或 `im.message.recalled_v1` 可随时立即打断。
-      activeRun = {
-        appId: params.effectiveAppId,
-        chatId: params.chatId,
-        messageId: params.messageId,
-        sessionId,
+      const traceParams: Record<string, unknown> = {
+        channel: 'feishu',
         botId: params.targetBotId,
-        typingReactionId,
-        reactionDeleted: false,
-        aborted: false,
+        sessionId,
+        chatType: normalizedChatType,
+        isOwner,
+        textLength: effectiveText.length,
+        status: 'running',
       };
-      this.activeChatRuns.set(queueKey, activeRun);
-      this.activeRunsByMessageId.set(msgRunKey, activeRun);
+      return await spanContext.traceFn({
+        anchorKey: 'turn/src/plugins/feishu/index.ts#FeishuService.processChatMessageLocked',
+        sessionId,
+        params: traceParams,
+        run: async (): Promise<FeishuInboundResult> => {
+          const outcome = await this.executeChatMessageTurn({
+            ...params,
+            sessionId,
+            effectiveText,
+            normalizedChatType,
+            isOwner,
+            typingReactionId,
+            queueKey,
+            msgRunKey,
+            onActiveRun: (runEntry) => {
+              activeRun = runEntry;
+            },
+            onHandedOffToRelay: () => {
+              handedOffToRelay = true;
+            },
+          });
+          traceParams.handled = outcome.handled;
+          traceParams.action = outcome.action ?? '';
+          traceParams.replySent = outcome.replySent ?? false;
+          if (outcome.botResult !== undefined) {
+            traceParams.replyLength = outcome.botResult.reply.length;
+            traceParams.steps = outcome.botResult.steps;
+          }
+          let turnStatus = 'ok';
+          if (outcome.error !== undefined && outcome.error.length > 0) {
+            turnStatus = 'error';
+          }
+          traceParams.status = turnStatus;
+          return outcome;
+        },
+      });
+    } finally {
+      if (activeRun !== undefined) {
+        if (this.activeChatRuns.get(queueKey) === activeRun) {
+          this.activeChatRuns.delete(queueKey);
+        }
+        if (this.activeRunsByMessageId.get(msgRunKey) === activeRun) {
+          this.activeRunsByMessageId.delete(msgRunKey);
+        }
+      }
+      const alreadyDeleted = activeRun?.reactionDeleted === true;
+      if (!handedOffToRelay && !alreadyDeleted && typingReactionId !== undefined) {
+        await this.tryDeleteTypingReaction({
+          appRuntime: params.appRuntime,
+          messageId: params.messageId,
+          reactionId: typingReactionId,
+        });
+      }
+    }
+  }
+
+  /**
+   * 在会话锁与 `traceFn` 因果跨度内执行单条飞书消息的媒体下载、事件分发、机器人调度与分段回传。
+   * @param params 已解析 sessionId 与身份归属的消息执行上下文。
+   * @returns 飞书入站处理结果摘要。
+   */
+  private async executeChatMessageTurn(params: {
+    readonly appRuntime: FeishuAppRuntime;                          /** 触发消息的飞书应用运行时 */
+    readonly effectiveAppId: string;                                /** 归属飞书应用 ID */
+    readonly event: FeishuReceiveMessageEvent;                      /** 原始飞书事件 */
+    readonly chatId: string;                                        /** 飞书聊天 ID */
+    readonly messageId: string;                                     /** 飞书消息 ID */
+    readonly senderOpenId: string;                                  /** 发送者 open_id */
+    readonly parsedBody: ParsedFeishuMessageBody;                   /** 全类型解析后的正文与媒体引用 */
+    readonly selfOpenId: string;                                    /** 机器人自身 open_id */
+    readonly targetBotId: string;                                   /** 目标前台机器人 ID */
+    readonly targetBotName?: string;                                /** 可选目标前台机器人名称 */
+    readonly observedAt: number;                                    /** 入站首次观测毫秒时间戳 */
+    readonly sessionId: string;                                     /** 已映射持久化会话 ID */
+    readonly effectiveText: string;                                 /** 剥离指令后的入站文本 */
+    readonly normalizedChatType: string;                            /** 归一化聊天类型 */
+    readonly isOwner: boolean;                                      /** 是否为主人身份 */
+    readonly typingReactionId?: string;                             /** Typing 表情回应 ID */
+    readonly queueKey: string;                                      /** 应用+会话队列键 */
+    readonly msgRunKey: string;                                     /** 消息去重运行键 */
+    readonly onActiveRun: (entry: FeishuActiveRunEntry) => void;    /** 回写活跃运行句柄回调 */
+    readonly onHandedOffToRelay: () => void;                        /** 标记移交 Relay 保留 Typing 回调 */
+  }): Promise<FeishuInboundResult> {
+    const { sessionId, normalizedChatType, isOwner, typingReactionId, queueKey, msgRunKey } = params;
+    let effectiveText = params.effectiveText;
+
+    //M 登记正在进行的活跃会话运行句柄，确保 `/stop` 或 `im.message.recalled_v1` 可随时立即打断。
+    const activeRun: FeishuActiveRunEntry = {
+      appId: params.effectiveAppId,
+      chatId: params.chatId,
+      messageId: params.messageId,
+      sessionId,
+      botId: params.targetBotId,
+      typingReactionId,
+      reactionDeleted: false,
+      aborted: false,
+    };
+    params.onActiveRun(activeRun);
+    this.activeChatRuns.set(queueKey, activeRun);
+    this.activeRunsByMessageId.set(msgRunKey, activeRun);
 
       const transport = params.appRuntime.activeTransport ?? params.appRuntime.injectedTransport;
       const attachments: FeishuInboundAttachment[] = [];
@@ -2638,7 +2763,7 @@ export class FeishuService extends cordis.Service {
             reactionId: typingReactionId,
             sessionId,
           });
-          handedOffToRelay = true;
+          params.onHandedOffToRelay();
         }
         return {
           handled: true,
@@ -2821,24 +2946,6 @@ export class FeishuService extends cordis.Service {
         replySent,
         replyError,
       };
-    } finally {
-      if (activeRun !== undefined) {
-        if (this.activeChatRuns.get(queueKey) === activeRun) {
-          this.activeChatRuns.delete(queueKey);
-        }
-        if (this.activeRunsByMessageId.get(msgRunKey) === activeRun) {
-          this.activeRunsByMessageId.delete(msgRunKey);
-        }
-      }
-      const alreadyDeleted = activeRun?.reactionDeleted === true;
-      if (!handedOffToRelay && !alreadyDeleted && typingReactionId !== undefined) {
-        await this.tryDeleteTypingReaction({
-          appRuntime: params.appRuntime,
-          messageId: params.messageId,
-          reactionId: typingReactionId,
-        });
-      }
-    }
   }
 
   /**

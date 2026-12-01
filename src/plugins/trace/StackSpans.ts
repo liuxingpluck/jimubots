@@ -319,6 +319,20 @@ export class StackSpanCollector {
 
         this.openAlsSpans.delete(endInput.frame.spanId);
         const paramsAfter = paramDiff.redactParamSnapshot(endInput.params).value;
+        let resolvedSessionId = open.sessionId.trim();
+        if (
+          resolvedSessionId.length === 0
+          && checks.isRecord(paramsAfter)
+          && typeof paramsAfter.sessionId === 'string'
+        ) {
+          resolvedSessionId = paramsAfter.sessionId.trim();
+        }
+        if (resolvedSessionId.length > 0) {
+          const activeCursor = this.getOrCreateCursor(resolvedSessionId);
+          if (activeCursor !== undefined) {
+            activeCursor.lastActiveMs = Date.now();
+          }
+        }
         const diffRes = paramDiff.computeParamDiff({
           before: open.paramsBefore,
           after: paramsAfter,
@@ -334,7 +348,7 @@ export class StackSpanCollector {
             startedAtMs: open.startedAtMs,
             durationMs: Math.max(0, endInput.durationMs),
             status: endInput.status,
-            sessionId: open.sessionId,
+            sessionId: resolvedSessionId,
             stepIndex: open.stepIndex,
             blobHash: '',
             changedKeys: diffRes.entries.map((entry) => entry.path),
@@ -342,11 +356,13 @@ export class StackSpanCollector {
           paramsBefore: diffRes.before,
           paramsAfter: diffRes.after,
         };
-        if (open.sessionId.length === 0) {
-          this.pushBootSpan(record);
+        if (resolvedSessionId.length === 0) {
+          if (!open.anchorKey.startsWith('turn/')) {
+            this.pushBootSpan(record);
+          }
           return;
         }
-        this.pushSessionSpan(open.sessionId, record);
+        this.pushSessionSpan(resolvedSessionId, record);
       },
     });
 
@@ -689,7 +705,9 @@ export class StackSpanCollector {
         maxStepObserved: -1,
       };
       this.sessionCursors.set(clean, cursor);
+      return cursor;
     }
+    cursor.lastActiveMs = Date.now();
     return cursor;
   }
 

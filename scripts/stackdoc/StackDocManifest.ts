@@ -569,13 +569,49 @@ function buildTurnChain(
     symbol: 'WebApiService',
   });
 
-  addManifestNode(b, {
+  const feishuSvcId = addManifestNode(b, {
     anchorId: 'turn/src/plugins/feishu/index.ts#FeishuService',
     parentId: inboundId,
     execKind: 'entry',
     dispatchMode: 'call',
     file: 'src/plugins/feishu/index.ts',
     symbol: 'FeishuService',
+  });
+
+  const feishuInboundId = addManifestNode(b, {
+    anchorId: 'turn/src/plugins/feishu/index.ts#FeishuService.handleInboundEvent',
+    parentId: feishuSvcId,
+    execKind: 'seq',
+    dispatchMode: 'call',
+    file: 'src/plugins/feishu/index.ts',
+    symbol: 'FeishuService.handleInboundEvent',
+  });
+
+  addManifestNode(b, {
+    anchorId: 'turn/src/plugins/feishu/index.ts#FeishuService.processChatMessageLocked',
+    parentId: feishuInboundId,
+    execKind: 'seq',
+    dispatchMode: 'call',
+    file: 'src/plugins/feishu/index.ts',
+    symbol: 'FeishuService.processChatMessageLocked',
+  });
+
+  addManifestNode(b, {
+    anchorId: 'turn/src/plugins/collab/Relay.ts#RelayService.enqueueInbound',
+    parentId: inboundId,
+    execKind: 'seq',
+    dispatchMode: 'call',
+    file: 'src/plugins/collab/Relay.ts',
+    symbol: 'RelayService.enqueueInbound',
+  });
+
+  addManifestNode(b, {
+    anchorId: 'turn/src/plugins/collab/Relay.ts#RelayService.replyMessage',
+    parentId: inboundId,
+    execKind: 'seq',
+    dispatchMode: 'call',
+    file: 'src/plugins/collab/Relay.ts',
+    symbol: 'RelayService.replyMessage',
   });
 
   const botsId = addManifestNode(b, {
@@ -587,10 +623,19 @@ function buildTurnChain(
     symbol: 'BotsService',
   });
 
+  const botsReceiveId = addManifestNode(b, {
+    anchorId: 'turn/src/plugins/agent-core/Bots.ts#BotsService.receiveMessage',
+    parentId: botsId,
+    execKind: 'seq',
+    dispatchMode: 'call',
+    file: 'src/plugins/agent-core/Bots.ts',
+    symbol: 'BotsService.receiveMessage',
+  });
+
   //M 2. 用户消息入历史并广播 session/new-message
   const sendId = addManifestNode(b, {
     anchorId: 'turn/src/Sessions.ts#Session.send',
-    parentId: botsId,
+    parentId: botsReceiveId,
     execKind: 'seq',
     dispatchMode: 'call',
     file: 'src/Sessions.ts',
@@ -634,7 +679,7 @@ function buildTurnChain(
   //M 3. Session.run 主循环
   const runId = addManifestNode(b, {
     anchorId: 'turn/src/Sessions.ts#Session.run',
-    parentId: botsId,
+    parentId: botsReceiveId,
     execKind: 'seq',
     dispatchMode: 'call',
     file: 'src/Sessions.ts',

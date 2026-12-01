@@ -1,8 +1,8 @@
 /**
  * JimuBots #266 调用栈分层文档主应用（apps/stack-doc/App.tsx）：
  * 1. 顶部 3 标签页：启动链路（Rust 壳 → Main → 就绪）、一轮对话链路（入站 → 四关口 → 回复）、全函数监控架构评审；
- * 2. 首屏瞬时渲染内联构建期静态 AST 快照，后台通过相对路径请求实时合流数据，支持离线 `file://` 与本地 JSON 导入；
- * 3. 提供层级展开药丸、多维过滤开关、关键词搜索（祖先保留）、暗/浅色主题切换及 `j`/`k`/`←`/`→`/`/`/`e` 键盘导航。
+ * 2. 在线托管（`/stack-doc/`）自动拉取实时会话清单与合流数据，顶部 Live Runtime Panel 直观呈现当前会话与关键实时变量；
+ * 3. 支持 `file://` 静默离线打开、本地 JSON 导入、层级展开药丸、关键词搜索、暗/浅色主题及 `j`/`k`/`←`/`→`/`/`/`e` 快捷键。
  */
 import * as React from 'react';
 import type {
@@ -53,28 +53,38 @@ function detectObservedBootMode(bootChain: StackDocChain | undefined): string {
 }
 
 /**
- * 渲染 JimuBots #266 独立实验调用栈文档应用。
+ * 将在线异常降级码映射为极简提示（离线 `file://` 静默回退，不输出冗余提示）。
+ * @param code 降级码。
+ * @returns 简短提示或空串。
+ */
+function formatCompactOnlineNotice(code: string): string {
+  if (code === 'unauthenticated') return '需管理员令牌查看实时捕获';
+  if (code === 'forbidden' || code === 'insufficient_role') return '当前账号无实时捕获权限';
+  if (code === 'trace_disabled') return 'trace 插件未启用';
+  if (code === 'playground_disabled') return 'playground 插件未启用';
+
+  return '';
+}
+
+/**
+ * 渲染 JimuBots #266 调用栈分层文档应用。
  * @returns 根 React 元素。
  */
 export function App(): React.ReactElement {
   const staticInitial = React.useMemo(() => stackDocApi.readEmbeddedStaticBundle(), []);
+  const isOfflineFile = React.useMemo(() => stackDocApi.isFileProtocol(), []);
   const [bundle, setBundle] = React.useState<StackDocBundle | null>(staticInitial);
   const [activeTab, setActiveTab] = React.useState<ActiveTabId>('boot');
   const [theme, setTheme] = React.useState<'dark' | 'light'>('dark');
   const [authToken, setAuthToken] = React.useState<string>('');
-  const [downgradeCode, setDowngradeCode] = React.useState<string>(
-    stackDocApi.isFileProtocol() ? 'file_offline' : '',
-  );
+  const [downgradeCode, setDowngradeCode] = React.useState<string>('');
   const [loadingLive, setLoadingLive] = React.useState<boolean>(false);
 
-  //M 会话选择与工具栏状态
+  //M 会话选择与工具栏状态（精简：仅保留层级展开、搜索框与推理步分段）
   const [sessions, setSessions] = React.useState<readonly StackDocSessionSummary[]>([]);
   const [selectedSessionId, setSelectedSessionId] = React.useState<string>('');
   const [expandDepth, setExpandDepth] = React.useState<number>(5);
   const [overrides, setOverrides] = React.useState<Map<string, boolean>>(() => new Map());
-  const [onlyChangedParams, setOnlyChangedParams] = React.useState<boolean>(false);
-  const [onlyFourGates, setOnlyFourGates] = React.useState<boolean>(false);
-  const [onlyCaptured, setOnlyCaptured] = React.useState<boolean>(false);
   const [searchQuery, setSearchQuery] = React.useState<string>('');
   const [stepFilter, setStepFilter] = React.useState<string>('all');
   const [selectedNodeId, setSelectedNodeId] = React.useState<string>('');
@@ -94,26 +104,27 @@ export function App(): React.ReactElement {
   const refreshLive = React.useCallback(
     async (targetTab: ActiveTabId, sessionIdOverride?: string): Promise<void> => {
       if (targetTab === 'review') return;
-      if (stackDocApi.isFileProtocol()) {
-        setDowngradeCode('file_offline');
-        return;
-      }
+      if (isOfflineFile) return;
 
       setLoadingLive(true);
-      const targetSession = sessionIdOverride ?? selectedSessionId;
-      const [liveRes, sessRes] = await Promise.all([
-        stackDocApi.fetchLiveStackDoc({
-          chainId: targetTab,
-          sessionId: targetSession,
-          authToken,
-        }),
-        stackDocApi.fetchLiveSessions(authToken),
-      ]);
-      setLoadingLive(false);
-
+      const sessRes = await stackDocApi.fetchLiveSessions(authToken);
+      let effectiveSessionId = sessionIdOverride ?? selectedSessionId;
       if (sessRes.sessions.length > 0) {
         setSessions(sessRes.sessions);
+        if (effectiveSessionId.length === 0) {
+          effectiveSessionId = sessRes.sessions[0]?.sessionId ?? '';
+          if (effectiveSessionId.length > 0) {
+            setSelectedSessionId(effectiveSessionId);
+          }
+        }
       }
+
+      const liveRes = await stackDocApi.fetchLiveStackDoc({
+        chainId: targetTab,
+        sessionId: targetTab === 'turn' ? effectiveSessionId : '',
+        authToken,
+      });
+      setLoadingLive(false);
 
       if (liveRes.ok && liveRes.bundle !== undefined) {
         setBundle(liveRes.bundle);
@@ -122,7 +133,7 @@ export function App(): React.ReactElement {
       }
       setDowngradeCode(liveRes.offlineOrReason);
     },
-    [authToken, selectedSessionId],
+    [authToken, isOfflineFile, selectedSessionId],
   );
 
   React.useEffect(() => {
@@ -136,6 +147,11 @@ export function App(): React.ReactElement {
 
     return findChain(bundle, activeTab);
   }, [bundle, activeTab]);
+
+  const runtimeSummary = React.useMemo(
+    () => stackDocView.summarizeChainRuntime(activeChain),
+    [activeChain],
+  );
 
   const stepTags = React.useMemo(() => {
     if (activeChain === undefined) return [];
@@ -151,23 +167,11 @@ export function App(): React.ReactElement {
       filter: {
         expandDepth,
         overrides,
-        onlyChangedParams,
-        onlyFourGates,
-        onlyCaptured,
         searchQuery,
         stepFilter,
       },
     });
-  }, [
-    activeChain,
-    expandDepth,
-    overrides,
-    onlyChangedParams,
-    onlyFourGates,
-    onlyCaptured,
-    searchQuery,
-    stepFilter,
-  ]);
+  }, [activeChain, expandDepth, overrides, searchQuery, stepFilter]);
 
   const handleToggleExpand = React.useCallback(
     (nodeId: string) => {
@@ -181,15 +185,6 @@ export function App(): React.ReactElement {
     },
     [visibleRows],
   );
-
-  const handleCollapseScope = React.useCallback((scopeId: string) => {
-    setOverrides((prev) => {
-      const copy = new Map(prev);
-      copy.set(scopeId, false);
-      return copy;
-    });
-    setSelectedNodeId(scopeId);
-  }, []);
 
   const handleExpandSubtree = React.useCallback(
     (rootId: string) => {
@@ -335,24 +330,37 @@ export function App(): React.ReactElement {
 
   const handleResetToStatic = (): void => {
     setBundle(staticInitial);
-    setDowngradeCode(stackDocApi.isFileProtocol() ? 'file_offline' : '');
+    setDowngradeCode('');
     setImportOpen(false);
     setImportError('');
   };
 
+  const handleSessionChange = (nextSid: string): void => {
+    setSelectedSessionId(nextSid);
+    setStepFilter('all');
+    if (activeTab !== 'turn') {
+      setActiveTab('turn');
+    }
+    void refreshLive('turn', nextSid);
+  };
+
   const evidenceMode = bundle?.evidenceMode ?? 'static_only';
   const runtimeSpanCount = activeChain?.runtimeSpanCount ?? 0;
-  const versionText = bundle !== null ? `v${bundle.meta.appVersion} @ ${bundle.meta.gitCommit}` : '未加载快照';
+  const totalNodeCount = activeChain?.nodes.length ?? 0;
+  const versionText = bundle !== null ? `v${bundle.meta.appVersion} @ ${bundle.meta.gitCommit}` : '未加载';
+  const compactNotice = isOfflineFile ? '' : formatCompactOnlineNotice(downgradeCode);
 
-  let bannerBadgeClass = 'is-static';
-  let bannerBadgeText = `○ 静态 AST 推演（构建快照 ${versionText}）`;
-  if (evidenceMode === 'runtime_merged') {
-    bannerBadgeClass = 'is-runtime';
-    bannerBadgeText = `● 真实运行时捕获 (${String(runtimeSpanCount)} spans)`;
-  }
-  if (evidenceMode === 'imported') {
-    bannerBadgeClass = 'is-imported';
-    bannerBadgeText = `⬆ 本地导入数据 (${String(runtimeSpanCount)} spans)`;
+  let runtimePillClass = 'is-idle';
+  let runtimePillText = `调用栈 · ${String(totalNodeCount)} 帧`;
+  if (evidenceMode === 'runtime_merged' && runtimeSpanCount > 0) {
+    runtimePillClass = 'is-live';
+    runtimePillText = `⚡ 实时捕获 · ${String(runtimeSpanCount)} spans`;
+  } else if (evidenceMode === 'runtime_merged') {
+    runtimePillClass = 'is-online';
+    runtimePillText = '● 实时在线 · 等待新对话';
+  } else if (evidenceMode === 'imported') {
+    runtimePillClass = 'is-imported';
+    runtimePillText = `⬆ 本地导入 · ${String(runtimeSpanCount)} spans`;
   }
 
   const observedBootMode = detectObservedBootMode(findChain(bundle, 'boot'));
@@ -394,14 +402,16 @@ export function App(): React.ReactElement {
         </nav>
 
         <div className="sd-header-actions">
-          <input
-            type="password"
-            className="sd-token-input"
-            placeholder="可选 Bearer 访问令牌"
-            aria-label="可选访问令牌"
-            value={authToken}
-            onChange={(ev) => setAuthToken(ev.target.value)}
-          />
+          {!isOfflineFile && (
+            <input
+              type="password"
+              className="sd-token-input"
+              placeholder="可选 Bearer 令牌"
+              aria-label="可选访问令牌"
+              value={authToken}
+              onChange={(ev) => setAuthToken(ev.target.value)}
+            />
+          )}
           <button
             type="button"
             className="sd-btn"
@@ -412,47 +422,54 @@ export function App(): React.ReactElement {
         </div>
       </header>
 
-      <section className="sd-banner" aria-label="证据来源状态栏">
-        <div className="sd-banner-left">
-          <span className={`sd-ev-badge ${bannerBadgeClass}`}>{bannerBadgeText}</span>
-          {downgradeCode.length > 0 && (
-            <span className="sd-banner-reason">{stackDocApi.formatDowngradeReason(downgradeCode)}</span>
-          )}
-          {evidenceMode === 'imported' && (
-            <span className="sd-warn-pill">⚠ 导入数据未经服务端脱敏</span>
-          )}
-        </div>
+      <section className="sd-runtime-bar" aria-label="实时会话与变量摘要栏">
+        <div className="sd-runtime-left">
+          <span className={`sd-ev-badge ${runtimePillClass}`}>{runtimePillText}</span>
 
-        <div className="sd-banner-right">
-          {activeTab === 'turn' && sessions.length > 0 && (
+          {sessions.length > 0 && (
             <select
               className="sd-select sd-mono"
-              aria-label="选择实时会话"
+              aria-label="选择实时捕获会话"
               value={selectedSessionId}
-              onChange={(ev) => {
-                const nextSid = ev.target.value;
-                setSelectedSessionId(nextSid);
-                setStepFilter('all');
-                void refreshLive('turn', nextSid);
-              }}
+              onChange={(ev) => handleSessionChange(ev.target.value)}
             >
-              <option value="">最新会话（自动）</option>
               {sessions.map((sess) => (
                 <option key={sess.sessionId} value={sess.sessionId}>
-                  {sess.sessionId} ({sess.spanCount} spans · {sess.stepCount} 步)
+                  {sess.sessionId} · {sess.spanCount} spans · {sess.stepCount} 步
                 </option>
               ))}
             </select>
           )}
 
-          {activeTab !== 'review' && (
+          {runtimeSummary.variables.length > 0 && (
+            <div className="sd-live-summary" aria-label="实时捕获关键变量">
+              {runtimeSummary.variables.map((item) => (
+                <span key={item.key} className="sd-summary-chip sd-mono">
+                  <span className="sd-var-k">{item.key}</span>
+                  <span className="sd-var-v">={item.value}</span>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {compactNotice.length > 0 && (
+            <span className="sd-banner-reason">{compactNotice}</span>
+          )}
+
+          {evidenceMode === 'imported' && (
+            <span className="sd-warn-pill">⚠ 本地导入数据未经服务端脱敏</span>
+          )}
+        </div>
+
+        <div className="sd-runtime-right">
+          {!isOfflineFile && activeTab !== 'review' && (
             <button
               type="button"
               className="sd-btn sd-btn-primary"
               disabled={loadingLive}
               onClick={() => void refreshLive(activeTab)}
             >
-              {loadingLive ? '同步中…' : '⟳ 刷新实时捕获'}
+              {loadingLive ? '同步中…' : '⟳ 刷新实时'}
             </button>
           )}
 
@@ -466,7 +483,7 @@ export function App(): React.ReactElement {
 
           {evidenceMode === 'imported' && (
             <button type="button" className="sd-btn" onClick={handleResetToStatic}>
-              恢复构建快照
+              恢复快照
             </button>
           )}
         </div>
@@ -501,7 +518,7 @@ export function App(): React.ReactElement {
       )}
 
       {activeTab !== 'review' && (
-        <section className="sd-toolbar" aria-label="层级展开与过滤工具栏">
+        <section className="sd-toolbar" aria-label="层级展开与搜索工具栏">
           <div className="sd-toolbar-group">
             <button
               type="button"
@@ -541,30 +558,6 @@ export function App(): React.ReactElement {
           </div>
 
           <div className="sd-toolbar-group">
-            <label className={onlyChangedParams ? 'sd-toggle is-checked' : 'sd-toggle'}>
-              <input
-                type="checkbox"
-                checked={onlyChangedParams}
-                onChange={(ev) => setOnlyChangedParams(ev.target.checked)}
-              />
-              仅看参数变化
-            </label>
-            <label className={onlyFourGates ? 'sd-toggle is-checked' : 'sd-toggle'}>
-              <input
-                type="checkbox"
-                checked={onlyFourGates}
-                onChange={(ev) => setOnlyFourGates(ev.target.checked)}
-              />
-              仅看四关口
-            </label>
-            <label className={onlyCaptured ? 'sd-toggle is-checked' : 'sd-toggle'}>
-              <input
-                type="checkbox"
-                checked={onlyCaptured}
-                onChange={(ev) => setOnlyCaptured(ev.target.checked)}
-              />
-              仅看真实捕获
-            </label>
             <input
               ref={searchInputRef}
               type="search"
@@ -614,7 +607,7 @@ export function App(): React.ReactElement {
               </button>
             ))}
             {stepTags.length === 0 && (
-              <span className="sd-banner-reason">（静态模板态，连接实时服务后自动按 step#0 / step#1 展开）</span>
+              <span className="sd-banner-reason">（捕获真实对话后自动按 step#0 / step#1 分段展开）</span>
             )}
           </div>
           <span className="sd-kbd-hint">快捷键：j/k 移动 · ←/→ 折叠展开 · / 搜索 · e 展开子树</span>
@@ -636,7 +629,6 @@ export function App(): React.ReactElement {
                 copiedAnchorId={copiedAnchorId}
                 onSelect={setSelectedNodeId}
                 onToggleExpand={handleToggleExpand}
-                onCollapseScope={handleCollapseScope}
                 onCopySource={handleCopySource}
               />
             ))}
@@ -645,7 +637,7 @@ export function App(): React.ReactElement {
 
         {activeTab !== 'review' && visibleRows.length === 0 && (
           <div className="sd-empty">
-            当前过滤条件下没有匹配的调用栈帧。请放宽过滤开关或清空搜索关键词。
+            当前搜索条件下没有匹配的调用栈帧，请清空关键词重试。
           </div>
         )}
       </main>

@@ -15,6 +15,7 @@ import * as checks from '../../utils/Checks.ts';
 import type { BotConfig } from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
+import * as spanContext from '../../utils/SpanContext.ts';
 import type { DbSession } from '../db/index.ts';
 import * as schema from './BotsSchema.ts';
 import type { BotMessageRow, BotSessionRow } from './BotsSchema.ts';
@@ -2615,6 +2616,91 @@ export class BotsService extends cordis.Service {
     if (input.clientMsgId !== undefined && input.clientMsgId.trim().length > 0) {
       cleanClientMsgId = input.clientMsgId.trim();
     }
+
+    const traceParams: Record<string, unknown> = {
+      botId: bot.id,
+      sessionId: targetSessionId,
+      channel: messageChannel,
+      workspace: wsInfo.name,
+      model: overrideModel ?? bot.model,
+      textLength: cleanText.length,
+      attachmentCount: normalizedAttachments.length,
+      status: 'running',
+    };
+    return spanContext.traceFn({
+      anchorKey: 'turn/src/plugins/agent-core/Bots.ts#BotsService.receiveMessage',
+      sessionId: targetSessionId,
+      params: traceParams,
+      run: async (): Promise<ReceiveMessageResult> => {
+        const result = await this.dispatchReceiveMessage({
+          input,
+          cleanText,
+          normalizedAttachments,
+          overrideModel,
+          requestedKind,
+          requestedEffort,
+          targetSessionId,
+          existingSession,
+          bot,
+          workspaceName: wsInfo.name,
+          hasExplicitWorkspace,
+          sender,
+          messageChannel,
+          validatedMessageId,
+          cleanClientMsgId,
+        });
+        traceParams.status = result.status;
+        traceParams.replyLength = result.reply.length;
+        traceParams.steps = result.steps;
+        traceParams.toolCount = result.toolRecords.length;
+        if (result.routedTo !== undefined && result.routedTo.length > 0) {
+          traceParams.routedTo = result.routedTo;
+        }
+        return result;
+      },
+    });
+  }
+
+  /**
+   * 执行 `receiveMessage` 入口校验完成后的实际分派与串行队列推理（供 `traceFn` 零开销包装复用）。
+   * @param ctx 已校验的入站分派上下文参数对象。
+   * @returns 最终回复与持久化回执。
+   */
+  private async dispatchReceiveMessage(ctx: {
+    readonly input: ReceiveMessageInput;                          /** 原始入站入参 */
+    readonly cleanText: string;                                   /** 清洗后的非空消息正文 */
+    readonly normalizedAttachments: readonly ChatAttachment[];    /** 校验后的附件列表 */
+    readonly overrideModel?: string;                              /** 可选单轮模型覆盖 */
+    readonly requestedKind?: BotSessionKind;                      /** 可选会话类型 */
+    readonly requestedEffort?: ThinkingEffort;                    /** 可选思考强度 */
+    readonly targetSessionId: string;                             /** 目标会话 ID */
+    readonly existingSession?: StoredSessionRecord;               /** 已有持久化会话记录 */
+    readonly bot: BotConfig;                                      /** 命中的机器人配置 */
+    readonly workspaceName: string;                               /** 已校验工作区名称 */
+    readonly hasExplicitWorkspace: boolean;                       /** 是否显式指定工作区 */
+    readonly sender: string;                                      /** 发送方标识 */
+    readonly messageChannel: MessageChannel;                      /** 归一化渠道标识 */
+    readonly validatedMessageId?: string;                         /** 可选预分配消息 ID */
+    readonly cleanClientMsgId?: string;                           /** 可选客户端幂等消息 ID */
+  }): Promise<ReceiveMessageResult> {
+    const {
+      input,
+      cleanText,
+      normalizedAttachments,
+      overrideModel,
+      requestedKind,
+      requestedEffort,
+      targetSessionId,
+      existingSession,
+      bot,
+      workspaceName,
+      hasExplicitWorkspace,
+      sender,
+      messageChannel,
+      validatedMessageId,
+      cleanClientMsgId,
+    } = ctx;
+    const wsInfo = { name: workspaceName };
 
     //M Mode A 负责人随时插话：当主控端负责人在 `ses_peer_<targetBotId>_<nodeId>` 会话中直接发消息（非 `@@` 外部指令、非友机入站），
     //M 直接经 `peer-node/owner-interject` 转发给该特定友机并原地记档；若友机离线/暂停/吊销或转发失败，严禁回退触发全权限主人 AI 轮次（A1 封口）。

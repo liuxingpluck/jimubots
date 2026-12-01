@@ -17,6 +17,7 @@ import type { Tools } from '../../Tools.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
+import * as spanContext from '../../utils/SpanContext.ts';
 import type { ChatAttachment, RelayPendingMeta, SessionOwnerMeta } from '../agent-core/Bots.ts';
 import type { RelayExclusiveHelperInfo } from '../../types/Collab.ts';
 import type {} from '../feishu/index.ts';
@@ -2234,25 +2235,45 @@ export class RelayService extends cordis.Service {
     const validatedAttachments = this.validateAttachmentList(input.attachments);
     const createdAt = resolveTimestampMs(input.createdAt, 'createdAt');
     const sanitizedText = sanitizeRelayText(cleanText);
-
-    const record = await this.insertRelayMessage({
+    const traceSessionId = sessionId ?? '';
+    const traceParams: Record<string, unknown> = {
+      channel: 'relay',
       direction,
-      fromWorker,
       toWorker,
-      sessionId,
-      originSessionId,
-      forkFromNodeId,
-      taskId,
-      hopCount: 0,
-      text: sanitizedText,
-      attachments: validatedAttachments,
-      createdAt,
-    });
+      sessionId: traceSessionId,
+      textLength: sanitizedText.length,
+      attachmentCount: validatedAttachments.length,
+      status: 'enqueueing',
+    };
 
-    if (!this.disposed) {
-      this.ctx.emit('relay/message-enqueued', record);
-    }
-    return record;
+    return spanContext.traceFn({
+      anchorKey: 'turn/src/plugins/collab/Relay.ts#RelayService.enqueueInbound',
+      sessionId: traceSessionId,
+      params: traceParams,
+      run: async (): Promise<RelayMessageRecord> => {
+        const record = await this.insertRelayMessage({
+          direction,
+          fromWorker,
+          toWorker,
+          sessionId,
+          originSessionId,
+          forkFromNodeId,
+          taskId,
+          hopCount: 0,
+          text: sanitizedText,
+          attachments: validatedAttachments,
+          createdAt,
+        });
+
+        if (!this.disposed) {
+          this.ctx.emit('relay/message-enqueued', record);
+        }
+        traceParams.relayMessageId = record.id;
+        traceParams.state = record.state;
+        traceParams.status = 'enqueued';
+        return record;
+      },
+    });
   }
 
   /**
@@ -2388,6 +2409,74 @@ export class RelayService extends cordis.Service {
     }
 
     const repliedAt = Date.now();
+    const preCachedBotSid = this.relayBotMessageMap.get(primaryId)?.sessionId ?? '';
+    const preCachedFeishuSid = this.feishuReplyMap.get(primaryId)?.sessionId ?? '';
+    const traceParams: Record<string, unknown> = {
+      channel: 'relay',
+      relayMessageId: primaryId,
+      workerId: expectedWorkerId ?? '',
+      replyLength: safeReplyText.length,
+      alsoCloseCount: alsoCloseIds.length,
+      followUp: isFollowUp,
+      status: 'replying',
+    };
+    return spanContext.traceFn({
+      anchorKey: 'turn/src/plugins/collab/Relay.ts#RelayService.replyMessage',
+      sessionId: (preCachedFeishuSid || preCachedBotSid).trim(),
+      params: traceParams,
+      run: async (): Promise<ReplyMessageResult> => {
+        const res = await this.executeReplyMessage({
+          primaryId,
+          safeReplyText,
+          isFollowUp,
+          expectedWorkerId,
+          alsoCloseIds,
+          validatedReplyAttachments,
+          closeNote,
+          repliedAt,
+        });
+        const cachedForTrace = this.feishuReplyMap.get(res.message.id);
+        const resolvedSid = (
+          cachedForTrace?.sessionId
+          ?? preCachedFeishuSid
+          ?? preCachedBotSid
+          ?? res.message.sessionId
+          ?? ''
+        ).trim();
+        traceParams.sessionId = resolvedSid;
+        traceParams.workerId = res.message.toWorker;
+        traceParams.closedCount = res.closedIds.length;
+        traceParams.status = 'replied';
+        return res;
+      },
+    });
+  }
+
+  /**
+   * 执行 `replyMessage` 的事务更新、镜像回写与 `channel/send` 原路回传（供 `traceFn` 零开销包装复用）。
+   * @param params 已完成参数校验与脱敏的回执上下文对象。
+   * @returns 回执主消息、关单列表与附件清单。
+   */
+  private async executeReplyMessage(params: {
+    readonly primaryId: number;                                              /** 主消息主键 ID */
+    readonly safeReplyText: string;                                          /** 脱敏后的回执正文 */
+    readonly isFollowUp: boolean;                                            /** 是否续发跟进 */
+    readonly expectedWorkerId?: string;                                      /** 可选归属节点校验 ID */
+    readonly alsoCloseIds: readonly number[];                                /** 同批关单消息 ID */
+    readonly validatedReplyAttachments: readonly RelayAttachmentRecord[];    /** 已校验回执附件 */
+    readonly closeNote: string | null;                                       /** 关单备注 */
+    readonly repliedAt: number;                                              /** 回执时间戳 */
+  }): Promise<ReplyMessageResult> {
+    const {
+      primaryId,
+      safeReplyText,
+      isFollowUp,
+      expectedWorkerId,
+      alsoCloseIds,
+      validatedReplyAttachments,
+      closeNote,
+      repliedAt,
+    } = params;
     const txOutcome = await this.ctx.db.transaction(async (tx) => {
       const primaryRow = await tx.findOne(schema.relayMessagesTable, { id: primaryId });
       if (primaryRow === undefined) {

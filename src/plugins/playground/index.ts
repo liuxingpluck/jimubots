@@ -72,6 +72,7 @@ export const contract = {
       'GET /stack-doc/assets/*',
       'GET /api/playground/stack-doc',
       'GET /api/playground/stack-doc/sessions',
+      'GET /api/playground/stack-doc/manifest',
     ],
     tools: [],
     gates: [],
