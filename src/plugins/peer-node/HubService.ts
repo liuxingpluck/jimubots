@@ -2051,7 +2051,20 @@ export class HubService {
 
     const relaySvc = this.ctx.get('relay');
     const exclusiveHelper = relaySvc?.getExclusiveHelperInfo(targetBot.id);
-    const routedWorkerId = exclusiveHelper?.workerId ?? node.workerId;
+    const cleanNodeWorkerId = node.workerId.trim();
+    const hasExplicitWorker = cleanNodeWorkerId.length > 0 && cleanNodeWorkerId !== `peer-${node.nodeId}`;
+
+    let relayTargetWorker = exclusiveHelper?.workerId;
+    let relayDisplayName = exclusiveHelper?.displayName ?? node.targetBotName ?? cleanNodeWorkerId;
+    if (hasExplicitWorker) {
+      relayTargetWorker = cleanNodeWorkerId;
+      relayDisplayName = node.targetBotName ?? cleanNodeWorkerId;
+      if (exclusiveHelper !== undefined && cleanNodeWorkerId === exclusiveHelper.workerId) {
+        relayDisplayName = exclusiveHelper.displayName;
+      }
+    }
+
+    const routedWorkerId = relayTargetWorker ?? node.workerId;
 
     if (!this.disposed) {
       this.ctx.emit('peer-node/chat-in', {
@@ -2062,11 +2075,11 @@ export class HubService {
       });
     }
 
-    //M 2. 路径 1：目标 Bot 由外部协同 AI（exclusive_bots）独占接管 → 镜像入独立好友会话 + 入队 Relay。
-    if (exclusiveHelper !== undefined && relaySvc !== undefined) {
+    //M 2. 路径 1：节点显式绑定外部 Worker 或目标 Bot 由外部协同 AI（exclusive_bots）独占接管 → 镜像入独立好友会话 + 入队 Relay。
+    if (relaySvc !== undefined && relayTargetWorker !== undefined) {
       try {
         const enqueued = await relaySvc.enqueueInbound({
-          toWorker: exclusiveHelper.workerId,
+          toWorker: relayTargetWorker,
           fromWorker: `peer:${node.nodeId}`,
           sessionId: peerSessionId,
           text: taggedText,
@@ -2085,8 +2098,8 @@ export class HubService {
           createdAt: ts,
           owner: { ownerRole: 'boss_admin' },
           relayPending: {
-            workerId: exclusiveHelper.workerId,
-            displayName: exclusiveHelper.displayName,
+            workerId: relayTargetWorker,
+            displayName: relayDisplayName,
             matchedPrefix: 'peer_mode_a',
             relayMessageId: enqueued.id,
             forwardedAt: ts,

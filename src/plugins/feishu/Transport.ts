@@ -253,6 +253,14 @@ interface PostInlineElement {
 interface PostLocaleBody {
   readonly title?: string;                  /** 富文本标题 */
   readonly content?: readonly unknown[];    /** 富文本段落二维数组 */
+  readonly files?: readonly unknown[];      /** 富文本混排附带的顶层文件附件清单 */
+}
+
+/** 飞书富文本（post）顶层 `files` 数组单文件附件元素结构。 */
+interface PostFileAttachmentItem {
+  readonly file_key?: string;      /** 附件文件唯一 file_key */
+  readonly file_name?: string;     /** 附件原始展示文件名 */
+  readonly is_folder?: boolean;    /** 是否为文件夹（非单文件附件，跳过下载） */
 }
 
 /**
@@ -528,6 +536,48 @@ function extractPostBodyAndMedia(
       if (lineText.length > 0) {
         lines.push(lineText);
       }
+    }
+  }
+
+  //M 兼容飞书文本+附件混排（msg_type: "post"）在 bodyObj.files 或顶层 parsedContent.files 附带的文件附件。
+  const rawFileLists: Array<readonly unknown[]> = [];
+  if (Array.isArray(bodyObj.files)) {
+    rawFileLists.push(bodyObj.files);
+  }
+  if (bodyObj !== parsedContent && Array.isArray(parsedContent.files)) {
+    rawFileLists.push(parsedContent.files);
+  }
+  const seenFileKeys = new Set<string>(mediaRefs.map((ref) => ref.fileKey));
+  for (const fileList of rawFileLists) {
+    for (const rawFile of fileList) {
+      if (typeof rawFile !== 'object' || rawFile === null) {
+        continue;
+      }
+      const item = rawFile as PostFileAttachmentItem;
+      if (item.is_folder === true || typeof item.file_key !== 'string') {
+        continue;
+      }
+      const fileKey = item.file_key.trim();
+      if (fileKey.length === 0 || seenFileKeys.has(fileKey)) {
+        continue;
+      }
+      seenFileKeys.add(fileKey);
+      let fileName: string | undefined;
+      if (typeof item.file_name === 'string' && item.file_name.trim().length > 0) {
+        fileName = item.file_name.trim();
+      }
+      mediaRefs.push({
+        kind: 'file',
+        fileKey,
+        resourceType: 'file',
+        fileName,
+        token: '[文件]',
+      });
+      if (fileName !== undefined) {
+        lines.push(`[文件] ${fileName}`);
+        continue;
+      }
+      lines.push('[文件]');
     }
   }
   return { text: lines.join('\n'), mediaRefs };

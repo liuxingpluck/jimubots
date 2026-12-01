@@ -72,7 +72,7 @@ declare module 'cordis' {
 export const name = 'peer-node';
 
 /** 插件语义化版本号。 */
-export const version = '0.8.046';
+export const version = '0.8.047';
 
 /** Cordis 强依赖声明（等待配置骨架资源就绪）。 */
 export const inject = ['resources'] as const;

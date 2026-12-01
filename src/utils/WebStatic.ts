@@ -59,6 +59,7 @@ const STATIC_MIME_MAP: Readonly<Record<string, string>> = {
   '.ico': 'image/x-icon',                              /** 网站图标 */
   '.woff': 'font/woff',                                /** WOFF 字体 */
   '.woff2': 'font/woff2',                              /** WOFF2 字体 */
+  '.md': 'text/markdown; charset=utf-8',               /** Markdown 文档与 SKILL 说明 */
   '.txt': 'text/plain; charset=utf-8',                 /** 纯文本文件 */
 };
 
@@ -570,6 +571,22 @@ export function registerWebAndWorkbenchRoutes(
   fastifyApp.get('/', serveIndexPage);
   fastifyApp.get('/index.html', serveIndexPage);
   fastifyApp.get('/assets/*', serveAssetFile);
+
+  //M 本机外部 AI 操控技能说明（/SKILL.md）：优先读 dist/web/SKILL.md，源码直跑时回退 web/public/SKILL.md。
+  const serveSkillDoc = async (_httpRequest: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const webDistDir = resolveWebDistDir();
+    if (webDistDir !== null) {
+      const servedFromDist = await sendStaticFile(webDistDir, 'SKILL.md', reply);
+      if (servedFromDist) return;
+    }
+    const sourcePublicDir = path.resolve(process.cwd(), 'web', 'public');
+    if (fsSync.existsSync(path.join(sourcePublicDir, 'SKILL.md'))) {
+      const servedFromPublic = await sendStaticFile(sourcePublicDir, 'SKILL.md', reply);
+      if (servedFromPublic) return;
+    }
+    await reply.code(404).send({ ok: false, error: 'skill_doc_not_found' });
+  };
+  fastifyApp.get('/SKILL.md', serveSkillDoc);
 
   //M 架构可视化图谱页（/arch 与 /arch/）：实时读取 docs/architecture-map.html 供浏览器与手机点击探索。
   const serveArchMap = async (_httpRequest: FastifyRequest, reply: FastifyReply): Promise<void> => {

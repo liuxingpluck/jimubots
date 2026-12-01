@@ -147,8 +147,8 @@ plugins:
   - name: collab        # 多机与蜂群协同统一插件（relay 外部助手协同路由 + swarm 后台蜂群巡检）
   - name: feishu        # 飞书单入口渠道（默认 channels.feishu.enabled=false，绝不抢占既有长连接）
   - name: web-api       # Fastify 5 纯后端 REST + 异步 202 + SSE seq 实时流与同源工作台静态托管
-  # 可选扩展插件（按需取消注释启用）：
-  # - name: peer-node   # Hub-and-Spoke 远端友机反向 WebSocket 互联与受限远程工具执行
+  # 默认启用安全休眠的远端友机互联扩展插件（未配置 peer_node 前零外连，支持界面直接粘贴邀请链接零命令行接入）：
+  - name: peer-node     # Hub-and-Spoke 远端友机反向 WebSocket 互联与受限远程工具执行
 
 # ------------------------------------------------------------------------------
 # 9. 外部托管程序与只读探活清单（programs）
@@ -254,14 +254,17 @@ relay:
 #   hub_url: "https://hub.example.com"
 #   node_id: "friend-demo-node"
 #   peer_token: ""
-# peer_node_local_policy:
-#   # 默认仅开放只读工具；开启写文件或命令执行须双侧显式授权
-#   allow_tools:
-#     - list_dir
-#     - read_file
-#     - memory_search
-#     - kb_search
-#   allow_run_command: false
+peer_node_local_policy:
+  # 默认仅开放授权工作区内的文件读写与记忆/知识库检索；命令执行默认关闭（须双侧显式开启）
+  allow_tools:
+    - list_dir
+    - read_file
+    - write_file
+    - edit_file
+    - memory_search
+    - kb_search
+  # 仅在完全信任对端主控 Hub 且需允许远端执行本机 CLI 时，改为 true 并在上方 allow_tools 追加 run_command / memory_save
+  allow_run_command: false
 
 # ------------------------------------------------------------------------------
 # 14. 工作台界面默认偏好配置（ui）

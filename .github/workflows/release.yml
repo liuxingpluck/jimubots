@@ -375,15 +375,20 @@ jobs:
           if (Test-Path "docs\architecture-map.html") {
             Copy-Item "docs\architecture-map.html" (Join-Path $runtimeDir "docs\architecture-map.html") -Force
           }
+          if (Test-Path "web\public\SKILL.md") {
+            Copy-Item "web\public\SKILL.md" (Join-Path $stageDir "SKILL.md") -Force
+          }
           Copy-Item "config.example.yaml" (Join-Path $dataDir "config.example.yaml") -Force
+          Copy-Item "config.example.yaml" (Join-Path $dataDir "config.yaml") -Force
 
           @"
           JimuBots (积木AI) v$ver Windows x64 绿色便携版
           ================================================
-          1. 解压到任意非系统盘目录（例如单独数据盘的 JimuBots 文件夹），双击 jimubots.exe 即可启动。
-          2. 所有配置、缓存与数据库严格保存在本目录 jimubotsData\ 内，零 C 盘写入、零注册表污染。
-          3. 首次使用可在界面设置中配置自己的模型供应商 API Key，或将 jimubotsData\config.example.yaml 复制为 config.yaml 编辑。
-          4. 默认仅监听本机回环 127.0.0.1:30186。
+          1. 解压到任意非系统盘目录（例如单独数据盘的 JimuBots 文件夹），双击 jimubots.exe 即可启动，无需命令行。
+          2. 接入远端友机（Spoke 零命令行引导）：打开界面进入「节点 / 导入」，粘贴管理员发来的一次性邀请链接即可自动连通。
+          3. 所有配置、缓存与数据库严格保存在本目录 jimubotsData\ 内，零 C 盘写入、零注册表污染。
+          4. 本地大模型供应商可在界面设置中配置，或直接编辑 jimubotsData\config.yaml（config.example.yaml 为零密钥参考模板）。
+          5. 默认仅监听本机回环 127.0.0.1:30186。
           "@ | Set-Content -Path (Join-Path $stageDir "README-Windows.txt") -Encoding UTF8
 
           $zipPath = Join-Path $PWD "dist\release-out\JimuBots-v$ver-windows-x64-portable.zip"

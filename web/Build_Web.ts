@@ -251,14 +251,22 @@ export async function buildChatWeb(options?: {
     throw new Error('web/Build_Web.ts：缺少 index.html 产物');
   }
 
+  //M 复制面向外部 AI / CLI 的静态技能说明（web/public/SKILL.md -> dist/web/SKILL.md）。
+  const skillSrcPath = path.join(WEB_ROOT, 'public', 'SKILL.md');
+  let extraCopiedCount = 0;
+  if (fs.existsSync(skillSrcPath)) {
+    fs.copyFileSync(skillSrcPath, path.join(targetOutDir, 'SKILL.md'));
+    extraCopiedCount = 1;
+  }
+
   for (const outputArtifact of buildResult.outputs) {
     const relOutput = path.relative(REPO_ROOT, outputArtifact.path);
     const sizeKb = (outputArtifact.size / 1024).toFixed(1);
     console.log(`${relOutput}  ${sizeKb} KiB`);
   }
   return {
-    outDir: targetOutDir,                     /** 产物输出根目录 */
-    fileCount: buildResult.outputs.length,    /** 本次构建输出文件数 */
+    outDir: targetOutDir,                                     /** 产物输出根目录 */
+    fileCount: buildResult.outputs.length + extraCopiedCount, /** 本次构建输出文件数 */
   };
 }
 

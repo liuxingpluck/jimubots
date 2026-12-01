@@ -533,7 +533,8 @@ void test.describe('V08047：DeepSeek Harness 身份词 + 提示词文件绑定 
     assert.equal(parsedRaw.storage, undefined, 'config.example.yaml 不应再包含冗余 storage 段（#149）');
 
     const checkedConfig = configIO.parseAndCheckConfigYaml(rawText);
-    assert.equal(checkedConfig.plugins.length, 12);
+    assert.equal(checkedConfig.plugins.length, 13);
+    assert.equal(checkedConfig.plugins.some((p) => p.name === 'peer-node'), true);
     assert.equal(checkedConfig.server.host, '127.0.0.1');
     assert.equal(checkedConfig.server.port, 30186);
     assert.equal(checkedConfig.bots.length >= 1, true);

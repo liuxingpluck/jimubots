@@ -254,14 +254,14 @@ void test.describe('Stage 6 插件体系强契约验收（12 正式插件 + 2 �
         assert.equal(builtinNames.includes(removedLegacyName), false, `正式清单绝不应包含已移除旧名 ${removedLegacyName}`);
       }
 
-      //M 1b. 读取根目录 config.example.yaml，断言 plugins 数组精确 12 项且 auth 紧随 db。
+      //M 1b. 读取根目录 config.example.yaml，断言前 12 项与正式基线严格一致、auth 紧随 db，且开箱挂载 peer-node 扩展。
       const exampleConfigPath = path.join(REPO_ROOT, 'config.example.yaml');
       const exampleConfigText = fs.readFileSync(exampleConfigPath, 'utf8');
       const parsedExampleConfig: unknown = yaml.parse(exampleConfigText);
       const examplePluginNames = extractPluginNamesFromYaml(parsedExampleConfig);
 
-      assert.equal(examplePluginNames.length, 12);
-      assert.deepEqual(examplePluginNames, [...EXPECTED_CANONICAL_PLUGINS]);
+      assert.equal(examplePluginNames.length, 13);
+      assert.deepEqual(examplePluginNames, [...EXPECTED_CANONICAL_PLUGINS, 'peer-node']);
       assert.equal(examplePluginNames.indexOf('db'), 0);
       assert.equal(examplePluginNames.indexOf('auth'), 1);
       assert.equal(examplePluginNames.includes('mock-echo'), false);

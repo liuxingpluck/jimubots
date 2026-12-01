@@ -1,6 +1,6 @@
 {
   "name": "jimubots",
-  "version": "0.8.046",
+  "version": "0.8.047",
   "description": "JimuBots（积木Bot）— 规则优先、Cordis 4 四件套极简骨架、Fastify 5 + P0 安全底线原生焊死的积木机器人平台",
   "type": "module",
   "private": true,
