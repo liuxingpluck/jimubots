@@ -22,10 +22,13 @@
   "include": [
     "./Main.tsx",
     "./App.tsx",
+    "./StackDocTopBar.tsx",
     "./StackFrameCard.tsx",
     "./VariableInspectorDrawer.tsx",
+    "./SnapshotImportModal.tsx",
     "./ArchReviewTab.tsx",
     "./StackDocView.ts",
+    "./StackDocSnapshot.ts",
     "./StackDocApi.ts",
     "./Build_Stack_Doc.ts"
   ]

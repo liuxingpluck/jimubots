@@ -15,6 +15,8 @@
   --text-dim: #64748b;
   --accent: #38bdf8;
   --accent-soft: rgba(56, 189, 248, 0.14);
+  --tab-active-bg: linear-gradient(135deg, #0284c7, #2563eb);
+  --tab-active-fg: #ffffff;
   --focus-ring: rgba(56, 189, 248, 0.42);
   --match-bg: rgba(250, 204, 21, 0.12);
   --match-border: #eab308;
@@ -86,6 +88,8 @@
   --text-dim: #64748b;
   --accent: #0284c7;
   --accent-soft: rgba(2, 132, 199, 0.1);
+  --tab-active-bg: linear-gradient(135deg, #0284c7, #2563eb);
+  --tab-active-fg: #ffffff;
   --focus-ring: rgba(2, 132, 199, 0.35);
   --match-bg: rgba(250, 204, 21, 0.18);
   --match-border: #ca8a04;
@@ -177,8 +181,8 @@ pre,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 0 16px;
+  gap: 8px;
+  padding: 0 14px;
   background: var(--bg-elev);
   border-bottom: 1px solid var(--border);
 }
@@ -187,7 +191,7 @@ pre,
 .sd-topbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -215,6 +219,84 @@ pre,
   flex-shrink: 0;
 }
 
+/* 并排胶囊标签（启动链路 / 对话链路 (N) / 架构评审） */
+.sd-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+}
+
+.sd-tab {
+  appearance: none;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.sd-tab:hover {
+  color: var(--text);
+  background: var(--bg-card-hover);
+}
+
+.sd-tab.is-active {
+  background: var(--tab-active-bg);
+  color: var(--tab-active-fg);
+  border-color: rgba(56, 189, 248, 0.45);
+  box-shadow: 0 1px 4px rgba(14, 165, 233, 0.32);
+}
+
+.sd-tab-count {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.sd-tab.is-active .sd-tab-count {
+  color: rgba(255, 255, 255, 0.94);
+}
+
+.sd-imported-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sd-imported-badge {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--ev-warn);
+  border: 1px solid rgba(245, 158, 11, 0.44);
+  white-space: nowrap;
+}
+
+.sd-btn-return-live {
+  height: 26px;
+  padding: 0 9px;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .sd-select {
   height: 30px;
   padding: 0 9px;
@@ -239,27 +321,16 @@ pre,
   box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
-.sd-select-chain {
-  flex-shrink: 0;
-  min-width: 96px;
-}
-
 .sd-select-context {
-  min-width: 220px;
-  max-width: 440px;
-  width: 100%;
+  min-width: 150px;
+  max-width: 340px;
+  flex: 0 1 280px;
   font-weight: 500;
   text-overflow: ellipsis;
 }
 
-.sd-select-depth {
-  flex-shrink: 0;
-  min-width: 92px;
-  font-weight: 500;
-}
-
 .sd-search {
-  width: 210px;
+  width: 180px;
   height: 30px;
   padding: 0 10px;
   border-radius: 6px;
@@ -267,6 +338,16 @@ pre,
   background: var(--bg-code);
   color: var(--text);
   font-size: 12px;
+}
+
+@media (max-width: 1280px) {
+  .sd-search {
+    width: 140px;
+  }
+
+  .sd-select-context {
+    max-width: 220px;
+  }
 }
 
 .sd-btn {
@@ -371,14 +452,6 @@ pre,
   background: var(--bg-code);
   color: var(--text);
   font-size: 12px;
-}
-
-.sd-popover-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-top: 4px;
-  border-top: 1px solid var(--border);
 }
 
 /* 主文档清单容器（左对齐铺满视口，避免宽屏左侧留大片空白） */
@@ -1201,34 +1274,117 @@ pre,
   padding: 2px 9px;
 }
 
-.sd-toolbar-group {
+/* 快照导入模态弹窗 */
+.sd-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(2, 6, 23, 0.62);
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  padding: 20px;
+}
+
+.sd-modal {
+  width: 100%;
+  max-width: 560px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-float);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.sd-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 13px 16px 11px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+
+.sd-modal-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sd-modal-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.sd-modal-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.sd-modal-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sd-import-file-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-subtle);
   flex-wrap: wrap;
 }
 
-/* 导入面板弹窗 */
-.sd-import-drawer {
-  margin: 10px 18px 0;
-  padding: 12px 14px;
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  background: var(--bg-card);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.sd-file-input-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.sd-import-file-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  word-break: break-all;
 }
 
 .sd-import-textarea {
   width: 100%;
-  min-height: 92px;
-  padding: 8px;
+  min-height: 128px;
+  padding: 9px 10px;
   border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--bg-code);
   color: var(--text);
   font-size: 12px;
+  resize: vertical;
+}
+
+.sd-import-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.sd-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 16px 13px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
 }
 
 /* Tab 3 架构评审样式 */

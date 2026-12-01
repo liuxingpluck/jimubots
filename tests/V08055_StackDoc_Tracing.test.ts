@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as cordis from 'cordis';
 import * as buildStackDoc from '../apps/stack-doc/Build_Stack_Doc.ts';
+import * as stackDocSnapshot from '../apps/stack-doc/StackDocSnapshot.ts';
 import * as stackDocView from '../apps/stack-doc/StackDocView.ts';
 import * as genStackDoc from '../scripts/Gen_Stack_Doc.ts';
 import * as rustScanner from '../scripts/stackdoc/RustDocScanner.ts';
@@ -1128,6 +1129,82 @@ testMod.describe('#351 Rich Boot 跨度、按句单轮追踪、#调试深度采�
     } finally {
       safeRemoveTempDir(tempOutDir);
       safeRemoveTempDir(tempDataDir);
+    }
+  });
+});
+
+testMod.describe('#366 StackDoc v5 快照导出脱敏与导入回放', () => {
+  testMod.test('导出文件名规范 + maskSecrets 深度脱敏 + 导入自动切换实测链路', () => {
+    const fixedDate = new Date(2026, 11, 2, 6, 30, 9);
+    testMod.expect(stackDocSnapshot.buildExportFilename('turn', fixedDate)).toBe(
+      'jimubots-stackdoc-turn-20261202-063009.json',
+    );
+    testMod.expect(stackDocSnapshot.buildExportFilename('boot', fixedDate)).toBe(
+      'jimubots-stackdoc-boot-20261202-063009.json',
+    );
+
+    const generated = genStackDoc.generateStackDocSnapshot({ repoRoot: REPO_ROOT });
+    const turnChain = generated.bundle.chains.find((c) => c.chainId === 'turn') as StackDocChain;
+    const sampleNode = turnChain.nodes[0];
+    testMod.expect(sampleNode).toBeDefined();
+
+    const bundleWithSecret: StackDocBundle = {
+      ...generated.bundle,
+      evidenceMode: 'runtime_merged',
+      secretsRevealed: true,
+      chains: generated.bundle.chains.map((chain) => {
+        if (chain.chainId !== 'turn') return chain;
+
+        return {
+          ...chain,
+          runtimeSpanCount: 3,
+          nodes: chain.nodes.map((n, idx) => {
+            if (idx !== 0) return n;
+
+            return {
+              ...n,
+              paramsBefore: { apiKey: 'sk-live-secret-999999', note: 'Bearer tok_abc123456789' },
+              paramsAfter: {
+                apiKey: 'sk-live-secret-999999',
+                nested: { token: 'boss-plaintext-token', workerToken: 'worker-secret-888', ok: true },
+                cmd: 'jimubots serve --token super-secret-cli-val',
+              },
+              paramDiff: [
+                {
+                  path: '/apiKey',
+                  kind: 'changed',
+                  before: 'sk-live-secret-111111',
+                  after: 'sk-live-secret-999999',
+                  truncated: false,
+                },
+              ],
+            };
+          }),
+        };
+      }),
+    };
+
+    //M 未开启灰化密钥时保留当前展示内容
+    const rawExport = stackDocSnapshot.prepareBundleForExport(bundleWithSecret, false);
+    testMod.expect(JSON.stringify(rawExport)).toContain('sk-live-secret-999999');
+
+    //M 开启灰化密钥时深度脱敏敏感键与内联凭据，并移除 secretsRevealed 标记
+    const maskedExport = stackDocSnapshot.prepareBundleForExport(bundleWithSecret, true);
+    const maskedJson = JSON.stringify(maskedExport);
+    testMod.expect(maskedExport.secretsRevealed).toBeUndefined();
+    testMod.expect(maskedJson).not.toContain('sk-live-secret-999999');
+    testMod.expect(maskedJson).not.toContain('sk-live-secret-111111');
+    testMod.expect(maskedJson).not.toContain('tok_abc123456789');
+    testMod.expect(maskedJson).not.toContain('boss-plaintext-token');
+    testMod.expect(maskedJson).not.toContain('super-secret-cli-val');
+    testMod.expect(maskedJson).toContain(stackDocSnapshot.EXPORT_REDACTED_PLACEHOLDER);
+
+    //M 导入回放闭环：解析为 imported 模式，并自动识别仅 turn 有跨度时切至 turn 视图
+    const imported = stackDocView.parseImportedStackDocJson(maskedJson);
+    testMod.expect(imported.ok).toBe(true);
+    if (imported.ok) {
+      testMod.expect(imported.bundle.evidenceMode).toBe('imported');
+      testMod.expect(stackDocSnapshot.detectImportedPreferredTab(imported.bundle, 'boot')).toBe('turn');
     }
   });
 });
