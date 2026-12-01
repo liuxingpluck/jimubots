@@ -2,7 +2,7 @@
  * JimuBots v0.8 便携版统一部署脚本：
  * 将仓库构建出的 `dist/jimubots.exe`、`dist/jimubots-server.exe` 与静态前端资源
  * （`dist/web`、`dist/checklist`、`dist/playground` 及可选 `dist/knowledge`、`dist/program`）
- * 干净同步到便携运行目录（默认同级 `../../AIJMBots`）。
+ * 干净同步到便携运行目录（默认读取 `JIMUBOTS_PORTABLE_DIR` 或推导为同级 `../../JimuBots`）。
  *
  * 支持两种目录布局：
  * - `--layout flat`（默认，向后兼容）：二进制与静态目录平铺在 `<dest>/` 与 `<dest>/dist/`；
@@ -54,8 +54,7 @@ const LEGACY_ROOT_ENTRY_SET = new Set<string>(LEGACY_ROOT_CLEAN_ENTRIES.map((ent
 /** 禁止作为部署目标或覆盖对象的运行时数据目录段（小写归一化比较）。 */
 const PROTECTED_DATA_DIR_SEGMENTS = new Set([
   'jimubotsdata',    /** v0.8 独立运行时数据目录 */
-  'jmbotsdata',      /** v0.7 现役受保护生产数据目录 */
-  'jmbotsdatas4',    /** S4 受保护历史测试数据目录 */
+  'legacydata',      /** 受保护的历史旧版数据目录 */
 ]);
 
 /** `runtime` 清爽目录根目录自检允许保留的条目（小写归一化）。 */
@@ -74,7 +73,7 @@ const DEPLOY_PORTABLE_USAGE = [
   '  bun scripts/Deploy_Portable.ts [--dest <dir>] [--layout flat|runtime] [--dry-run] [--skip-missing]',
   '',
   '参数：',
-  '  --dest <dir>              指定部署目标根目录（默认推导为 ../../AIJMBots）',
+  '  --dest <dir>              指定部署目标根目录（默认读取 JIMUBOTS_PORTABLE_DIR 或推导为 ../../JimuBots）',
   '  --layout flat|runtime     目录布局：flat 为兼容平铺（默认），runtime 为根目录极简收纳模式',
   '  --dry-run                 预演部署计划并打印摘要，不实际写入或删除目标文件',
   '  --skip-missing            允许跳过尚未编出的可选静态目录（web / checklist / playground）',
@@ -140,7 +139,7 @@ function isSameOrInsidePath(candidate: string, blockedRoot: string): boolean {
 }
 
 /**
- * 校验部署目标目录安全性：拒绝空值、系统 C 盘、仓根内部及 `jimubotsData` / `jmbotsData` 数据目录。
+ * 校验部署目标目录安全性：拒绝空值、系统 C 盘、仓根内部及 `jimubotsData` / `legacyData` 数据目录。
  * @param input 包含原始目标文本、解析后绝对路径与可选仓根的路径校验单对象入参。
  * @returns 命中安全护栏时返回中文拦截说明，安全返回 undefined。
  */
@@ -214,7 +213,11 @@ export function parseDeployArgs(input: {
   readonly repoRoot?: string;
 }): DeployPortableCliOptions {
   const repoRoot = input.repoRoot ?? REPO_ROOT;
-  let rawDest = path.resolve(repoRoot, '..', '..', 'AIJMBots');
+  const envPortableDir = process.env.JIMUBOTS_PORTABLE_DIR?.trim();
+  let rawDest = path.resolve(repoRoot, '..', '..', 'JimuBots');
+  if (envPortableDir !== undefined && envPortableDir.length > 0) {
+    rawDest = envPortableDir;
+  }
   let layout: DeployPortableLayout = 'flat';
   let dryRun = false;
   let skipMissing = false;
@@ -658,7 +661,7 @@ function printDeploySummary(result: DeployPortableResult): void {
   if (result.skippedDirs.length > 0) {
     console.log(`[deploy-portable] 跳过缺失/可选目录: ${result.skippedDirs.join(', ')}`);
   }
-  console.log('[deploy-portable] 数据目录保护: jimubotsData / jmbotsData 未触碰');
+  console.log('[deploy-portable] 数据目录保护: jimubotsData / legacyData 未触碰');
 }
 
 /**

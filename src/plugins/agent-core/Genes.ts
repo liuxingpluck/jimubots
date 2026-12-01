@@ -204,7 +204,7 @@ function assertInsideRealBaseDir(input: {
  */
 export function compactGeneContentWithIndex(input: {
   readonly content: string;        /** 原始 Markdown 文档文本 */
-  readonly sourceLabel: string;    /** 来源文档标签（如 MEMORY.md / bots/xiaohe/MEMORY.md） */
+  readonly sourceLabel: string;    /** 来源文档标签（如 MEMORY.md / bots/default/MEMORY.md） */
   readonly maxChars?: number;      /** 最大字符预算（默认 4000） */
   readonly hintText?: string;      /** 可选附带的按需查阅指引语 */
 }): CompactedGeneText {

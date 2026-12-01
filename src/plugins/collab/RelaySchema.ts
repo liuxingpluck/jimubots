@@ -32,7 +32,7 @@ export type RelayMessageState = (typeof RELAY_MESSAGE_STATES)[number];
 
 /** relay_workers 表强类型物理行记录（JS 属性映射）。 */
 export interface RelayWorkerRow {
-  readonly workerId: string;           /** 远端协同节点唯一主键（如 HanXin-130 / HaJiMi-132） */
+  readonly workerId: string;           /** 远端协同节点唯一主键（如 WorkerA / WorkerB） */
   readonly displayName: string;        /** 节点展示名称 */
   readonly endpoint: string;           /** 节点可选回调地址（纯轮询模式为空串） */
   readonly capabilities: string;       /** 节点能力标签 JSON 数组字符串 */

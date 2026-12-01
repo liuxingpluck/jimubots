@@ -40,7 +40,7 @@ export interface ResolvedBotSystemPrompt {
 export interface ResolveSafePromptFileInput {
   readonly dataDir: string;         /** JimuBots 受控数据根目录（`<dataDir>`） */
   readonly relativePath: string;    /** 配置声明的相对文件路径 */
-  readonly fieldLabel: string;      /** 安全报错说明标签（如 bots[xiaohe].system_prompt_file） */
+  readonly fieldLabel: string;      /** 安全报错说明标签（如 bots[default].system_prompt_file） */
 }
 
 /** 受控提示词文件安全读取返回值。 */

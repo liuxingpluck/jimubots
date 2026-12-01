@@ -49,7 +49,7 @@ void test.describe('Checks 入口一次性校验', () => {
     assert.throws(() => checks.checkServeOptions({ port: 'abc' }), /非法端口/u);
     assert.throws(() => checks.checkServeOptions({ host: '   ' }), /非法监听地址/u);
     assert.throws(() => checks.checkServeOptions({ dataDir: '' }), /不能为空/u);
-    assert.throws(() => checks.checkServeOptions({ dataDir: '../jmbotsData' }), /目录穿越/u);
+    assert.throws(() => checks.checkServeOptions({ dataDir: '../legacyData' }), /目录穿越/u);
   });
 
   void test.it('Checks.parseServeArgs 正确解析合法标志并拒绝缺失取值', () => {

@@ -21,7 +21,7 @@ import * as checks from '../src/utils/Checks.ts';
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 
 /** 严禁作为数据目录路径段出现的旧版受保护目录名（小写归一化匹配）。 */
-const FORBIDDEN_DATA_SEGMENTS = new Set(['jmbotsdata', 'jmbotsdatas4']);
+const FORBIDDEN_DATA_SEGMENTS = new Set(['legacydata']);
 
 /** 合法 SQL 表名标识校验正则（防 PRAGMA 拼接注入）。 */
 const SAFE_SQL_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/u;
@@ -245,7 +245,7 @@ function isSameOrInside(candidate: string, blockedRoot: string): boolean {
 }
 
 /**
- * 校验迁移目标目录安全性：严禁包含 `..` 穿越或触碰受保护的旧版数据目录（jmbotsData / jmbotsDataS4）与旧仓库。
+ * 校验迁移目标目录安全性：严禁包含 `..` 穿越或触碰受保护的旧版数据目录（legacyData）与旧仓库。
  * @param rawInput 原始输入的目录或文件路径。
  * @param resolvedPath 解析后的绝对路径。
  * @param repoRoot 仓库根目录（默认 REPO_ROOT）。
@@ -272,12 +272,11 @@ export function getBlockedMigratePathReason(
   }
 
   const sourceRoot = path.resolve(repoRoot, '..');
-  const aidataRoot = path.resolve(repoRoot, '..', '..');
+  const workspaceParentRoot = path.resolve(repoRoot, '..', '..');
   const protectedDirs = [
     path.join(sourceRoot, 'jmbots'),
     path.join(sourceRoot, 'jimubox'),
-    path.join(aidataRoot, 'AIJMBots', 'jmbotsData'),
-    path.join(aidataRoot, 'AIJMBots', 'jmbotsDataS4'),
+    path.join(workspaceParentRoot, 'JimuBots', 'legacyData'),
   ];
   for (const blockedDir of protectedDirs) {
     if (isSameOrInside(resolvedPath, blockedDir)) return `路径安全护栏拦截：严禁操作受保护目录 ${blockedDir}`;

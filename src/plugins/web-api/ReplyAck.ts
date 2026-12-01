@@ -3,7 +3,7 @@
  * - 遵守 Boss `#145` / `#147` 原则：`require_reply_ack` 默认 `false`（零打扰），
  *   支持从 `config.yaml` (`ui.require_reply_ack`) 读取默认配置，并通过独立持久化表
  *   `reply_ack_settings` 支持 Web/桌面设置页实时热切换而不篡改 `config.yaml`；
- * - 统一追踪全部 AI 回复（内部 Bot 回复 + 外部 Relay 节点如 XiaoHe / HanXin / Claude 回信），
+ * - 统一追踪全部 AI 回复（内部 Bot 回复 + 外部 Relay 节点如 WorkerA / WorkerB / Claude 回信），
  *   经 `reply_acks` 表记录单条已读/撤销与批量全部已读；
  * - 全量 REST 接口强制 SEC-01 `requireVerified` 鉴权并拒绝 `guest` 与 `worker_relay`（403），
  *   默认排除 `guest` / `peer_*` 访客隔离会话。

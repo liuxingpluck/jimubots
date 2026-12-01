@@ -6,11 +6,11 @@
  *
  * 用法：
  *   bun scripts/Broadcast_Workers.ts --workers WorkerA,WorkerB --message "通知正文" \
- *     [--from XiaoHe] [--url http://127.0.0.1:30186] [--token <Bearer>] [--dry-run]
+ *     [--from PrimaryHub] [--url http://127.0.0.1:30186] [--token <Bearer>] [--dry-run]
  */
 
 /** 默认发送方中控节点标识。 */
-const DEFAULT_FROM_WORKER = 'XiaoHe';
+const DEFAULT_FROM_WORKER = 'PrimaryHub';
 
 /** 默认 JimuBots v0.8 本地服务地址。 */
 const DEFAULT_BASE_URL = 'http://127.0.0.1:30186';
@@ -25,12 +25,12 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const BROADCAST_USAGE = [
   '用法：',
   '  bun scripts/Broadcast_Workers.ts --workers WorkerA,WorkerB --message "通知内容"'
-    + ' [--from XiaoHe] [--url http://127.0.0.1:30186] [--token <Bearer>] [--dry-run]',
+    + ' [--from PrimaryHub] [--url http://127.0.0.1:30186] [--token <Bearer>] [--dry-run]',
   '',
   '参数：',
   '  --workers <list>   必填，逗号分隔的目标 workerId 列表（自动去重与去空白）',
   '  --message <text>   必填，系统通知正文（自动前置 [SYSTEM_NOTICE] 标签）',
-  '  --from <worker>    可选，发送方节点名（默认读取 JIMUBOTS_FROM_WORKER 或 XiaoHe）',
+  '  --from <worker>    可选，发送方节点名（默认读取 JIMUBOTS_FROM_WORKER 或 PrimaryHub）',
   '  --url <baseUrl>    可选，服务基址（默认读取 JIMUBOTS_URL 或 http://127.0.0.1:30186）',
   '  --token <bearer>   可选，Bearer 认证令牌（默认读取 JIMUBOTS_TOKEN）',
   '  --dry-run          仅预览待发载荷，不实际发起 HTTP 请求',

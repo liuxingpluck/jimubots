@@ -700,7 +700,7 @@ function CenterTaskList(props: CenterTaskListProps): react.JSX.Element {
             size="small"
             value={quickOwner}
             className="wb-quick-create__owner"
-            placeholder="负责人 (如 韩信)"
+            placeholder="负责人 (如 Agent-A)"
             onChange={(ev) => setQuickOwner(ev.target.value)}
             onPressEnter={() => void submitQuickCreate()}
           />
@@ -1139,7 +1139,7 @@ function RightDetailPane(props: RightDetailPaneProps): react.JSX.Element {
             <antd.Input
               size="small"
               value={ownerDraft}
-              placeholder="如 韩信 / 哈基米"
+              placeholder="如 Agent-A / Agent-B"
               onChange={(ev) => setOwnerDraft(ev.target.value)}
               onBlur={() => {
                 if (ownerDraft.trim() !== taskRecord.owner) {
@@ -1752,7 +1752,7 @@ function CreateTaskDrawer(props: CreateTaskDrawerProps): react.JSX.Element {
 
         <div className="wb-prop-field">
           <span className="wb-prop-label">负责人 / AI 节点</span>
-          <antd.Input value={owner} placeholder="如 韩信 / 个人" onChange={(ev) => setOwner(ev.target.value)} />
+          <antd.Input value={owner} placeholder="如 Agent-A / 个人" onChange={(ev) => setOwner(ev.target.value)} />
         </div>
 
         <div className="wb-prop-field">

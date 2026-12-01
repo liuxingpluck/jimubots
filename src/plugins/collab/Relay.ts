@@ -1,7 +1,7 @@
 /**
- * 远端机器人适配器与 130⇄132 双中控协同插件（Cordis Service: relay）：
+ * 远端机器人适配器与多中控协同插件（Cordis Service: relay）：
  * 1. 严守右侧消费者隔离铁律：绝不监听或拦截 `channel/before-receive`，回信仅通过 `channel/send` 原路回传；
- * 2. 支持远端协同中控（如 HanXin-130 / HaJiMi-132）注册、心跳与 Lease TTL 过期自动转 stale 回收；
+ * 2. 支持远端协同中控（如 WorkerA / WorkerB）注册、心跳与 Lease TTL 过期自动转 stale 回收；
  * 3. 支持收件箱入队/拉取（`GET /api/relay/inbox`）、回执与 `alsoCloseIds` 一次性批量关单（`POST /api/relay/reply`）；
  * 4. 支持跨中控点对点直发（`relay.peerSend`），透传 `originSessionId` + `forkFromNodeId` 且硬锁 `maxHops = 1` 防乒乓死循环；
  * 5. 支持 32MB 附件安全校验（`SEC-05 validateMediaResponse` + `SEC-03` 防路径穿越）及 `SEC-02` 入出库全量脱敏；
@@ -114,7 +114,7 @@ const INLINE_KV_SECRET_RE = new RegExp(
 
 declare module 'cordis' {
   interface Context {
-    relay: RelayService;  /** 远端机器人适配器与 130⇄132 双中控协同服务 */
+    relay: RelayService;  /** 远端机器人适配器与多中控协同服务 */
   }
   interface Events {
     'relay/worker-registered'(worker: RelayWorkerRecord): void;                /** 远端节点注册或刷新通知 */
@@ -300,7 +300,7 @@ export interface ValidateAttachmentInput {
 
 /** 对外暴露的远端协同节点记录快照。 */
 export interface RelayWorkerRecord {
-  readonly workerId: string;                   /** 节点唯一 ID（如 HanXin-130 / HaJiMi-132） */
+  readonly workerId: string;                   /** 节点唯一 ID（如 WorkerA / WorkerB） */
   readonly displayName: string;                /** 节点展示名 */
   readonly endpoint: string;                   /** 节点回调端点地址（空串表示纯轮询） */
   readonly capabilities: readonly string[];    /** 节点声明的能力标签数组 */
@@ -351,7 +351,7 @@ export interface RelayChannelSendPayload {
 
 /** `registerWorker` 单对象入参（`#783`）。 */
 export interface RegisterWorkerInput {
-  readonly workerId: string;                    /** 节点唯一 ID（必填，如 HanXin-130） */
+  readonly workerId: string;                    /** 节点唯一 ID（必填，如 WorkerA） */
   readonly displayName?: string;                /** 可选展示名（缺省等于 workerId） */
   readonly endpoint?: string;                   /** 可选回调地址（非空须过 SEC-05 校验） */
   readonly capabilities?: readonly string[];    /** 可选能力标签列表 */
@@ -441,8 +441,8 @@ export interface ReplyMessageResult {
 
 /** `peerSend` 单对象入参（`#783`）。 */
 export interface PeerSendInput {
-  readonly fromWorker: string;                                  /** 发送方节点 ID（如 HanXin-130） */
-  readonly toWorker: string;                                    /** 接收方节点 ID（如 HaJiMi-132） */
+  readonly fromWorker: string;                                  /** 发送方节点 ID（如 WorkerA） */
+  readonly toWorker: string;                                    /** 接收方节点 ID（如 WorkerB） */
   readonly text: string;                                        /** 点对点消息正文（自动 SEC-02 脱敏） */
   readonly sessionId?: string | null;                           /** 可选当前会话 ID */
   readonly originSessionId?: string | null;                     /** 可选跨机 Session Fork 源会话 ID */
@@ -1081,7 +1081,7 @@ interface FeishuReplyContext {
 /** 配置中外部助手的元信息描述符（供 `@@` 点名与名称解析使用）。 */
 interface RelayHelperDescriptor {
   readonly name: string;                   /** 目标外部 AI workerId */
-  readonly title: string;                  /** 可选展示名（如 萧何 / 韩信 / 周小灵） */
+  readonly title: string;                  /** 可选展示名（如 主控节点 / 协作节点 A / 协作节点 B） */
   readonly prefixes: readonly string[];    /** 关联前缀列表 */
   readonly description?: string;           /** 可选外部助手角色描述 */
   readonly kind?: string;                  /** 可选外部助手类型标识 */
@@ -1147,27 +1147,28 @@ const DEFAULT_WEB_MENTION_ALIASES: ReadonlyArray<{
   readonly displayName: string;    /** 展示名称 */
 }> = [
   { alias: 'agr', workerId: 'agr', displayName: 'AGR' },
-  { alias: '萧何', workerId: 'XiaoHe', displayName: '萧何' },
-  { alias: 'xiaohe', workerId: 'XiaoHe', displayName: '萧何' },
-  { alias: '韩信', workerId: 'HanXin', displayName: '韩信' },
-  { alias: 'hanxin', workerId: 'HanXin', displayName: '韩信' },
-  { alias: '周小灵', workerId: 'ZhouXiaoLing', displayName: '周小灵' },
-  { alias: 'zhouxiaoling', workerId: 'ZhouXiaoLing', displayName: '周小灵' },
-  { alias: '小灵', workerId: 'ZhouXiaoLing', displayName: '周小灵' },
-  { alias: 'zxl', workerId: 'ZhouXiaoLing', displayName: '周小灵' },
+  { alias: 'worker-a', workerId: 'WorkerA', displayName: 'WorkerA' },
+  { alias: 'worker_a', workerId: 'WorkerA', displayName: 'WorkerA' },
+  { alias: 'worker-b', workerId: 'WorkerB', displayName: 'WorkerB' },
+  { alias: 'worker_b', workerId: 'WorkerB', displayName: 'WorkerB' },
+  { alias: 'assistant', workerId: 'Assistant', displayName: 'Assistant' },
+  { alias: 'helper', workerId: 'Helper', displayName: 'Helper' },
   { alias: 'claude', workerId: 'Claude', displayName: 'Claude' },
+  { alias: 'codex', workerId: 'Codex', displayName: 'Codex' },
 ];
 
-/** 常见中英文外部助手核心别名词根映射（用于在已注册 workerId/displayName 中智能匹配韩信/萧何/周小灵/AGR）。 */
+/** 常见外部助手核心别名词根映射（用于在已注册 workerId/displayName 中智能匹配通用协同节点）。 */
 const WORKER_SYNONYM_GROUPS: ReadonlyArray<readonly string[]> = [
-  ['hanxin', '韩信', 'hx'],
-  ['xiaohe', '萧何', 'xh'],
-  ['zhouxiaoling', '周小灵', '小灵', 'zxl', 'claude'],
+  ['worker-a', 'worker_a', 'workera'],
+  ['worker-b', 'worker_b', 'workerb'],
+  ['assistant', 'helper'],
+  ['claude'],
+  ['codex'],
   ['agr'],
 ];
 
 /**
- * 剥离入站正文开头的机器人 `@BotName` 提及（兼容无空格连写，如 `@小灵cc你好`）。
+ * 剥离入站正文开头的机器人 `@BotName` 提及（兼容无空格连写，如 `@BotName你好`）。
  * @param text 待处理消息正文。
  * @param extraBotLabels 可选当前应用的机器人名称或 `@` 标签列表。
  * @returns 剥离机器人前导提及后的文本。
@@ -1738,7 +1739,7 @@ interface RelayBotSessionLink {
 }
 
 /**
- * 远端机器人适配器与 130⇄132 双中控协同服务（Cordis Service: relay）。
+ * 远端机器人适配器与多中控协同服务（Cordis Service: relay）。
  * 严格遵循右侧消费者定位，不触碰 `channel/before-receive`。
  */
 export class RelayService extends cordis.Service {
@@ -1889,7 +1890,7 @@ export class RelayService extends cordis.Service {
   }
 
   /**
-   * 注册或更新远端协同节点（如 HanXin-130 / HaJiMi-132），写入在线态与租约截止基准（`#783` 单对象入参）。
+   * 注册或更新远端协同节点（如 WorkerA / WorkerB），写入在线态与租约截止基准（`#783` 单对象入参）。
    * @param input 节点注册入参对象。
    * @returns 持久化后的节点记录快照。
    */
@@ -2594,7 +2595,7 @@ export class RelayService extends cordis.Service {
   }
 
   /**
-   * 130⇄132 跨中控点对点直发（`#783` 单对象入参）：
+   * 跨中控点对点直发（`#783` 单对象入参）：
    * 支持透传 `originSessionId` + `forkFromNodeId` 跨机 Session Fork 上下文，并强制执行 `maxHops = 1` 硬防乒乓死循环。
    * 当 `hopCount >= 1` 时立刻抛出防环错误，绝不再次转推入队。
    * @param input 点对点直发入参对象。
@@ -2894,7 +2895,7 @@ export class RelayService extends cordis.Service {
       }
     });
 
-    //M 7. POST /api/relay/peer-send：130⇄132 跨中控点对点直发（受 SEC-01 保护，maxHops=1 硬防环）。
+    //M 7. POST /api/relay/peer-send：跨中控点对点直发（受 SEC-01 保护，maxHops=1 硬防环）。
     app.post('/api/relay/peer-send', async (req, reply) => {
       const authCtx = this.requireHttpRelayAuth(server, req);
       try {
@@ -3082,6 +3083,26 @@ export class RelayService extends cordis.Service {
   }
 
   /**
+   * 按当前配置的 `relay.helpers`（名称、展示名与触发前缀）解析外部助手别名。
+   * @param rawAlias 待匹配的外部助手名称、展示名或前缀。
+   * @returns 命中的 `{ workerId, displayName }`，未命中返回 undefined。
+   */
+  resolveConfiguredHelper(
+    rawAlias: string,
+  ): { readonly workerId: string; readonly displayName: string } | undefined {
+    const clean = rawAlias.trim().replace(/^@+/u, '').trim().toLowerCase();
+    if (clean.length === 0) return undefined;
+
+    for (const helper of this.runtimeConfig.helpersMeta) {
+      const matchesHelper = helper.name.toLowerCase() === clean
+        || helper.title.toLowerCase() === clean
+        || helper.prefixes.some((prefix) => prefix.toLowerCase() === clean);
+      if (matchesHelper) return { workerId: helper.name, displayName: helper.title };
+    }
+    return undefined;
+  }
+
+  /**
    * 查询指定前台机器人在 `relay.exclusive_bots` 中绑定的外部 AI 接管身份摘要（含 workerId 与友好中文展示名）。
    * 展示名优先级：已注册 worker 展示名（若非裸 ID） → `relay.helpers[].title` → 内置常用别名 → 原始 workerId。
    * @param botId 前台机器人配置 ID。
@@ -3161,7 +3182,7 @@ export class RelayService extends cordis.Service {
   }
 
   /**
-   * 识别 Web / HTTP 聊天入口的 `@@agr` / `@@萧何` / `@@韩信` / `@@周小灵` 等点名消息，
+   * 识别 Web / HTTP 聊天入口的 `@@agr` / `@@worker-a` / `@@worker-b` / `@@claude` 等点名消息，
    * 自动镜像写入当前会话、入队目标外部 AI 并在回信到达后回写当前会话（单对象入参 `#783`）。
    * @param input 会话 ID、原始文本、关联机器人与可选附件入参。
    * @returns 命中外部 AI 时返回派单回执；未命中有效 `@@` 点名返回 undefined 交由本地模型回答。
@@ -3379,7 +3400,7 @@ export class RelayService extends cordis.Service {
 
   /**
    * 解析 `@@<别名>` 点名字符串或 `relay_send` 目标别名对应的外部协同节点。
-   * 优先级：配置 helpers → 数据库已注册 relay_workers → 内置语义别名映射（agr/萧何/韩信/周小灵/claude）。
+   * 优先级：配置 helpers → 数据库已注册 relay_workers → 内置语义别名映射（agr/worker-a/worker-b/claude/codex）。
    * @param rawMentionOrText 以 `@@` 开头或裸目标别名字符串。
    * @returns 命中的 `{ workerId, displayName, matchedAlias, forwardedText }`；未命中返回 undefined。
    */
@@ -3444,7 +3465,7 @@ export class RelayService extends cordis.Service {
       }
     }
 
-    //M 3. 补齐默认兜底别名（@@agr / @@萧何 / @@韩信 / @@周小灵 / @@claude）。
+    //M 3. 补齐默认兜底别名（@@agr / @@worker-a / @@worker-b / @@assistant / @@claude / @@codex）。
     for (const defEntry of DEFAULT_WEB_MENTION_ALIASES) {
       candidates.push(defEntry);
     }
@@ -4613,7 +4634,7 @@ export class RelayService extends cordis.Service {
     //M 1. 受控跨中控点对点直发工具：强制 maxHops = 1 硬防乒乓死循环。
     toolsService.register({
       name: 'relay_peer_send',
-      description: '向远端协同中控（如 HanXin-130 / HaJiMi-132）点对点直发消息并透传 Fork 上下文（强制 maxHops=1 防循环）。',
+      description: '向远端协同中控（如 WorkerA / WorkerB）点对点直发消息并透传 Fork 上下文（强制 maxHops=1 防循环）。',
       parameters: {
         type: 'object',
         properties: {
@@ -4695,14 +4716,14 @@ export class RelayService extends cordis.Service {
       },
     });
 
-    //M 3. 本地机器人向外部协同 AI（如 HanXin / XiaoHe / ZhouXiaoLing / agr）派发协同任务工具。
+    //M 3. 本地机器人向外部协同 AI（如 WorkerA / WorkerB / Claude / agr）派发协同任务工具。
     toolsService.register({
       name: 'relay_send',
-      description: '将当前会话中的任务或问题转发给外部协同 AI 节点（如 HanXin-130、萧何、周小灵、agr）异步处理。',
+      description: '将当前会话中的任务或问题转发给外部协同 AI 节点（如 WorkerA、WorkerB、Claude、agr）异步处理。',
       parameters: {
         type: 'object',
         properties: {
-          toWorker: { type: 'string', description: '目标外部 AI 节点 ID 或名称（如 HanXin-130、韩信、萧何、周小灵、agr）' },
+          toWorker: { type: 'string', description: '目标外部 AI 节点 ID 或名称（如 WorkerA、WorkerB、Claude、agr）' },
           text: { type: 'string', description: '发送给外部 AI 的完整任务描述与上下文（自动 SEC-02 脱敏）' },
           taskId: { type: 'string', description: '可选关联任务 ID' },
         },

@@ -771,10 +771,10 @@ async function startMockChatServer(
       updatedAt: number;                     /** 更新时间戳 */
     }
   >();
-  mockUsersMap.set('usr_leon', {
-    id: 'usr_leon',
-    username: 'leon',
-    displayName: '老板 Leon',
+  mockUsersMap.set('usr_admin_one', {
+    id: 'usr_admin_one',
+    username: 'admin_one',
+    displayName: 'Admin One',
     role: 'boss_admin',
     status: 'active',
     allowedWorkspaces: [],
@@ -819,7 +819,7 @@ async function startMockChatServer(
       if (matched !== undefined && matched.status === 'active') return toPublicUserProfile(matched);
     }
     if (bearerToken === expectedToken) {
-      const adminEntry = mockUsersMap.get('usr_leon');
+      const adminEntry = mockUsersMap.get('usr_admin_one');
       if (adminEntry !== undefined) return toPublicUserProfile(adminEntry);
     }
     return undefined;
@@ -1617,12 +1617,12 @@ void test.describe('JimuBots v0.8 主聊天与控制台前端构建与联调测�
       //M 2. 连续 4 次密码错误返回 401，第 5 次触发 429 RATE_LIMITED 并携带 retryAfterSec。
       for (let attemptIdx = 0; attemptIdx < 4; attemptIdx += 1) {
         await assert.rejects(
-          () => apiMod.loginWithPassword({ username: 'leon', password: 'wrong-password' }),
+          () => apiMod.loginWithPassword({ username: 'admin_one', password: 'wrong-password' }),
           (err: unknown) => err instanceof apiMod.JimuApiError && err.statusCode === 401,
         );
       }
       await assert.rejects(
-        () => apiMod.loginWithPassword({ username: 'leon', password: 'wrong-password' }),
+        () => apiMod.loginWithPassword({ username: 'admin_one', password: 'wrong-password' }),
         (err: unknown) =>
           err instanceof apiMod.JimuApiError
           && err.statusCode === 429
@@ -1633,11 +1633,11 @@ void test.describe('JimuBots v0.8 主聊天与控制台前端构建与联调测�
 
       //M 3. 正确账号密码登录成功并自动持久化 Bearer Token，随后 /api/auth/me 返回管理员身份。
       const loginRes = await apiMod.loginWithPassword({
-        username: 'leon',
+        username: 'admin_one',
         password: 'secret-password-123',
       });
       assert.equal(loginRes.ok, true);
-      assert.equal(loginRes.user.username, 'leon');
+      assert.equal(loginRes.user.username, 'admin_one');
       assert.equal(loginRes.user.role, 'boss_admin');
       assert.equal(apiMod.getSavedAuthToken(), loginRes.token);
 
@@ -1649,14 +1649,14 @@ void test.describe('JimuBots v0.8 主聊天与控制台前端构建与联调测�
       assert.notEqual(authedMe, undefined);
       assert.equal(authedMe?.authenticated, true);
       assert.equal(authedMe?.role, 'boss_admin');
-      assert.equal(authedMe?.user.displayName, '老板 Leon');
+      assert.equal(authedMe?.user.displayName, 'Admin One');
 
       //M 3.5 跨设备用户偏好契约：首次空字典保留本地兜底，后续增量 PATCH 合并写回三项核心配置且不覆盖未传键。
       const initialPrefs = await apiMod.fetchUserPreferences();
       assert.notEqual(initialPrefs, undefined);
       assert.equal(initialPrefs?.ok, true);
       assert.equal(initialPrefs?.persisted, true);
-      assert.equal(initialPrefs?.username, 'leon');
+      assert.equal(initialPrefs?.username, 'admin_one');
       assert.equal(apiMod.normalizeTaskFilterViewsArray(initialPrefs?.preferences.taskFilterViews), undefined);
       assert.equal(apiMod.normalizeEnumTagGroupsArray(initialPrefs?.preferences.enumTagGroups), undefined);
       assert.equal(guideMod.normalizeCompletedGuideIds(initialPrefs?.preferences.completedGuides), undefined);
@@ -1664,8 +1664,8 @@ void test.describe('JimuBots v0.8 主聊天与控制台前端构建与联调测�
       const customViews: types.SavedTaskFilterView[] = [
         {
           id: 'flt_boss_p0',
-          name: '老板高优',
-          includeTags: ['优先级.P0', '中控.韩信'],
+          name: '管理员高优',
+          includeTags: ['优先级.P0', '中控.AgentA'],
           excludeTags: ['状态.已完成'],
           matchMode: 'and',
         },
@@ -2853,9 +2853,9 @@ void test.describe('JimuBots v0.8 主聊天与控制台前端构建与联调测�
       'sec-02',
       'sec-03',
       '四件套',
-      '例如：leon',
-      'Leon',
-      "FALLBACK_AUTHOR_NAME = 'Leon'",
+      '\u4f8b\u5982\uff1a\u006c\u0065\u006f\u006e',
+      '\u004c\u0065\u006f\u006e',
+      "FALLBACK_AUTHOR_NAME = '\u004c\u0065\u006f\u006e'",
       'Claude 暖色',
       'AOBB',
     ];

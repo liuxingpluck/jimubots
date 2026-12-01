@@ -185,10 +185,10 @@ export interface ReceivePeerMessageResult {
 
 /** 会话正在等待外部协同 AI 回信的挂起态元数据（写入 session.meta.relayPending，零 DB 迁移 `#762`）。 */
 export interface RelayPendingMeta {
-  readonly workerId: string;                    /** 目标外部协同节点 ID（如 XiaoHe / HanXin-130 / agr） */
+  readonly workerId: string;                    /** 目标外部协同节点 ID（如 WorkerA / WorkerB / agr） */
   readonly displayName: string;                 /** 外部 AI 展示名（优先 helper.title 或注册 displayName） */
   readonly helperName?: string;                 /** 配置中匹配的 helper.name（存在时携带） */
-  readonly prefixes?: readonly string[];        /** 外部 AI 关联触发前缀列表（如 ["xh ", "萧何 "]） */
+  readonly prefixes?: readonly string[];        /** 外部 AI 关联触发前缀列表（如 ["wa ", "助手A "]） */
   readonly matchedPrefix?: string;              /** 本次入站命中的前缀或路由规则标识 */
   readonly description?: string;                /** 可选外部 AI 角色描述（如 Antigravity / agr） */
   readonly kind?: string;                       /** 可选外部 AI 类别标识（如 Antigravity / agr） */
@@ -2714,7 +2714,7 @@ export class BotsService extends cordis.Service {
       };
     }
 
-    //M Web / HTTP 聊天入口支持 `@@agr` / `@@萧何` / `@@韩信` / `@@周小灵` 直接点名外部协同 AI，
+    //M Web / HTTP 聊天入口支持 `@@agr` / `@@worker-a` / `@@worker-b` / `@@claude` 直接点名外部协同 AI，
     //M 以及对配置在 `relay.exclusive_bots` 中的独占机器人免 `@@` 前缀直发至对应外部助手。
     if (messageChannel !== 'feishu' && messageChannel !== 'peer') {
       const relayService = this.ctx.get('relay');

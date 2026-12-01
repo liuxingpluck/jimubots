@@ -815,11 +815,11 @@ void test.describe('Stage 6 多账号认证、会话隔离与用户管理 API', 
           preferences: { completedGuides: ['welcome'] },
         });
 
-        //M 7b. 创建首位 boss_admin（leon）、第二位 boss_admin（admin_two）与普通成员（member_u），均附带非 preferences 扩展 meta。
+        //M 7b. 创建首位 boss_admin（admin_one）、第二位 boss_admin（admin_two）与普通成员（member_u），均附带非 preferences 扩展 meta。
         await env.jimu.ctx.auth.createUser({
-          username: 'leon',
-          password: 'leon9pass',
-          displayName: '老板',
+          username: 'admin_one',
+          password: 'admin1pass',
+          displayName: '主管理员',
           role: 'boss_admin',
           meta: { department: 'core' },
         });
@@ -837,7 +837,7 @@ void test.describe('Stage 6 多账号认证、会话隔离与用户管理 API', 
           meta: { badge: 'm1' },
         });
 
-        const leonLogin = await env.jimu.ctx.auth.login({ username: 'leon', password: 'leon9pass' });
+        const adminOneLogin = await env.jimu.ctx.auth.login({ username: 'admin_one', password: 'admin1pass' });
         const adminTwoLogin = await env.jimu.ctx.auth.login({ username: 'admin_two', password: 'adm29pass' });
         const memberLogin = await env.jimu.ctx.auth.login({ username: 'member_u', password: 'mem9_pass' });
 
@@ -948,22 +948,22 @@ void test.describe('Stage 6 多账号认证、会话隔离与用户管理 API', 
         const memberMeJson = memberMeRes.json<{ user: authPlugin.PublicUser }>();
         assert.equal(memberMeJson.user.meta.badge, 'm1');
 
-        //M 7f. 不同账号之间偏好完全隔离：leon 登录态读到空对象，不受 member_u 污染。
-        const leonInitRes = await app.inject({
+        //M 7f. 不同账号之间偏好完全隔离：admin_one 登录态读到空对象，不受 member_u 污染。
+        const adminOneInitRes = await app.inject({
           method: 'GET',
           url: '/api/auth/preferences',
           remoteAddress: '203.0.113.50',
-          headers: { authorization: `Bearer ${leonLogin.token}` },
+          headers: { authorization: `Bearer ${adminOneLogin.token}` },
         });
-        assert.equal(leonInitRes.statusCode, 200);
-        assert.deepEqual(leonInitRes.json(), {
+        assert.equal(adminOneInitRes.statusCode, 200);
+        assert.deepEqual(adminOneInitRes.json(), {
           ok: true,
           persisted: true,
-          username: 'leon',
+          username: 'admin_one',
           preferences: {},
         });
 
-        //M 7g. 本机回环兜底读写首位活跃 boss_admin（leon），与远端账号登录及主令牌 100% 跨端同步。
+        //M 7g. 本机回环兜底读写首位活跃 boss_admin（admin_one），与远端账号登录及主令牌 100% 跨端同步。
         const localPatchRes = await app.inject({
           method: 'PATCH',
           url: '/api/auth/preferences',
@@ -979,41 +979,41 @@ void test.describe('Stage 6 多账号认证、会话隔离与用户管理 API', 
         assert.deepEqual(localPatchRes.json(), {
           ok: true,
           persisted: true,
-          username: 'leon',
+          username: 'admin_one',
           preferences: {
             taskFilterViews: [{ id: 'boss-view', name: '全局总览' }],
             completedGuides: ['boss-tour'],
           },
         });
 
-        //M 手机端用 leon 账号令牌登录即可读到本机回环写入的偏好，且 meta.department 完整保留。
-        const leonMobileGetRes = await app.inject({
+        //M 手机端用 admin_one 账号令牌登录即可读到本机回环写入的偏好，且 meta.department 完整保留。
+        const adminOneMobileGetRes = await app.inject({
           method: 'GET',
           url: '/api/auth/preferences',
           remoteAddress: '203.0.113.66',
-          headers: { authorization: `Bearer ${leonLogin.token}` },
+          headers: { authorization: `Bearer ${adminOneLogin.token}` },
         });
-        assert.equal(leonMobileGetRes.statusCode, 200);
-        assert.deepEqual(leonMobileGetRes.json(), {
+        assert.equal(adminOneMobileGetRes.statusCode, 200);
+        assert.deepEqual(adminOneMobileGetRes.json(), {
           ok: true,
           persisted: true,
-          username: 'leon',
+          username: 'admin_one',
           preferences: {
             taskFilterViews: [{ id: 'boss-view', name: '全局总览' }],
             completedGuides: ['boss-tour'],
           },
         });
 
-        const leonMeRes = await app.inject({
+        const adminOneMeRes = await app.inject({
           method: 'GET',
           url: '/api/auth/me',
           remoteAddress: '203.0.113.66',
-          headers: { authorization: `Bearer ${leonLogin.token}` },
+          headers: { authorization: `Bearer ${adminOneLogin.token}` },
         });
-        assert.equal(leonMeRes.statusCode, 200);
-        assert.equal(leonMeRes.json<{ user: authPlugin.PublicUser }>().user.meta.department, 'core');
+        assert.equal(adminOneMeRes.statusCode, 200);
+        assert.equal(adminOneMeRes.json<{ user: authPlugin.PublicUser }>().user.meta.department, 'core');
 
-        //M 远端固定主令牌 bossToken 同样命中首位 boss_admin（leon），而第二位 admin_two 仍保持隔离。
+        //M 远端固定主令牌 bossToken 同样命中首位 boss_admin（admin_one），而第二位 admin_two 仍保持隔离。
         const bossTokenGetRes = await app.inject({
           method: 'GET',
           url: '/api/auth/preferences',
@@ -1021,7 +1021,7 @@ void test.describe('Stage 6 多账号认证、会话隔离与用户管理 API', 
           headers: { authorization: `Bearer ${bossToken}` },
         });
         assert.equal(bossTokenGetRes.statusCode, 200);
-        assert.equal(bossTokenGetRes.json<{ username: string }>().username, 'leon');
+        assert.equal(bossTokenGetRes.json<{ username: string }>().username, 'admin_one');
 
         const adminTwoGetRes = await app.inject({
           method: 'GET',

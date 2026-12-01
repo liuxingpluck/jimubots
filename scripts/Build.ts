@@ -17,10 +17,9 @@ const DEFAULT_OUT_DIR_NAME = 'dist';
 /** 单文件可执行程序产物基础文件名。 */
 const BINARY_BASENAME = 'jimubots-server';
 
-/** 禁止作为路径段出现的旧版运行时目录名（小写归一化比较）。 */
+/** 禁止作为路径段出现的旧版受保护数据目录名（小写归一化比较）。 */
 const FORBIDDEN_SEGMENTS = new Set([
-  'jmbotsdata',      /** 受保护的旧版主数据目录名 */
-  'jmbotsdatas4',    /** 受保护的旧版 S4 测试数据目录名 */
+  'legacydata',    /** 受保护的历史旧版数据目录名 */
 ]);
 
 /** 禁止写入系统 C 盘的路径匹配器（不写盘符斜杠字面量以遵守 JM007）。 */
@@ -57,7 +56,7 @@ function isSameOrInside(candidate: string, blockedRoot: string): boolean {
 }
 
 /**
- * 校验构建输出目录安全性：严禁写入系统 C 盘、旧版 jmbotsData/jmbotsDataS4 或相邻受保护仓库。
+ * 校验构建输出目录安全性：严禁写入系统 C 盘、受保护历史数据目录（legacyData）或相邻受保护仓库。
  * @param rawOut 原始传入的 --out 字符串。
  * @param resolvedOut 解析后的绝对路径。
  * @param repoRoot JimuBots 仓库根目录。
@@ -87,14 +86,13 @@ export function getBlockedOutReason(rawOut: string, resolvedOut: string, repoRoo
     }
   }
 
-  //G 保护同级历史仓库（jmbots / jimubox）与旧版数据根路径不被构建输出污染。
+  //G 保护同级历史仓库与受保护旧版数据根路径不被构建输出污染。
   const sourceRoot = path.resolve(repoRoot, '..');
-  const aidataRoot = path.resolve(repoRoot, '..', '..');
+  const workspaceParentRoot = path.resolve(repoRoot, '..', '..');
   const protectedDirs = [
-    path.join(sourceRoot, 'jmbots'),                      /** 受保护的旧版主源码仓库 */
-    path.join(sourceRoot, 'jimubox'),                     /** 受保护的相邻配套仓库 */
-    path.join(aidataRoot, 'AIJMBots', 'jmbotsData'),      /** 受保护的旧版生产数据目录 */
-    path.join(aidataRoot, 'AIJMBots', 'jmbotsDataS4'),    /** 受保护的旧版 S4 数据目录 */
+    path.join(sourceRoot, 'jmbots'),                             /** 受保护的旧版主源码仓库 */
+    path.join(sourceRoot, 'jimubox'),                            /** 受保护的相邻配套仓库 */
+    path.join(workspaceParentRoot, 'JimuBots', 'legacyData'),    /** 受保护的旧版生产数据目录 */
   ];
   for (const dir of protectedDirs) {
     if (isSameOrInside(resolvedOut, dir)) return `路径护栏拦截：严禁写入受保护目录 ${dir}`;

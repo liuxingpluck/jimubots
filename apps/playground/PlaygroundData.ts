@@ -1872,7 +1872,7 @@ assert(!JSON.stringify(sec02.safeCopy).includes(String(params.rawApiKey)), 'SEC-
         key: 'senderOpenId',
         label: '发送者 open_id',
         type: 'text',
-        defaultValue: 'ou_boss_xiaohe_01',
+        defaultValue: 'ou_admin_demo_01',
       },
     ],
     files: [

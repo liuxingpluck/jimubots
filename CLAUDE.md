@@ -19,11 +19,11 @@
        1. **全新空库**：直接建最新版表结构，并向 `schema_version` 写入当前期望版本号；
        2. **同版本老库**：`schema_version` 版本号一致则正常启动；
        3. **旧库缺失 `schema_version` 或版本号不匹配**：**立刻 Fail-Fast 报错退出且绝不修改旧库**，明确引导用户运行独立离线迁移命令 `bun scripts/Db_Migrate.ts --data <数据目录>` 或 `jimubots db-migrate --data <数据目录>`（支持 `--dry-run` 预检与幂等重跑）；
-     - **物理数据安全红线**：任何迁移测试与命令严禁触碰受保护旧版目录 `jmbotsData` / `jmbotsDataS4`。
+     - **物理数据安全红线**：任何迁移测试与命令严禁触碰受保护旧版数据目录（如 `legacyData`）。
 
 ## 3. 物理隔离与运行端口段
-- **代码目录**：独立位于 `source/jimubots/`，源码根目录固定为 `src/`（严禁触碰 `source/jmbots/` 或 `source/jmbox/`）。
-- **数据目录**：同级 `AIJMBots/jimubotsData/`，与现役 `jmbotsData/` 物理隔离。
+- **代码目录**：独立位于 `source/jimubots/`，源码根目录固定为 `src/`（严禁触碰相邻受保护历史仓库）。
+- **数据目录**：同级 `JimuBots/jimubotsData/`，与历史旧版数据目录物理隔离。
 - **专属端口段（`30185~30189`）**：`30185`（Shell）、`30186`（主服务默认）、`30187`（Memory）、`30188`（VGR）、`30189`（Shell 试用）。
 - **本机优先防弹窗**：开发与自动化测试一律绑定 `127.0.0.1`（测试用临时端口 `0` 并即时 `close()`），严禁在源码或测试中硬编码机器绝对路径。
 

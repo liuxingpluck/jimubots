@@ -206,7 +206,7 @@ export interface TaskRecord {
   readonly remindAt: number | null;              /** 提醒或下次巡检时间戳（可空） */
   readonly humanOnly: boolean;                   /** 人类专属硬锁标志（true 时严禁 AI 越权操作） */
   readonly pinnedEntry: boolean;                 /** 是否为常驻置顶协同入口卡 */
-  readonly targetAgent: string;                  /** 目标协同中控标识（如 hanxin / zhouxiaoling） */
+  readonly targetAgent: string;                  /** 目标协同中控标识（如 worker-a / worker-b） */
   readonly links: readonly TaskNodeLink[];       /** 节点或页面网址快链列表 */
   readonly resultSummary: string;                /** 执行结果或验收总结 */
   readonly meta: TaskMeta;                       /** 扩展元数据对象 */
@@ -242,7 +242,7 @@ export interface CreateTaskInput {
   readonly remindAt?: number | string | null;    /** 提醒时间（毫秒时间戳或日期串） */
   readonly humanOnly?: boolean;                  /** 人类专属硬锁开关（默认 false） */
   readonly pinnedEntry?: boolean;                /** 常驻置顶协同入口卡开关（默认 false） */
-  readonly targetAgent?: string;                 /** 目标协同中控标识（如 hanxin / zhouxiaoling） */
+  readonly targetAgent?: string;                 /** 目标协同中控标识（如 worker-a / worker-b） */
   readonly links?: readonly TaskNodeLink[];      /** 节点网址快链数组 */
   readonly resultSummary?: string;               /** 结果摘要 */
   readonly meta?: TaskMeta;                      /** 扩展元数据对象 */

@@ -68,7 +68,7 @@ function getOssHygieneRules(): readonly HygieneRule[] {
     '\u54c8\u57fa\u7c73',
     '\u56db\u4ef6\u5957',
   ];
-  const privateDomain = `${'xuangui'}${'yl\\.top'}`;
+  const privateDomain = 'private-corp\\.example';
   const lanIp = `${'192\\.'}${'168\\.'}\\d{1,3}\\.\\d{1,3}`;
   const localDrive = `[A-Za-z]:\\\\(?:${'aidata'}|Users\\\\|Windows\\\\)`;
   const secretPrefixes = [

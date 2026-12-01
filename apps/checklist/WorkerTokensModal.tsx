@@ -456,7 +456,7 @@ function buildAiOnboardingPrompt(params: {
     '',
     '【硬性边界约束（必须遵守）】',
     '- 你只能通过 CTList HTTP API（/api/ctlist/*）与任务清单通信并回写结果。',
-    '- 严禁向任何本地服务端目录/旧发件箱（如 outbox/、jmbotsData/、jimubotsData/）写入结果文件。',
+    '- 严禁向任何本地服务端目录/旧发件箱（如 outbox/、jimubotsData/）写入结果文件。',
     '- 严禁借道其他飞书机器人、邮件或外部聊天通道发送「监听已启动」或任务汇报；一切产出只写回 CTList。',
     '',
     '接入与后台监听步骤（公网/局域网通用，完全解耦，不依赖服务端本地目录）：',
@@ -959,7 +959,7 @@ export function WorkerTokensModal(props: WorkerTokensModalProps): React.JSX.Elem
 
     const cleanAgentName = agentNameDraft.trim();
     if (cleanAgentName.length === 0) {
-      setFormError('请输入 AI 名称（如 Codex-1、Grok-Bot、Claude-132）');
+      setFormError('请输入 AI 名称（如 Codex-1、Grok-Bot、Claude-Worker）');
       return;
     }
 
@@ -1521,7 +1521,7 @@ export function WorkerTokensModal(props: WorkerTokensModalProps): React.JSX.Elem
                     <input
                       type="text"
                       className="chk-tokens-modal-input"
-                      placeholder="如 Codex-1、Grok-Bot、Claude-132"
+                      placeholder="如 Codex-1、Grok-Bot、Claude-Worker"
                       value={agentNameDraft}
                       disabled={issuing}
                       onChange={(changeEvent) => setAgentNameDraft(changeEvent.target.value)}

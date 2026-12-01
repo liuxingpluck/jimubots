@@ -49,7 +49,7 @@ export interface TaskRow {
   readonly remindAt: number | null;           /** 提醒或下次巡检毫秒时间戳（可空） */
   readonly humanOnly: number;                 /** 人类专属硬锁标志（0=允许协同 / 1=严禁 AI 越权操作） */
   readonly pinnedEntry: number;               /** 常驻置顶协同入口卡标志（0=普通任务 / 1=常驻置顶入口卡） */
-  readonly targetAgent: string;               /** 目标协同中控标识（如 hanxin、zhouxiaoling） */
+  readonly targetAgent: string;               /** 目标协同中控标识（如 worker-a、worker-b） */
   readonly linksJson: string;                 /** 节点网址快链 JSON 数组 */
   readonly resultSummary: string;             /** 执行结果或验收总结文本 */
   readonly metaJson: string;                  /** 工作台扩展元数据 JSON（list/quadrant/checkIns/replies 等） */

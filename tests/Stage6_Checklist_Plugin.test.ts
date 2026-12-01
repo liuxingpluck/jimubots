@@ -1077,18 +1077,18 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
         const httpServer = jimuApp.server!;
         const fastifyApp = httpServer.getFastify();
 
-        //M 注入测试用会话令牌解析器，模拟已登录账号上下文（username: 'leon'）。
+        //M 注入测试用会话令牌解析器，模拟已登录账号上下文（username: 'admin_one'）。
         httpServer.setSessionTokenResolver((rawToken) => {
-          if (rawToken !== 'session-leon-token') return undefined;
+          if (rawToken !== 'session-admin-token') return undefined;
 
           return {
             verified: true,
             isLocal: false,
             role: 'member',
             reason: 'session_verified',
-            userId: 'usr_leon',
-            username: 'leon',
-            displayName: 'Leon',
+            userId: 'usr_admin_one',
+            username: 'admin_one',
+            displayName: 'Admin One',
           };
         });
 
@@ -1112,17 +1112,17 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
         assert.notEqual(fallbackBlock.author, '老板');
         assert.equal(fallbackBlock.authorRole, 'human');
 
-        //M 8b. 携带账号会话令牌且未传 author 时，自动使用 requestAuth.username（leon）。
+        //M 8b. 携带账号会话令牌且未传 author 时，自动使用 requestAuth.username（admin_one）。
         const sessionUserRes = await fastifyApp.inject({
           method: 'POST',
           url: `/api/checklist/items/${targetItemId}/blocks`,
           remoteAddress: '203.0.113.66',
-          headers: { authorization: 'Bearer session-leon-token' },
+          headers: { authorization: 'Bearer session-admin-token' },
           payload: { content: '会话鉴权用户默认作者块', author: '   ' },
         });
         assert.equal(sessionUserRes.statusCode, 201);
         const sessionBlock = sessionUserRes.json<ChecklistBlockMutationResponse>().block;
-        assert.equal(sessionBlock.author, 'leon');
+        assert.equal(sessionBlock.author, 'admin_one');
         assert.equal(sessionBlock.authorRole, 'human');
 
         //M 8c. 前端显式传入 author 时，优先保留显式作者名。
@@ -1130,18 +1130,18 @@ void test.describe('Stage 6：极简独立清单插件（checklist）端到端�
           method: 'POST',
           url: `/api/checklist/items/${targetItemId}/blocks`,
           remoteAddress: '203.0.113.66',
-          headers: { authorization: 'Bearer session-leon-token' },
-          payload: { content: '显式作者块', author: 'Leon' },
+          headers: { authorization: 'Bearer session-admin-token' },
+          payload: { content: '显式作者块', author: 'Admin One' },
         });
         assert.equal(explicitAuthorRes.statusCode, 201);
-        assert.equal(explicitAuthorRes.json<ChecklistBlockMutationResponse>().block.author, 'Leon');
+        assert.equal(explicitAuthorRes.json<ChecklistBlockMutationResponse>().block.author, 'Admin One');
 
         //M 8d. AI 角色缺省 author 仍回退为「AI」（不受会话用户名覆盖）。
         const aiFallbackRes = await fastifyApp.inject({
           method: 'POST',
           url: `/api/checklist/items/${targetItemId}/blocks`,
           remoteAddress: '203.0.113.66',
-          headers: { authorization: 'Bearer session-leon-token' },
+          headers: { authorization: 'Bearer session-admin-token' },
           payload: { content: 'AI 缺省作者块', authorRole: 'ai' },
         });
         assert.equal(aiFallbackRes.statusCode, 201);

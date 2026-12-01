@@ -42,7 +42,7 @@ export interface PeerGuestMeta {
 
 /** 会话正在等待外部协同 AI 回信的挂起态元数据（写入 session.meta.relayPending）。 */
 export interface RelayPendingMeta {
-  readonly workerId: string;                    /** 目标外部协同节点 ID（如 XiaoHe / HanXin-130） */
+  readonly workerId: string;                    /** 目标外部协同节点 ID（如 WorkerA / WorkerB） */
   readonly displayName: string;                 /** 外部 AI 展示名 */
   readonly helperName?: string;                 /** 配置中匹配的 helper.name */
   readonly prefixes?: readonly string[];        /** 外部 AI 关联触发前缀列表 */

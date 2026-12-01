@@ -87,13 +87,19 @@ jobs:
           set -euo pipefail
           bun install --frozen-lockfile
           npm run check:rules
+          npm run check:contracts
           npm run typecheck
+          npm run typecheck:web
           bun web/Build_Web.ts
           bun apps/checklist/Build_Checklist.ts
           bun apps/knowledge/web/Build_Kb.ts
           bun apps/playground/Build_Playground.ts
           bun apps/workbench/Build_Web.ts
-          bun test
+          if [ -d "tests" ] || [ -d "web/tests" ]; then
+            bun test
+          else
+            echo "Clean public release tree (no tests/ directory); skipping bun test."
+          fi
 
   build-macos:
     name: Build macOS (${{ matrix.arch }})
@@ -374,7 +380,7 @@ jobs:
           @"
           JimuBots (积木AI) v$ver Windows x64 绿色便携版
           ================================================
-          1. 解压到任意非系统盘目录（如 D:\JimuBots\），双击 jimubots.exe 即可启动。
+          1. 解压到任意非系统盘目录（例如单独数据盘的 JimuBots 文件夹），双击 jimubots.exe 即可启动。
           2. 所有配置、缓存与数据库严格保存在本目录 jimubotsData\ 内，零 C 盘写入、零注册表污染。
           3. 首次使用可在界面设置中配置自己的模型供应商 API Key，或将 jimubotsData\config.example.yaml 复制为 config.yaml 编辑。
           4. 默认仅监听本机回环 127.0.0.1:30186。

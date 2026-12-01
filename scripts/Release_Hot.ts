@@ -37,7 +37,7 @@ const RELEASE_HOT_USAGE = [
   '  bun scripts/Release_Hot.ts [--data <dir>] [--port <port>] [--target <bun目标>] [--skip-checks] [--no-wait]',
   '',
   '参数：',
-  '  --data <dir>     指定数据根目录（默认同级 ../AIJMBots/jimubotsData，严禁 C 盘与旧版 jmbotsData）',
+  '  --data <dir>     指定数据根目录（默认 JIMUBOTS_DATA_DIR 或 ../JimuBots/jimubotsData，严禁 C 盘与旧数据目录）',
   '  --port <port>    指定主服务健康探测端口（默认读取 <dataDir>/config.yaml 或 30186）',
   '  --target <name>  可选 Bun 交叉编译目标（如 bun-windows-x64）',
   '  --skip-checks    跳过构建前 ESLint / 骨架 / tsc 静态门禁',
@@ -222,7 +222,7 @@ function createBuildId(sha256: string): string {
 }
 
 /**
- * 推导默认热发布数据目录（`../AIJMBots/jimubotsData`，绝不硬编码盘符或用户目录）。
+ * 推导默认热发布数据目录（优先 `JIMUBOTS_DATA_DIR`，否则 `../../JimuBots/jimubotsData`，绝不硬编码盘符或用户目录）。
  * @param repoRoot 仓库根目录绝对路径。
  * @returns 默认数据根目录绝对路径。
  */
@@ -230,7 +230,7 @@ function getDefaultHotDataDir(repoRoot: string): string {
   const envDir = process.env.JIMUBOTS_DATA_DIR?.trim();
   if (envDir !== undefined && envDir.length > 0) return envDir;
 
-  return path.resolve(repoRoot, '..', '..', 'AIJMBots', 'jimubotsData');
+  return path.resolve(repoRoot, '..', '..', 'JimuBots', 'jimubotsData');
 }
 
 /**

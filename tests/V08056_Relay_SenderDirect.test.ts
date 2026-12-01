@@ -1093,7 +1093,7 @@ void test.describe('v0.8.056 sender_p2p_direct + 非老板前缀护盾 + 飞书�
             '--message',
             '新策略已上线，请查看文档',
             '--from',
-            'XiaoHe',
+            'PrimaryHub',
             '--url',
             env.baseUrl,
             '--token',
@@ -1103,11 +1103,11 @@ void test.describe('v0.8.056 sender_p2p_direct + 非老板前缀护盾 + 飞书�
         });
         assert.deepEqual(parsed.workers, ['Worker_A', 'Worker_B']);
         assert.equal(parsed.message, '[SYSTEM_NOTICE] 新策略已上线，请查看文档');
-        assert.equal(parsed.fromWorker, 'XiaoHe');
+        assert.equal(parsed.fromWorker, 'PrimaryHub');
 
         assert.throws(() => {
           broadcastMod.parseBroadcastCliArgs({
-            args: ['--workers', 'XiaoHe,Worker_A', '--message', '禁止发给自己'],
+            args: ['--workers', 'PrimaryHub,Worker_A', '--message', '禁止发给自己'],
             env: {},
           });
         }, /不能包含发送方自身节点/u);
@@ -1120,10 +1120,10 @@ void test.describe('v0.8.056 sender_p2p_direct + 非老板前缀护盾 + 飞书�
         const inboxA = await fetchWorkerInbox(env.httpServer, 'Worker_A');
         const inboxB = await fetchWorkerInbox(env.httpServer, 'Worker_B');
         assert.equal(inboxA.length, 1);
-        assert.equal(inboxA[0].fromWorker, 'XiaoHe');
+        assert.equal(inboxA[0].fromWorker, 'PrimaryHub');
         assert.equal(inboxA[0].text, '[SYSTEM_NOTICE] 新策略已上线，请查看文档');
         assert.equal(inboxB.length, 1);
-        assert.equal(inboxB[0].fromWorker, 'XiaoHe');
+        assert.equal(inboxB[0].fromWorker, 'PrimaryHub');
         assert.equal(inboxB[0].text, '[SYSTEM_NOTICE] 新策略已上线，请查看文档');
       } finally {
         await env.close();

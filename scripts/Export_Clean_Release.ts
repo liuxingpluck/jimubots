@@ -362,6 +362,7 @@ export interface ExportCleanCliOptions {
   readonly outDir?: string;          /** 目标干净导出目录（checkOnly 时可省略） */
   readonly rulesPath?: string;       /** 可选显式本地规则文件路径 */
   readonly noLocalRules: boolean;    /** 是否禁用自动加载本地规则文件 */
+  readonly includeTests: boolean;    /** 是否包含测试目录与测试文件（默认 false，公开版排除测试） */
   readonly strict: boolean;          /** 是否将 paranoia 命中也视为门禁失败 */
   readonly checkOnly: boolean;       /** 是否仅执行零泄露门禁扫描而不复制文件 */
   readonly showHelp: boolean;        /** 是否仅打印帮助信息 */
@@ -400,6 +401,7 @@ const EXPORT_CLEAN_USAGE = [
   '  --dir <dir>        配合 --check-only 指定待扫描目录（默认当前仓库根目录）',
   '  --rules <path>     指定本地私有审计规则 JSON（自动拒绝对已 git 跟踪规则文件的加载）',
   '  --no-local-rules   禁用自动发现仓根 .release-audit.local.json',
+  '  --include-tests    包含 tests/ 与 *.test.*（默认排除，公开版不发布测试文件 #290）',
   '  --strict           将 PARANOIA_HITS 一并视作门禁失败（非零退出）',
   '  -h, --help         显示本帮助信息',
 ].join('\n');
@@ -564,18 +566,42 @@ function decodeTextBuffer(buf: Buffer): string | undefined {
   return buf.toString('utf8');
 }
 
+/** 公开开源发行默认排除的自动化测试文件后缀正则（`#290`）。 */
+const TEST_FILE_EXT_RE = /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/iu;
+
 /** 判定路径是否应当被排除的入参对象。 */
 export interface ExclusionCheckInput {
-  readonly relativePath: string;    /** 相对仓库根目录路径 */
-  readonly isDirectory: boolean;    /** 当前条目是否为目录 */
+  readonly relativePath: string;     /** 相对仓库根目录路径 */
+  readonly isDirectory: boolean;     /** 当前条目是否为目录 */
+  readonly includeTests?: boolean;   /** 是否包含测试目录与测试文件（默认 false，公开版排除测试） */
 }
 
 /**
- * 判断相对仓库路径是否命中干净导出排除规则（确保显式保留 `ztools/eslint-plugin-jimubots/` 与 `ztools/check-rules/`）。
- * @param input 相对路径与目录标志单对象入参。
- * @returns 应排除返回 true，应保留导出返回 false。
+ * 判断相对仓库路径是否属于自动化测试目录或测试文件（`tests/`、`<subDir>/tests/`、`*.test.*`、`*.spec.*`）。
+ * @param rawRelPath 原始相对路径。
+ * @returns 属于自动化测试路径返回 true。
  */
-export function isExcludedRelativePath(input: ExclusionCheckInput): boolean {
+export function isTestRelativePath(rawRelPath: string): boolean {
+  const normalized = normalizeRelativePath(rawRelPath);
+  if (normalized.length === 0 || normalized === '.') return false;
+
+  const segments = normalized.split('/');
+  for (const segment of segments) {
+    if (segment.toLowerCase() === 'tests') return true;
+  }
+  const baseName = segments[segments.length - 1] ?? '';
+  return TEST_FILE_EXT_RE.test(baseName);
+}
+
+/**
+ * 判断相对仓库路径是否命中敏感或内部禁止路径规则（不含测试文件默认过滤）。
+ * @param input 相对路径与目录标志单对象入参。
+ * @returns 命中敏感/内部禁止路径返回 true。
+ */
+function isForbiddenRelativePath(input: {
+  readonly relativePath: string;
+  readonly isDirectory: boolean;
+}): boolean {
   const normalized = normalizeRelativePath(input.relativePath);
   if (normalized.length === 0 || normalized === '.') return false;
 
@@ -606,6 +632,18 @@ export function isExcludedRelativePath(input: ExclusionCheckInput): boolean {
   return false;
 }
 
+/**
+ * 判断相对仓库路径是否命中干净导出排除规则（默认排除 `tests/` 与 `*.test.*`，同时保留 `ztools/eslint-plugin-jimubots/` 与 `ztools/check-rules/`）。
+ * @param input 相对路径、目录标志与可选 `includeTests` 单对象入参。
+ * @returns 应排除返回 true，应保留导出返回 false。
+ */
+export function isExcludedRelativePath(input: ExclusionCheckInput): boolean {
+  if (isForbiddenRelativePath(input)) return true;
+  if (input.includeTests !== true && isTestRelativePath(input.relativePath)) return true;
+
+  return false;
+}
+
 /** 解析 CLI 参数入参对象。 */
 export interface ParseExportArgsInput {
   readonly args: readonly string[];    /** CLI 参数切片 */
@@ -623,6 +661,7 @@ export function parseExportArgs(input: ParseExportArgsInput): ExportCleanCliOpti
   let outDir: string | undefined;
   let rulesPath: string | undefined;
   let noLocalRules = false;
+  let includeTests = false;
   let strict = false;
   let checkOnly = false;
   let showHelp = false;
@@ -645,6 +684,11 @@ export function parseExportArgs(input: ParseExportArgsInput): ExportCleanCliOpti
 
     if (arg === '--no-local-rules') {
       noLocalRules = true;
+      continue;
+    }
+
+    if (arg === '--include-tests') {
+      includeTests = true;
       continue;
     }
 
@@ -715,6 +759,7 @@ export function parseExportArgs(input: ParseExportArgsInput): ExportCleanCliOpti
     outDir,
     rulesPath,
     noLocalRules,
+    includeTests,
     strict,
     checkOnly,
     showHelp,
@@ -1120,6 +1165,7 @@ export interface ScanDirectoryForLeaksInput {
   readonly rootDir: string;                      /** 待扫描目录绝对路径 */
   readonly allowSyntheticFixtures?: boolean;     /** 是否放行已审计的单测/教学合成桩（默认 true） */
   readonly enforceForbiddenPaths?: boolean;      /** 是否同时拦截残留的禁止内部目录与敏感文件（默认 true） */
+  readonly includeTests?: boolean;               /** 是否将测试目录与测试文件纳入扫描（默认 false，按公开导出集扫描） */
   readonly rulesPath?: string;                   /** 可选显式本地私有规则文件路径 */
   readonly noLocalRules?: boolean;               /** 是否禁用自动加载本地私有规则 */
   readonly localRules?: CompiledLocalRules;      /** 可选已预编译的本地规则对象 */
@@ -1225,11 +1271,18 @@ function scanTextLine(input: {
       continue;
     }
 
-    //M 放行非系统盘单测合成路径样例的 paranoia 降噪。
+    //M 放行非系统盘单测合成路径与显式 SSRF 内网域名负向测试样例的 paranoia 降噪。
     if (
       rule.id === 'path-win-nonsystem-drive'
       && input.allowSyntheticFixtures
       && SYNTHETIC_FIXTURE_FILE_RE.test(input.relativePath)
+    ) {
+      continue;
+    }
+    if (
+      rule.id === 'net-private-hostname'
+      && input.allowSyntheticFixtures
+      && isSyntheticNetTestLine(input.relativePath, input.lineText)
     ) {
       continue;
     }
@@ -1252,7 +1305,10 @@ function scanSingleFile(input: {
   readonly errorHits: LeakHit[];
   readonly paranoiaHits: LeakHit[];
 }): void {
-  if (input.enforceForbiddenPaths && isExcludedRelativePath({ relativePath: input.relativePath, isDirectory: false })) {
+  if (
+    input.enforceForbiddenPaths
+    && isForbiddenRelativePath({ relativePath: input.relativePath, isDirectory: false })
+  ) {
     const fp = computeHitFingerprint({
       ruleId: 'forbidden-secret-file',
       relativePath: input.relativePath,
@@ -1333,6 +1389,7 @@ export function scanDirectoryForLeaks(input: ScanDirectoryForLeaksInput): LeakSc
   const allowlist = localRules?.allowlistSha256;
   const allowSyntheticFixtures = input.allowSyntheticFixtures !== false;
   const enforceForbiddenPaths = input.enforceForbiddenPaths !== false;
+  const includeTests = input.includeTests === true;
   const errorHits: LeakHit[] = [];
   const paranoiaHits: LeakHit[] = [];
   let scannedFileCount = 0;
@@ -1340,6 +1397,9 @@ export function scanDirectoryForLeaks(input: ScanDirectoryForLeaksInput): LeakSc
   const trackedFiles = listGitTrackedFiles(rootDir);
   if (trackedFiles !== undefined) {
     for (const relativePath of trackedFiles) {
+      if (!includeTests && isTestRelativePath(relativePath)) {
+        continue;
+      }
       const fullPath = path.join(rootDir, relativePath);
       if (!fs.existsSync(fullPath)) {
         continue;
@@ -1388,7 +1448,10 @@ export function scanDirectoryForLeaks(input: ScanDirectoryForLeaksInput): LeakSc
         ) {
           continue;
         }
-        if (enforceForbiddenPaths && isExcludedRelativePath({ relativePath, isDirectory: true })) {
+        if (!includeTests && isTestRelativePath(relativePath)) {
+          continue;
+        }
+        if (enforceForbiddenPaths && isForbiddenRelativePath({ relativePath, isDirectory: true })) {
           const fp = computeHitFingerprint({
             ruleId: 'forbidden-internal-dir',
             relativePath,
@@ -1409,6 +1472,9 @@ export function scanDirectoryForLeaks(input: ScanDirectoryForLeaksInput): LeakSc
       }
 
       if (!entry.isFile()) {
+        continue;
+      }
+      if (!includeTests && isTestRelativePath(relativePath)) {
         continue;
       }
 
@@ -1452,6 +1518,7 @@ export interface ExportCleanReleaseInput {
   readonly sourceDir: string;                   /** 源仓库根目录 */
   readonly outDir: string;                      /** 干净导出目标根目录 */
   readonly allowSyntheticFixtures?: boolean;    /** 传给零泄露扫描器的合成桩开关（默认 true） */
+  readonly includeTests?: boolean;              /** 是否包含测试目录与测试文件（默认 false，公开版排除测试） */
   readonly rulesPath?: string;                  /** 可选显式本地私有规则文件路径 */
   readonly noLocalRules?: boolean;              /** 是否禁用自动加载本地私有规则 */
 }
@@ -1592,7 +1659,7 @@ export function exportCleanRelease(input: ExportCleanReleaseInput): ExportCleanR
 
       const relativePath = normalizeRelativePath(path.relative(sourceDir, srcPath));
       if (entry.isDirectory()) {
-        if (isExcludedRelativePath({ relativePath, isDirectory: true })) {
+        if (isExcludedRelativePath({ relativePath, isDirectory: true, includeTests: input.includeTests })) {
           excludedEntryCount += 1;
           continue;
         }
@@ -1605,7 +1672,7 @@ export function exportCleanRelease(input: ExportCleanReleaseInput): ExportCleanR
         continue;
       }
 
-      if (isExcludedRelativePath({ relativePath, isDirectory: false })) {
+      if (isExcludedRelativePath({ relativePath, isDirectory: false, includeTests: input.includeTests })) {
         excludedEntryCount += 1;
         continue;
       }
@@ -1620,7 +1687,7 @@ export function exportCleanRelease(input: ExportCleanReleaseInput): ExportCleanR
   if (trackedFiles !== undefined) {
     //G 严格基于 `git ls-files -z --cached` 复制，未跟踪的本地配置、抓包与编辑器目录绝不进入导出树。
     for (const relativePath of trackedFiles) {
-      if (isExcludedRelativePath({ relativePath, isDirectory: false })) {
+      if (isExcludedRelativePath({ relativePath, isDirectory: false, includeTests: input.includeTests })) {
         excludedEntryCount += 1;
         continue;
       }
@@ -1653,6 +1720,7 @@ export function exportCleanRelease(input: ExportCleanReleaseInput): ExportCleanR
     rootDir: outDir,
     allowSyntheticFixtures: input.allowSyntheticFixtures,
     enforceForbiddenPaths: true,
+    includeTests: input.includeTests,
     localRules,
     noLocalRules: true,
   });
@@ -1702,6 +1770,7 @@ function main(): void {
       rootDir: options.sourceDir,
       allowSyntheticFixtures: true,
       enforceForbiddenPaths: true,
+      includeTests: options.includeTests,
       rulesPath: options.rulesPath,
       noLocalRules: options.noLocalRules,
     });
@@ -1736,6 +1805,7 @@ function main(): void {
   const result = exportCleanRelease({
     sourceDir: options.sourceDir,
     outDir: targetOutDir,
+    includeTests: options.includeTests,
     rulesPath: options.rulesPath,
     noLocalRules: options.noLocalRules,
   });

@@ -801,20 +801,20 @@ void test.describe('Stage 6 v0.8.032 Track F 统一决策中心、AI 派单与 T
         const agrInboxAfterSamePatch = await relaySvc.pollInbox({ workerId: 'agr', state: 'pending' });
         assert.equal(agrInboxAfterSamePatch.items.length, 1);
 
-        //M 更新新文本点名 @@周小灵 -> 自动派单到 ZhouXiaoLing。
-        const mentionZhouPatch = await fastifyApp.inject({
+        //M 更新新文本点名 @@worker-b -> 自动派单到 WorkerB。
+        const mentionWorkerBPatch = await fastifyApp.inject({
           method: 'PATCH',
           url: `/api/ctlist/items/${taskItem.id}/blocks/${createdBlockJson.block.id}`,
           remoteAddress: remoteAddr,
           headers: bossHeaders,
           payload: {
-            content: '@@周小灵 请同步验收前端按钮触控区',
+            content: '@@worker-b 请同步验收前端按钮触控区',
           },
         });
-        assert.equal(mentionZhouPatch.statusCode, 200);
-        assert.equal(mentionZhouPatch.json<ChecklistBlockResp>().dispatched?.[0]?.workerId, 'ZhouXiaoLing');
-        const zhouInbox = await relaySvc.pollInbox({ workerId: 'ZhouXiaoLing', state: 'pending' });
-        assert.equal(zhouInbox.items.length, 1);
+        assert.equal(mentionWorkerBPatch.statusCode, 200);
+        assert.equal(mentionWorkerBPatch.json<ChecklistBlockResp>().dispatched?.[0]?.workerId, 'WorkerB');
+        const workerBInbox = await relaySvc.pollInbox({ workerId: 'WorkerB', state: 'pending' });
+        assert.equal(workerBInbox.items.length, 1);
 
         //M 2d. 作用域隔离：绑定到未授权范围外的 Worker Token 调 dispatch 必须返回 403 FORBIDDEN_SCOPE。
         const otherRootRes = await fastifyApp.inject({

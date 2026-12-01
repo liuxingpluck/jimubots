@@ -34,8 +34,8 @@ export interface RelayFeishuMeta {
 
 /** `relay.exclusive_bots` 独占机器人绑定的外部 AI 接管身份摘要。 */
 export interface RelayExclusiveHelperInfo {
-  readonly workerId: string;       /** 目标外部协同节点 workerId（如 XiaoHe / HanXin） */
-  readonly displayName: string;    /** 展示名称（如 萧何 / 韩信） */
+  readonly workerId: string;       /** 目标外部协同节点 workerId（如 WorkerA / WorkerB） */
+  readonly displayName: string;    /** 展示名称（如 协作节点 A / 协作节点 B） */
 }
 
 /** 经 SEC-03 与 SEC-05 校验后的协同附件元数据记录。 */

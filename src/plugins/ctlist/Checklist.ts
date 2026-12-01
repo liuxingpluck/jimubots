@@ -686,18 +686,17 @@ const BLOCK_EXTERNAL_MENTION_RE = new RegExp(
 /** 内置外部 AI 常见点名别名到规范 `workerId` 与展示名映射表。 */
 const DISPATCH_MENTION_ALIASES: Readonly<Record<string, {
   readonly workerId: string;       /** 投递 Relay 队列目标 workerId */
-  readonly displayName: string;    /** 前端与回执块中文展示名 */
+  readonly displayName: string;    /** 前端与回执块展示名 */
 }>> = {
   agr: { workerId: 'agr', displayName: 'AGR' },                      /** AGR 研究助理别名 */
-  xiaohe: { workerId: 'XiaoHe', displayName: '萧何' },                 /** 萧何拼音别名 */
-  萧何: { workerId: 'XiaoHe', displayName: '萧何' },                     /** 萧何中文别名 */
-  hanxin: { workerId: 'HanXin', displayName: '韩信' },                 /** 韩信拼音别名 */
-  韩信: { workerId: 'HanXin', displayName: '韩信' },                     /** 韩信中文别名 */
-  zhouxiaoling: { workerId: 'ZhouXiaoLing', displayName: '周小灵' },    /** 周小灵拼音别名 */
-  周小灵: { workerId: 'ZhouXiaoLing', displayName: '周小灵' },             /** 周小灵中文别名 */
-  小灵: { workerId: 'ZhouXiaoLing', displayName: '周小灵' },              /** 小灵简称别名 */
-  zxl: { workerId: 'ZhouXiaoLing', displayName: '周小灵' },             /** 小灵首字母别名 */
+  'worker-a': { workerId: 'WorkerA', displayName: 'WorkerA' },       /** 协作节点 A 别名 */
+  worker_a: { workerId: 'WorkerA', displayName: 'WorkerA' },         /** 协作节点 A 下划线别名 */
+  'worker-b': { workerId: 'WorkerB', displayName: 'WorkerB' },       /** 协作节点 B 别名 */
+  worker_b: { workerId: 'WorkerB', displayName: 'WorkerB' },         /** 协作节点 B 下划线别名 */
+  assistant: { workerId: 'Assistant', displayName: 'Assistant' },    /** 通用助手别名 */
+  helper: { workerId: 'Helper', displayName: 'Helper' },             /** 外部助手别名 */
   claude: { workerId: 'Claude', displayName: 'Claude' },             /** Claude 外部节点别名 */
+  codex: { workerId: 'Codex', displayName: 'Codex' },                /** Codex 外部节点别名 */
 };
 
 /** 公开静态 AI 接入协议与 Skill 手册内容（严禁包含任何密钥或令牌明文）。 */
@@ -713,7 +712,7 @@ const CHECKLIST_SKILL_MARKDOWN = [
   '',
   '1. **唯一协同通道 = CTList HTTP API**：外部 AI 的所有进度、方案、产出、状态更新与异常汇报，**一律且仅通过**',
   '   CTList HTTP API（如 `POST /api/ctlist/items/:id/blocks`）写回对应任务节点。',
-  '2. **严禁写服务端本地盘或旧发件箱**：**禁止**向服务端本地目录（如 `outbox/`、`jmbotsData/`、`jimubotsData/`）',
+  '2. **严禁写服务端本地盘或旧发件箱**：**禁止**向服务端本地目录（如 `outbox/`、`jimubotsData/`）',
   '   写入任何结果文件或通知文件。正式发布后外部 AI 运行在各自独立设备，根本不拥有也不应依赖服务端本地磁盘。',
   '3. **严禁跨通道外发汇报**：**禁止**擅自调用本地飞书、邮件、Webhook 或其他机器人通道向管理员发送「监听已启动」',
   '   或任务进度通知；启动监听后保持静默，仅在 CTList 任务流内按协议交互。',
@@ -5820,6 +5819,9 @@ export class ChecklistService extends cordis.Service {
     const aliasMatch = DISPATCH_MENTION_ALIASES[lowerTarget];
 
     if (targetSpec.relaySvc !== undefined) {
+      const configuredHelper = targetSpec.relaySvc.resolveConfiguredHelper(cleaned);
+      if (configuredHelper !== undefined) return configuredHelper;
+
       try {
         const workers = await targetSpec.relaySvc.listWorkers({ autoSweep: false });
         for (const worker of workers) {

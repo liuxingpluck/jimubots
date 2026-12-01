@@ -93,7 +93,11 @@ jobs:
           bun apps/knowledge/web/Build_Kb.ts
           bun apps/playground/Build_Playground.ts
           bun apps/workbench/Build_Web.ts
-          bun test
+          if [ -d "tests" ] || [ -d "web/tests" ]; then
+            bun test
+          else
+            echo "Clean public release tree (no tests/ directory); skipping bun test."
+          fi
 
       - name: 7. Build all frontends & compile macOS jimubots-server
         shell: bash

@@ -595,10 +595,10 @@ void test.describe('Stage 2 #762 schema_version 版本守卫与独立离线迁�
     },
   );
 
-  void test.it('安全护栏：严禁 Db_Migrate 触碰 jmbotsData / jmbotsDataS4 或包含目录穿越段', async () => {
-    assert.throws(() => dbMigrateMod.parseDbMigrateArgs(['--data', '../../AIJMBots/jmbotsData']), /安全护栏|目录穿越/u);
-    assert.throws(() => dbMigrateMod.parseDbMigrateArgs(['--data', 'cache/jmbotsDataS4']), /安全护栏/u);
+  void test.it('安全护栏：严禁 Db_Migrate 触碰 legacyData 或包含目录穿越段', async () => {
+    assert.throws(() => dbMigrateMod.parseDbMigrateArgs(['--data', '../../JimuBots/legacyData']), /安全护栏|目录穿越/u);
+    assert.throws(() => dbMigrateMod.parseDbMigrateArgs(['--data', 'cache/legacyData']), /安全护栏/u);
     assert.throws(() => dbMigrateMod.parseDbMigrateArgs(['--data', '../jmbots']), /安全护栏|目录穿越/u);
-    await assert.rejects(() => dbMigrateMod.runBotsMigration({ dataDir: 'cache/jmbotsData' }), /安全护栏/u);
+    await assert.rejects(() => dbMigrateMod.runBotsMigration({ dataDir: 'cache/legacyData' }), /安全护栏/u);
   });
 });

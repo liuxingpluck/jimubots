@@ -257,4 +257,78 @@ bunTest.describe('V08053 #188 零硬编码干净导出 v2 与 Rust 发布路径�
     assert.equal(built.flags.some((f) => f.endsWith('=/target')), true);
     assert.equal(built.encoded.split('\x1f').length, built.flags.length);
   });
+
+  bunTest.test('6. #290 公开导出默认排除 tests/、web/tests/ 与 *.test.*，传 --include-tests 时按需包含', () => {
+    const defaultOpts = exportScript.parseExportArgs({ args: ['--check-only'], repoRoot: REPO_ROOT });
+    assert.equal(defaultOpts.includeTests, false);
+    const withTestsOpts = exportScript.parseExportArgs({
+      args: ['--check-only', '--include-tests'],
+      repoRoot: REPO_ROOT,
+    });
+    assert.equal(withTestsOpts.includeTests, true);
+
+    assert.equal(
+      exportScript.isExcludedRelativePath({ relativePath: 'tests/Stage0.test.ts', isDirectory: false }),
+      true,
+    );
+    assert.equal(
+      exportScript.isExcludedRelativePath({ relativePath: 'web/tests/ChatWeb.test.ts', isDirectory: false }),
+      true,
+    );
+    assert.equal(
+      exportScript.isExcludedRelativePath({
+        relativePath: 'ztools/eslint-plugin-jimubots/Plugin.test.ts',
+        isDirectory: false,
+      }),
+      true,
+    );
+    assert.equal(
+      exportScript.isExcludedRelativePath({
+        relativePath: 'tests/Stage0.test.ts',
+        isDirectory: false,
+        includeTests: true,
+      }),
+      false,
+    );
+
+    withTempDir('test-free-export', (sandboxDir) => {
+      const repoDir = path.join(sandboxDir, 'repo');
+      const outPublic = path.join(sandboxDir, 'out-public');
+      const outWithTests = path.join(sandboxDir, 'out-with-tests');
+      writeFile({ rootDir: repoDir, relativePath: 'src/app.ts', content: 'export const ok = true;\n' });
+      writeFile({ rootDir: repoDir, relativePath: 'tests/App.test.ts', content: 'export const t = 1;\n' });
+      writeFile({ rootDir: repoDir, relativePath: 'web/tests/Ui.test.ts', content: 'export const w = 1;\n' });
+      writeFile({
+        rootDir: repoDir,
+        relativePath: 'ztools/eslint-plugin-jimubots/Plugin.test.ts',
+        content: 'export const p = 1;\n',
+      });
+      writeFile({
+        rootDir: repoDir,
+        relativePath: 'ztools/eslint-plugin-jimubots/index.mjs',
+        content: 'export default {};\n',
+      });
+
+      const pubRes = exportScript.exportCleanRelease({ sourceDir: repoDir, outDir: outPublic, noLocalRules: true });
+      assert.equal(pubRes.leakHits.length, 0);
+      assert.equal(pubRes.exportedFileCount, 2);
+      assert.equal(fs.existsSync(path.join(outPublic, 'src/app.ts')), true);
+      assert.equal(fs.existsSync(path.join(outPublic, 'ztools/eslint-plugin-jimubots/index.mjs')), true);
+      assert.equal(fs.existsSync(path.join(outPublic, 'tests')), false);
+      assert.equal(fs.existsSync(path.join(outPublic, 'web/tests')), false);
+      assert.equal(fs.existsSync(path.join(outPublic, 'ztools/eslint-plugin-jimubots/Plugin.test.ts')), false);
+
+      const fullRes = exportScript.exportCleanRelease({
+        sourceDir: repoDir,
+        outDir: outWithTests,
+        includeTests: true,
+        noLocalRules: true,
+      });
+      assert.equal(fullRes.leakHits.length, 0);
+      assert.equal(fullRes.exportedFileCount, 5);
+      assert.equal(fs.existsSync(path.join(outWithTests, 'tests/App.test.ts')), true);
+      assert.equal(fs.existsSync(path.join(outWithTests, 'web/tests/Ui.test.ts')), true);
+      assert.equal(fs.existsSync(path.join(outWithTests, 'ztools/eslint-plugin-jimubots/Plugin.test.ts')), true);
+    });
+  });
 });

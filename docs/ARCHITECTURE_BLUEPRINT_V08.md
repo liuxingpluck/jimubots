@@ -94,7 +94,7 @@
 - `Task ↔ Tag ↔ Project`（N:M）：一个底层任务或知识条目可以挂多个 `#标签`，同时被多个项目视图共享展示，底层永远只存一份。
 - **视角切换的本质**：工作台切到 Bot / Project / Task / Memory 哪个页签，只是用不同的索引维度投影同一张关系网，数据零重复。
 
-### 2. 极简渠道 4 事件总线 + 外部 AI 接入（韩信 130 / 哈基米 132）
+### 2. 极简渠道 4 事件总线 + 外部 AI 接入（Remote Agent A / Remote Agent B）
 
 各渠道（飞书长连接、HTTP/网页、手机工作台、Relay 接力地址）内部怎么收发、重连、去重、撤回占位，**全封死在各自黑盒里**，对外只统一说 4 句人话（4 个标准事件）：
 1. `channel/before-receive`（`serial` 拦门关口）：进门前预留改写/鉴权/指令路由口。
@@ -102,7 +102,7 @@
 3. `channel/send`（`serial` 请求发出）：不管谁干完活，要回话/发进度卡片统一发这个事件。
 4. `channel/sent`（`emit` 回执通知）：渠道发完后报个信，触发日志归档或撤回占位消息。
 
-**外部 AI 平等接入流**：韩信 130 / 哈基米 132 不需要进主进程，只需三步连成一体：
+**外部 AI 平等接入流**：Remote Agent A / Remote Agent B 不需要进主进程，只需三步连成一体：
 1. 订阅 `channel/received` 或通过 **Relay 接力地址** 领单；
 2. 调 `memory.search()` 读取公共记忆和前任 Bot 的结论；
 3. 干完活调 `memory.put()` 写回沉淀，并把结果发回 `channel/send`（或 `POST /api/relay/reply`）原路送回老板界面。
@@ -136,7 +136,7 @@
 | **项目/工作区域** (`workspaces`) | 物理目录映射、软链接防御 (`SEC-03`)、命令白名单 (`SEC-04`) | `project.listSessions({ id })` · `workspaces.resolvePath(p)`（单参纯工具直传） |
 | **任务域** (`tasks` 单表) | `executor: human \| bot`、409 占坑锁、`human_only` 护栏、零 Token 巡检过滤 | `task.create({ ... })` · `task.claim({ taskId, ... })` · `task.list({ tag?, proj? })` · `task/dispatched/completed` |
 | **知识与记忆域** (`knowledge / memory`) | **VGR 引擎 (`:30188` 实体消歧 + 多跳推理)**，无 VGR 轻模式退化 SQLite FTS5、`scope` 隔离、指纹防重 | `memory.put({ docId?, content, tags, scope, meta })` · `memory.search({ query, tags?, scope?, hops?, limit? })` · `memory.invalidate({ docId, reason })` |
-| **外部 AI 消费端** (`relay`: 130 ⇄ 132) | 收件箱表、`worker_relay` 令、心跳租约 TTL、`maxHops=1` 防循环、过渡期飞书「萧何」独占切 v0.8（严禁介入 `before-receive`） | `GET /api/relay/inbox` · `POST /api/relay/reply` · `relay.peerSend({ from, to, text, taskId?, originSessionId?, forkFromNodeId?, hopCount })` · 共用 `tasks` 唤醒 & `VGR` 记忆 |
+| **外部 AI 消费端** (`relay`: 多节点协同) | 收件箱表、`worker_relay` 令、心跳租约 TTL、`maxHops=1` 防循环、独立入口 Bot 独占切接 v0.8（严禁介入 `before-receive`） | `GET /api/relay/inbox` · `POST /api/relay/reply` · `relay.peerSend({ from, to, text, taskId?, originSessionId?, forkFromNodeId?, hopCount })` · 共用 `tasks` 唤醒 & `VGR` 记忆 |
 | **全量快照观测** (`journal/trace`) | `internal/dispatch` + `trace` + 全局 `seq`、`context_blobs` 去重降容 95%、`SEC-02` 脱敏 | 旁听全量内外部事件 + `GET /api/sessions/:id/context-trace`（全部事件 / 仅变量变化切换 + 相邻步 Diff） |
 | **桌面壳热更新换版** (`apps/shell`) | 独立端口段 `30185~30189`、`updates/` 新包落盘、`:30189` 试跑隔离、失败自动秒回滚 | `GET http://127.0.0.1:30189/api/health` → 探活通过停旧切新（`:30186`），失败零中断兜底 |
 
@@ -147,7 +147,7 @@
 1. **Step 1 · 渠道 4 事件与前后台会话底座**：把现有 `bots.receiveMessage` 接进 `channel/before-receive → channel/received → channel/send → channel/sent` 极简总线；`SessionRow.kind` 正式支持 `'front' | 'background'` 与 `botTrace[]` 接力数组，并补齐 `project.listSessions()` 查询口。
 2. **Step 2 · 记忆双接口与多标签任务联动**：将现有 `memory` 与工作台 `TaskStore` 经 Drizzle `schema_version` 规范化接入统一 Tag 关联表；对外固化 `memory.put()` / `memory.search()` 两接口，让手机工作台一句话派单直连后台 Bot 认领。
 3. **Step 3 · MD5 指纹去重与右侧轨迹面板**：在 `bots` + `model-pi` 间挂载轻量的 `context-trace` 插件，实现 `SOUL.md / USER.md / SKILLS.md` 第 1 轮建档冻结 + 第 N 轮 MD5 快检增量注入，并在 Web 聊天页右侧上线「本轮提示词组装轨迹」抽屉，实时显示 `cacheRead` 命中率与各段来源。
-4. **Step 4 · Relay 外部 AI 平等入网**：开放标准 Relay 收发与 `memory.put/search` 凭证鉴权（严守 `SEC-01/02/05`），让韩信 130、哈基米 132 无需定制硬编码即可在多 Bot 接力网中领单交卷。
+4. **Step 4 · Relay 外部 AI 平等入网**：开放标准 Relay 收发与 `memory.put/search` 凭证鉴权（严守 `SEC-01/02/05`），让 Remote Agent A、Remote Agent B 无需定制硬编码即可在多 Bot 接力网中领单交卷。
 
 ---
 
@@ -157,7 +157,7 @@
 
 1. **渠道单点路由与 `Relay` 消费端隔离（`#777` + `#779`）**：
    - 第 1 列真实用户渠道仅留 **飞书** 与 **Web / 手机工作台**，经 `channel/before-receive` 后由 **`channel/after-receive`** **默认单点路由给 1 个配置好的入口 Bot**（可扩展 N 个，非广播抢答），**严禁画任何线从渠道直连后台**。
-   - **`Relay` 远程 Bot 适配器彻底移到第 4 列消费端**：`channel/after-receive` 单点命中远程 Bot → 进程内 `relay` 插件写入 `/api/relay/inbox` → 外部 韩信 130 / 哈基米 132 拉单干活并调记忆接口 → `POST /api/relay/reply` → 进程内 `relay` 插件调用 `async channel/send` 原路回传，**绝不连向 `channel/before-receive`**。
+   - **`Relay` 远程 Bot 适配器彻底移到第 4 列消费端**：`channel/after-receive` 单点命中远程 Bot → 进程内 `relay` 插件写入 `/api/relay/inbox` → 外部 Remote Agent A / Remote Agent B 拉单干活并调记忆接口 → `POST /api/relay/reply` → 进程内 `relay` 插件调用 `async channel/send` 原路回传，**绝不连向 `channel/before-receive`**。
 2. **统一 `Session` 实体与「默认最近 ≤100 条 + `≤ medium` 秒回 + 按需翻历史」机制（`#781` + `#782` + `#801`，对齐 `src7/plugins/bots/FrontDesk.ts`）**：
    - **同一种实体**：前台（`kind: 'front'`）与后台（`kind: 'background'`）本质上就是**同一种 `Session` 实体**，仅 `kind` 类型不同，并携带轻归属字段 `botId`、`workspace`（`=项目`，不拆两层）、可选 `taskId?`（**可为空，不强绑任务**）。
    - **前台会话（`kind: 'front'`）**：**默认最多携带最近 100 条消息**（图中「10 条」仅为示例场景），**无论背后挂什么模型，思考强度硬限 `≤ medium`（保秒回）** → 可轻搜记忆或按需翻查历史 → 立刻回复老板 **「收到，正在分析，跑完通知你」** 即结束本轮，前台默认保持轻量窗口；无论从 Bot / Workspace / Task 哪个视角发起，均自带「开后台子会话」能力。
@@ -175,11 +175,11 @@
      - `memory.search({ query, tags?, scope?, hops?, limit? })`（支持 VGR 多跳推理，每条命中返回均带 `docId`）；
      - `memory.invalidate({ docId, reason })`（按 `docId` 标记作废/替代）。
    - 其他跨模块业务口同步统一：`bots.receiveMessage({ ... })`、`sessions.fork({ origin, nodeId })`、`bots.listByProject({ projectId })`、`project.listSessions({ id })`、`task.create({ ... })`、`task.claim({ taskId, ... })`、`task.list({ tag?, projectId? })`、`relay.peerSend({ ... })`。
-6. **双外部中控（韩信 130 ⇄ 哈基米/周小灵 132）三路协同机制（`#785`）**：
+6. **多外部中控（Remote Agent A ⇄ Remote Agent B）三路协同机制（`#785`）**：
    - 迁入 v0.8 后，第 4 列 `Relay 远程 Bot 适配器` 与 `Task & Memory 共享底座` 之间打通**三路协同闭环**：
      1. **任务板单向唤醒（主通道）**：双方读写主库唯一 `tasks` 表 + `409 lockTags` 互斥锁，交接或完结时主服务往对方 `/api/relay/inbox` 投单向唤醒（硬锁 **`maxHops = 1`** 彻底杜绝互 `@` 死循环）；
      2. **点对点传棒 + 节点 Fork**：支持通过单对象接口 **`relay.peerSend({ from, to, text, taskId?, originSessionId?, forkFromNodeId?, hopCount })`** 把特定会话 `turnNodeId` 节点直接交给对方分叉续审；
-     3. **共享 VGR 记忆底座 + 迁移过渡隔离**：双方通过 `memory.put / search / invalidate` 同库实时互通；迁移过渡期内明确以飞书 **「萧何」独占切接 v0.8**，与现役 v0.7 **零抢连、互不干扰**。
+     3. **共享 VGR 记忆底座 + 入口隔离**：双方通过 `memory.put / search / invalidate` 同库实时互通；支持配置独立飞书入口 Bot 独占切接 v0.8，与旧实例 **零抢连、互不干扰**。
 7. **v0.8 桌面壳安全热更新换版闭环（`#788`，借鉴 `src7` + `apps/shell/supervisor.rs`）**：
    - 利用桌面壳预留端口段 `30185~30189`：`新构建落入 updates/ → 壳子先在 :30189 试跑探活 /api/health → 通过后停旧切新至 :30186；若探活超时或报错则自动回滚，现役旧进程全程零中断`（见图 4 底部 [`arch-04-minimal-events-matrix.png`](./arch-04-minimal-events-matrix.png)）。
 8. **审批闸门（`approval SEC-01`）+ 低思考决策审核模型（`decision` 风险预审评分）（`#789`）**：
@@ -199,7 +199,7 @@
 | **刀 2 · 节点分叉防炸缓存** | 在同一个 `sessionId` 内直接裸切 `Bot A → B → C`，导致系统提示和工具突变，炸光 96% KV Cache 并引发人设串味与工具越权 | 彻底废弃同会话裸切，改为 **「任意 `turnNodeId` 节点分叉 Fork（全新 `sessionId`）」**：每轮生成可寻址 `turnNodeId`，同/异 Bot 挑选节点分叉并必记 **`originSessionId` + `forkFromNodeId`**；原会话零干扰、缓存零击穿 |
 | **刀 3 · 任务账本合一** | 人清单 / AI 清单概念分裂 + `30184` 工作台独立 JSON 双账本，导致跨进程脑裂与公网 15s 反向代理假死 | 合并为 **主库 `ctx.db` 唯一一张 `tasks` 表**（仅增加 `executor: human \| bot` 与 `patrol: none \| watch \| auto` 字段），工作台服务直接收编进主进程，严守 `#762` 迁移铁律 |
 | **刀 4 · 基因与技能减脂** | 每个 Bot 各自维护一份 `USER.md`，且将全量 `SKILLS.md` 硬塞进系统提示词白烧 Token | **`USER.md` 升为全局唯一单例**；`SOUL.md` 对 AI 设为只读防对话注入固化；`SKILLS` 仅放极简索引卡，干活时再调 `load_skill` 按需读取全文 |
-| **刀 5 · 总线与 Relay 收口** | 4 事件广播抢答撞车 + Relay 放在渠道侧并出现独立双总线，外部 AI 协议割裂 | 收口为 **`channel/after-receive`（单点路由 1 个入口 Bot）+ `async send`**；外部 AI（韩信 130 / 哈基米 132）统一收编为右侧消费端 Remote Bot 适配器 |
+| **刀 5 · 总线与 Relay 收口** | 4 事件广播抢答撞车 + Relay 放在渠道侧并出现独立双总线，外部 AI 协议割裂 | 收口为 **`channel/after-receive`（单点路由 1 个入口 Bot）+ `async send`**；外部 AI（Remote Agent A / Remote Agent B）统一收编为右侧消费端 Remote Bot 适配器 |
 | **刀 6 · 现役源码补 2 个地基洞** | ① `session/before-model` 多插件直接改系统文本，顺序一变就撞车；② `Memory` 缺少隔离域且旧结论 3 个月后还会反杀现行规则 | ① 将 `session/before-model` 拆为 **「分段组装（`ContextSection`）→ 模型执行」** 两阶段彻底杜绝撞车；② `Memory` 必补 **`scope` 隔离（项目/全局）+ `invalidate` 纠错废止口** |
 
 ### 8.2 五条 P0 上线必补排雷护栏（已融入红军 B `#777` 蜂群四件套）
@@ -219,8 +219,8 @@
 4. **P0-4 · 巡检零 Token 过滤 + 防代拍板 & 防骚扰**：
    - 定时巡检前置 **零 Token 纯代码过滤**（先用代码查状态、时间戳、文件变化：无变化则 **0 次模型推理、0 次写事件**，命中后才唤醒后台会话）；
    - `human_only` 状态任务在代码层硬拦截任何 AI 代点拍板；告警通知带指纹去重与指数退避，且常规空跑巡检绝不写入 `task.events` 污染流水表。
-5. **P0-5 · 双外部中控（130 ⇄ 132）三路协同与跨机韧性**：
-   - 三路协同打通：`tasks + 409 lockTags` 单向唤醒（`maxHops=1` 防循环）、`relay.peerSend({ from, to, text, taskId?, originSessionId?, forkFromNodeId?, hopCount })` 节点 Fork 传棒、共享 `VGR` 记忆同库互通，以及迁移过渡期以飞书「萧何」独占切接 v0.8（与 v0.7 零抢连）；
+5. **P0-5 · 多外部中控（Agent A ⇄ Agent B）三路协同与跨机韧性**：
+   - 三路协同打通：`tasks + 409 lockTags` 单向唤醒（`maxHops=1` 防循环）、`relay.peerSend({ from, to, text, taskId?, originSessionId?, forkFromNodeId?, hopCount })` 节点 Fork 传棒、共享 `VGR` 记忆同库互通，以及独立入口 Bot 独占切接 v0.8 的平滑隔离策略；
    - 叠加 Worker 心跳在线态感知、任务租约 TTL 超时自动转派、大附件 `SEC-05` 32MB 中转、回信幂等键四重跨机保活，确保弱网不丢单、不重复给飞书发双份回复。
 
 ### 8.3 V2 极简黄金主链路与三期务实排期（Phase 1 ~ Phase 3）
@@ -230,7 +230,7 @@
 - **三期务实路线图**：
   - **Phase 1（底座先跑稳）**：真工具闭环 + `session/before-model` 两阶段拆分；**前台 `≤ medium` 秒回（默认最多携带最近 100 条消息 + 提供 `read_session_history({ sessionId?, query?, beforeIndex?, limit? })` 按需翻更早历史）+ 任意 `turnNodeId` 节点分叉后台蜂群（必记 `originSessionId + forkFromNodeId`）**；排序冻结与 MD5 前缀缓存吃满 90%+ 命中；**右侧全量内外事件 `seq` 快照面板**（`internal/dispatch` + `trace` + 全部/变量切换 + `context_blobs` 降容 95% + 相邻 Diff + `SEC-02` 脱敏）；后台防爆四件套（`readonly|write`、`maxDepth=1`、`abort()` 与 `swarm_batches` 屏障）与 **`decision` 风险预审 + `SEC-01` 审批硬闸**。
   - **Phase 2（账本收编 & 移动通道）**：`30184` 工作台合入主库 `ctx.db` 唯一 `tasks` 表（`taskId` 可为空）；全局单例 `USER.md` + `SKILLS` 索引按需 `load_skill`；上线带显式 **`docId`** 与 `scope/invalidate` 的 `SQLite FTS5` 记忆三口（统一单对象入参 `put / search / invalidate`，为接 VGR 打好契约地基）；飞书长连接 + `202` 异步 + SSE `seq` 断线续传。
-  - **Phase 3（外部生态 & VGR 图谱智能 & 热更新）**：韩信 130 / 哈基米 132 收编为右侧 `Remote Bot` 适配器（启用 `boss_admin / worker_relay` 双令牌、心跳租约与三路协同）；开启定时巡检前置零 Token 过滤与 `human_only` 硬锁；**记忆黑盒正式对接 VGR（`:30188`），解锁实体消除歧义 + `hops` 多跳图谱推理**（无 VGR 轻模式自动退化 FTS5，外部单对象契约零破坏）；落地桌面壳 **`updates/ → :30189 试跑探活 /api/health → 停旧切新 / 自动回滚`** 零停机热更新闭环。
+  - **Phase 3（外部生态 & VGR 图谱智能 & 热更新）**：Remote Agent A / Remote Agent B 收编为右侧 `Remote Bot` 适配器（启用 `boss_admin / worker_relay` 双令牌、心跳租约与三路协同）；开启定时巡检前置零 Token 过滤与 `human_only` 硬锁；**记忆黑盒正式对接 VGR（`:30188`），解锁实体消除歧义 + `hops` 多跳图谱推理**（无 VGR 轻模式自动退化 FTS5，外部单对象契约零破坏）；落地桌面壳 **`updates/ → :30189 试跑探活 /api/health → 停旧切新 / 自动回滚`** 零停机热更新闭环。
 
 ---
 

@@ -34,7 +34,7 @@ void test.describe('Build.ts 参数解析与路径护栏', () => {
     assert.equal(safeData.outDir, path.resolve(REPO_ROOT, 'cache/jimubotsData-out'));
   });
 
-  void test.it('严格拦截系统 C 盘、jmbotsData、jmbotsDataS4 与相邻受保护仓库路径', () => {
+  void test.it('严格拦截系统 C 盘、legacyData 与相邻受保护仓库路径', () => {
     const cDriveRel = ['c', ':tmp-out'].join('');
     const cDriveSlash = ['C', ':', '/', 'temp', '/jimubots'].join('');
     assert.throws(() => buildMod.parseBuildArgs(['--out', cDriveRel], REPO_ROOT), /C 盘/u);
@@ -44,11 +44,10 @@ void test.describe('Build.ts 参数解析与路径护栏', () => {
     const cReason = buildMod.getBlockedOutReason(cDriveSlash, cDriveSlash, REPO_ROOT);
     assert.match(cReason ?? '', /C 盘/u);
 
-    assert.throws(() => buildMod.parseBuildArgs(['--out', '../../AIJMBots/jmbotsData'], REPO_ROOT), /路径护栏/u);
-    assert.throws(() => buildMod.parseBuildArgs(['--out', '../../AIJMBots/jmbotsDataS4'], REPO_ROOT), /路径护栏/u);
+    assert.throws(() => buildMod.parseBuildArgs(['--out', '../../JimuBots/legacyData'], REPO_ROOT), /路径护栏/u);
     assert.throws(() => buildMod.parseBuildArgs(['--out', '../jmbots/dist'], REPO_ROOT), /路径护栏/u);
     assert.throws(() => buildMod.parseBuildArgs(['--out', '../jimubox/bin'], REPO_ROOT), /路径护栏/u);
-    assert.throws(() => buildMod.parseBuildArgs(['--out', 'cache/jmbotsDataS4/out'], REPO_ROOT), /路径护栏/u);
+    assert.throws(() => buildMod.parseBuildArgs(['--out', 'cache/legacyData/out'], REPO_ROOT), /路径护栏/u);
   });
 });
 

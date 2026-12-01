@@ -35,4 +35,4 @@
 ## 三、Stage 1 完成判据（拍板后即按此验收）
 1. `npm run check:rules` 全仓 **0 errors**，且 `src/Main.ts + Resources.ts + Sessions.ts + Tools.ts` 合计 **≤ 600 行**；
 2. `SEC-01`–`SEC-05` 每条均具备「攻击构造用例（必拒）+ 合法调用用例（必过）」自动化红军单测；
-3. 全套测试继续绑定 `127.0.0.1:0`，零触碰 `jmbots/` 与 `jmbotsData/`，零触发 Windows 编译或防火墙弹窗。
+3. 全套测试继续绑定 `127.0.0.1:0`，零触碰历史遗留仓库与旧数据目录，零触发 Windows 编译或防火墙弹窗。

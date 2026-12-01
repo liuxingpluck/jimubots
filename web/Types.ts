@@ -103,8 +103,8 @@ export interface HealthResponse {
 
 /** 独占机器人被外部 AI 接管时的展示摘要（由 GET /api/bots 下发）。 */
 export interface BotExclusiveHelperInfo {
-  readonly workerId: string;       /** 目标外部协同节点 workerId（如 XiaoHe / HanXin） */
-  readonly displayName: string;    /** 展示名称（如 萧何 / 韩信） */
+  readonly workerId: string;       /** 目标外部协同节点 workerId（如 WorkerA / WorkerB） */
+  readonly displayName: string;    /** 展示名称（如 协作节点 A / 协作节点 B） */
 }
 
 /** Spoke 侧合成远程机器人实时连接状态摘要（由 GET /api/bots 下发）。 */
@@ -237,7 +237,7 @@ export interface StoredSessionRecord {
 
 /** 会话正在等待外部协同 AI 回信的挂起态元数据（来自 session.meta.relayPending）。 */
 export interface RelayPendingMeta {
-  readonly workerId: string;                    /** 目标外部协同节点 ID（如 XiaoHe / HanXin-130 / agr） */
+  readonly workerId: string;                    /** 目标外部协同节点 ID（如 WorkerA / WorkerB / agr） */
   readonly displayName: string;                 /** 外部 AI 展示名 */
   readonly helperName?: string;                 /** 配置中匹配的 helper.name */
   readonly prefixes?: readonly string[];        /** 外部 AI 关联触发前缀列表 */
