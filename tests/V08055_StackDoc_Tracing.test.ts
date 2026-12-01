@@ -1,0 +1,594 @@
+/**
+ * JimuBots #266 调用栈分层文档与全函数追踪综合单测与端到端测试（tests/V08055_StackDoc_Tracing.test.ts）：
+ * 覆盖 ParamDiff SEC-02 脱敏、SpanContext ALS 异步因果、Rust/TS AST 零漂移提取、
+ * StackDocMerge 确定性合流、StackDocView 过滤、StackDocRoutes SEC-01/SEC-03 鉴权与真实会话捕获 E2E。
+ */
+import * as testMod from 'bun:test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as cordis from 'cordis';
+import * as buildStackDoc from '../apps/stack-doc/Build_Stack_Doc.ts';
+import * as stackDocView from '../apps/stack-doc/StackDocView.ts';
+import * as genStackDoc from '../scripts/Gen_Stack_Doc.ts';
+import * as rustScanner from '../scripts/stackdoc/RustDocScanner.ts';
+import * as mainMod from '../src/Main.ts';
+import type {
+  RuntimeSpanEvidence,
+  StackDocBundle,
+  StackDocChain,
+  StackDocNodeParams,
+} from '../src/types/StackDoc.ts';
+import * as paramDiff from '../src/utils/ParamDiff.ts';
+import * as spanContext from '../src/utils/SpanContext.ts';
+import * as stackDocMerge from '../src/utils/StackDocMerge.ts';
+
+/** 仓库根目录绝对路径（严格由 import.meta.dirname 推导，符合 JM007）。 */
+const REPO_ROOT = path.resolve(import.meta.dirname, '..');
+
+/**
+ * 创建隔离的临时测试目录并在用例结束后自动清理。
+ * @param prefix 目录名前缀。
+ * @returns 临时目录绝对路径。
+ */
+function createTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+testMod.describe('#266 ParamDiff SEC-02 脱敏与差分', () => {
+  testMod.test('先脱敏再比较：敏感键恒为 ***REDACTED*** 且绝不泄露是否变化', () => {
+    const before = {
+      model: 'openai/gpt-4o',
+      systemCount: 1,
+      api_key: 'sk-old-secret-111111',
+      nested: {
+        authorization: 'Bearer eyJhbGciOiJIUzI1NiJ9.oldpayload.oldsignature',
+        keep: 'same',
+        removedField: 99,
+      },
+    };
+    const after = {
+      model: 'openai/gpt-4o',
+      systemCount: 3,
+      api_key: 'sk-new-secret-222222',
+      addedField: 'hello',
+      nested: {
+        authorization: 'Bearer eyJhbGciOiJIUzI1NiJ9.newpayload.newsignature',
+        keep: 'same',
+      },
+    };
+
+    const res = paramDiff.computeParamDiff({ before, after });
+    const serialized = JSON.stringify(res);
+    testMod.expect(serialized).not.toContain('sk-old-secret');
+    testMod.expect(serialized).not.toContain('sk-new-secret');
+    testMod.expect(serialized).not.toContain('oldpayload');
+    testMod.expect(serialized).not.toContain('newpayload');
+
+    const apiKeyEntry = res.entries.find((e) => e.path === '/api_key');
+    testMod.expect(apiKeyEntry).toBeDefined();
+    testMod.expect(apiKeyEntry?.kind).toBe('redacted');
+    testMod.expect(apiKeyEntry?.before).toBe(paramDiff.STACK_DOC_REDACTED);
+    testMod.expect(apiKeyEntry?.after).toBe(paramDiff.STACK_DOC_REDACTED);
+
+    const authEntry = res.entries.find((e) => e.path === '/nested/authorization');
+    testMod.expect(authEntry?.kind).toBe('redacted');
+
+    testMod.expect(res.summary.added).toBe(1);
+    testMod.expect(res.summary.changed).toBe(1);
+    testMod.expect(res.summary.removed).toBe(1);
+    testMod.expect(res.summary.redacted).toBe(2);
+    testMod.expect(res.summary.unchanged).toBeGreaterThanOrEqual(2);
+  });
+
+  testMod.test('深度/键数/字符串长度/数组上限与循环引用安全阻断', () => {
+    const cyclic: Record<string, unknown> = {
+      longText: 'x'.repeat(400),
+      bigArr: Array.from({ length: 30 }, (_, idx) => idx),
+      deep: { a: { b: { c: { d: { e: 'too-deep' } } } } },
+    };
+    cyclic.self = cyclic;
+
+    const snap = paramDiff.redactParamSnapshot(cyclic, {
+      maxDepth: 3,
+      maxStringLen: 32,
+      maxArrayItems: 5,
+    });
+    testMod.expect(snap.truncated).toBe(true);
+    const obj = snap.value as Record<string, unknown>;
+    testMod.expect(String(obj.longText)).toContain('***TRUNCATED(');
+    testMod.expect(obj.self).toBe('[Circular]');
+    testMod.expect(Array.isArray(obj.bigArr)).toBe(true);
+    testMod.expect((obj.bigArr as unknown[]).length).toBe(6);
+  });
+});
+
+testMod.describe('#266 SpanContext AsyncLocalStorage 因果传递', () => {
+  testMod.test('无接收器时零包装直通，注册后跨 await/Promise.all/setTimeout/Cordis 保持父子因果且抑制态防递归', async () => {
+    spanContext.setSpanSink(null);
+    const passthroughVal = await spanContext.traceFn({
+      anchorKey: 'test/passthrough',
+      sessionId: '',
+      params: { a: 1 },
+      run: async () => 42,
+    });
+    testMod.expect(passthroughVal).toBe(42);
+    testMod.expect(spanContext.getActiveSpan()).toBeUndefined();
+
+    const started: Array<{ readonly spanId: string; readonly parentSpanId: string; readonly anchorKey: string }> = [];
+    const ended: Array<{ readonly spanId: string; readonly status: string }> = [];
+
+    spanContext.setSpanSink({
+      onStart: (inp) => {
+        started.push({
+          spanId: inp.frame.spanId,
+          parentSpanId: inp.frame.parentSpanId,
+          anchorKey: inp.anchorKey,
+        });
+        //M 验证接收器内部已处于 suppressed 态，递归调用 traceFn 不会触发新跨度。
+        void spanContext.traceFn({
+          anchorKey: 'test/should-be-suppressed',
+          sessionId: '',
+          params: {},
+          run: async () => undefined,
+        });
+      },
+      onEnd: (inp) => {
+        ended.push({ spanId: inp.frame.spanId, status: inp.status });
+      },
+    });
+
+    try {
+      const ctx = new cordis.Context();
+      ctx.on('demo/serial' as never, (async () => {
+        await spanContext.traceFn({
+          anchorKey: 'test/cordis-listener',
+          sessionId: 'ses_1',
+          params: {},
+          run: async () => 'ok',
+        });
+      }) as never);
+
+      await spanContext.traceFn({
+        anchorKey: 'test/root',
+        sessionId: 'ses_1',
+        params: { x: 1 },
+        run: async () => {
+          await Promise.all([
+            spanContext.traceFn({
+              anchorKey: 'test/child-a',
+              sessionId: 'ses_1',
+              params: {},
+              run: async () => {
+                await new Promise<void>((resolve) => {
+                  setTimeout(resolve, 5);
+                });
+              },
+            }),
+            ctx.serial('demo/serial' as never),
+          ]);
+        },
+      });
+
+      testMod.expect(started.some((s) => s.anchorKey === 'test/should-be-suppressed')).toBe(false);
+      const rootSpan = started.find((s) => s.anchorKey === 'test/root');
+      const childA = started.find((s) => s.anchorKey === 'test/child-a');
+      const cordisChild = started.find((s) => s.anchorKey === 'test/cordis-listener');
+      testMod.expect(rootSpan).toBeDefined();
+      testMod.expect(childA?.parentSpanId).toBe(rootSpan?.spanId);
+      testMod.expect(cordisChild?.parentSpanId).toBe(rootSpan?.spanId);
+      testMod.expect(ended.length).toBe(started.length);
+    } finally {
+      spanContext.setSpanSink(null);
+    }
+  });
+});
+
+testMod.describe('#266 RustDocScanner 与 Gen_Stack_Doc 静态零漂移验证', () => {
+  testMod.test('Rust 状态机正确处理原始字符串、嵌套块注释、生命周期、impl<T> 与 CRLF', () => {
+    const fixture = [
+      '/// 顶层文档说明',
+      'pub fn top_level<\'a>(s: &\'a str) -> &\'a str {',
+      '    let raw = r#"contains } brace inside raw string"#;',
+      '    /* outer /* nested } comment */ still comment */',
+      '    let ch = \'}\';',
+      '    s',
+      '}',
+      '',
+      'impl<T> GenericBox<T> {',
+      '    fn no_doc_fn(&self) {',
+      '        let _ = "}";',
+      '    }',
+      '}',
+    ].join('\r\n');
+
+    const items = rustScanner.scanRustSource({
+      fileRelPath: 'fixture.rs',
+      sourceText: fixture,
+    });
+    testMod.expect(items.length).toBe(2);
+    testMod.expect(items[0].symbol).toBe('top_level');
+    testMod.expect(items[0].startLine).toBe(2);
+    testMod.expect(items[0].endLine).toBe(7);
+    testMod.expect(items[0].docSummary).toBe('顶层文档说明');
+
+    testMod.expect(items[1].symbol).toBe('GenericBox::no_doc_fn');
+    testMod.expect(items[1].startLine).toBe(10);
+    testMod.expect(items[1].endLine).toBe(12);
+    testMod.expect(items[1].docSummary).toBe('');
+  });
+
+  testMod.test(
+    '真实 supervisor.rs 零漂移断言与 Gen_Stack_Doc 连续生成字节一致',
+    () => {
+      const relPath = 'apps/shell/src-tauri/src/supervisor.rs';
+      const rawLines = fs.readFileSync(path.resolve(REPO_ROOT, relPath), 'utf8').split(/\r?\n/u);
+      const rustItems = rustScanner.scanRustFile(REPO_ROOT, relPath);
+
+      for (const targetFn of ['parse_cli_args', 'watch_loop', 'build_trial_command', 'spawn_backend']) {
+        const found = rustItems.find((item) => item.name === targetFn);
+        testMod.expect(found).toBeDefined();
+        if (found !== undefined) {
+          testMod.expect(rawLines[found.startLine - 1]).toContain(`fn ${targetFn}`);
+          testMod.expect(rawLines[found.endLine - 1].trim().endsWith('}')).toBe(true);
+        }
+      }
+
+      const runA = genStackDoc.generateStackDocSnapshot({ repoRoot: REPO_ROOT });
+      const runB = genStackDoc.generateStackDocSnapshot({ repoRoot: REPO_ROOT });
+      testMod.expect(runA.missingAnchors.length).toBe(0);
+      testMod.expect(runA.invalidTraceFnAnchors.length).toBe(0);
+      testMod.expect(runA.functions.length).toBeGreaterThan(100);
+      testMod.expect(genStackDoc.normalizeBundleForDriftCheck(runA.bundle)).toBe(
+        genStackDoc.normalizeBundleForDriftCheck(runB.bundle),
+      );
+    },
+    20_000,
+  );
+});
+
+testMod.describe('#266 StackDocMerge 确定性合流与 StackDocView 过滤', () => {
+  testMod.test('打乱跨度顺序合流结果完全一致，正确展开多步循环、动态插件与孤儿跨度', () => {
+    const generated = genStackDoc.generateStackDocSnapshot({ repoRoot: REPO_ROOT });
+    const turnTemplate = generated.bundle.chains.find((c) => c.chainId === 'turn') as StackDocChain;
+    const bootTemplate = generated.bundle.chains.find((c) => c.chainId === 'boot') as StackDocChain;
+
+    const spans: RuntimeSpanEvidence[] = [
+      {
+        spanId: 'sp_2',
+        parentSpanId: '',
+        anchorKey: 'gate:session/before-model',
+        source: 'gate_bracket',
+        seq: 20,
+        startedAtMs: 50,
+        durationMs: 12.5,
+        status: 'ok',
+        sessionId: 'ses_demo',
+        stepIndex: 1,
+        blobHash: '',
+        changedKeys: ['/systemCount'],
+      },
+      {
+        spanId: 'sp_1',
+        parentSpanId: '',
+        anchorKey: 'gate:session/before-model',
+        source: 'gate_bracket',
+        seq: 10,
+        startedAtMs: 10,
+        durationMs: 8.2,
+        status: 'ok',
+        sessionId: 'ses_demo',
+        stepIndex: 0,
+        blobHash: '',
+        changedKeys: ['/answer'],
+      },
+      {
+        spanId: 'sp_orphan',
+        parentSpanId: 'sp_1',
+        anchorKey: 'custom/unanchored-fn',
+        source: 'als_span',
+        seq: 11,
+        startedAtMs: 12,
+        durationMs: 2.1,
+        status: 'ok',
+        sessionId: 'ses_demo',
+        stepIndex: 0,
+        blobHash: '',
+        changedKeys: [],
+      },
+    ];
+    const nodeParams: StackDocNodeParams[] = [
+      {
+        spanId: 'sp_1',
+        paramsBefore: { systemCount: 1, answer: { present: false } },
+        paramsAfter: { systemCount: 2, answer: { present: true } },
+      },
+      {
+        spanId: 'sp_2',
+        paramsBefore: { systemCount: 2 },
+        paramsAfter: { systemCount: 3 },
+      },
+    ];
+
+    const mergedA = stackDocMerge.mergeStackDocChain({
+      staticChain: turnTemplate,
+      spans,
+      nodeParams,
+      sessionId: 'ses_demo',
+    });
+    const mergedB = stackDocMerge.mergeStackDocChain({
+      staticChain: turnTemplate,
+      spans: [...spans].reverse(),
+      nodeParams: [...nodeParams].reverse(),
+      sessionId: 'ses_demo',
+    });
+    testMod.expect(JSON.stringify(mergedA)).toBe(JSON.stringify(mergedB));
+    testMod.expect(mergedA.nodes.some((n) => n.instancePath === 'step#0')).toBe(true);
+    testMod.expect(mergedA.nodes.some((n) => n.instancePath === 'step#1')).toBe(true);
+    testMod.expect(mergedA.nodes.some((n) => n.unanchored && n.anchorId === 'custom/unanchored-fn')).toBe(true);
+
+    //M Boot 动态插件列表测试：未观测插件标 not_observed，运行时新增插件标 unanchored。
+    const mergedBoot = stackDocMerge.mergeStackDocChain({
+      staticChain: bootTemplate,
+      spans: [],
+      nodeParams: [],
+      pluginOrder: ['db', 'trace', 'custom-runtime-plugin'],
+      bootArgv: ['src/Main.ts', 'serve', '--port', '30186'],
+    });
+    const customPluginNode = mergedBoot.nodes.find((n) => n.symbol === 'custom-runtime-plugin.apply');
+    testMod.expect(customPluginNode?.unanchored).toBe(true);
+    const notObsNode = mergedBoot.nodes.find(
+      (n) => n.symbol === 'feishu.apply' && n.runtimeEvidence?.status === 'not_observed',
+    );
+    testMod.expect(notObsNode).toBeDefined();
+
+    //M StackDocView 过滤与 overrides 优先级测试
+    const overrides = new Map<string, boolean>([[mergedA.rootIds[0], false]]);
+    const collapsedRows = stackDocView.computeVisibleRows({
+      chain: mergedA,
+      filter: {
+        expandDepth: 5,
+        overrides,
+        onlyChangedParams: false,
+        onlyFourGates: false,
+        onlyCaptured: false,
+        searchQuery: '',
+        stepFilter: 'all',
+      },
+    });
+    testMod.expect(collapsedRows.length).toBe(1);
+
+    const gateRows = stackDocView.computeVisibleRows({
+      chain: mergedA,
+      filter: {
+        expandDepth: 1,
+        overrides: new Map(),
+        onlyChangedParams: false,
+        onlyFourGates: true,
+        onlyCaptured: false,
+        searchQuery: '',
+        stepFilter: 'all',
+      },
+    });
+    testMod.expect(gateRows.some((r) => r.node.execKind === 'gate')).toBe(true);
+    testMod.expect(gateRows[0].node.depth).toBe(0);
+
+    const invalidImport = stackDocView.parseImportedStackDocJson('{"meta":{"schemaVersion":2}}');
+    testMod.expect(invalidImport.ok).toBe(false);
+  });
+});
+
+testMod.describe('#266 StackDocRoutes SEC-01/SEC-03 与真实运行时捕获 E2E', () => {
+  testMod.test('构建产物检查 + 鉴权矩阵 + SEC-03 路径穿越 + 真实会话四关口 Before➔After 捕获', async () => {
+    const tempOutDir = createTempDir('jimu-stackdoc-dist-');
+    const tempDataDir = createTempDir('jimu-stackdoc-data-');
+    const tempDataNoTrace = createTempDir('jimu-stackdoc-notrace-');
+
+    try {
+      //M 1. 构建独立 IIFE 页面并核验零 CDN / 零根绝对路径 / 内联 JSON 转义。
+      const built = await buildStackDoc.buildStackDocApp({ outDir: tempOutDir });
+      const htmlText = fs.readFileSync(path.join(tempOutDir, 'index.html'), 'utf8');
+      testMod.expect(htmlText).toContain('id="stack-doc-static"');
+      testMod.expect(htmlText).toContain(built.jsAsset);
+      testMod.expect(htmlText).not.toContain('src="/assets/');
+      testMod.expect(htmlText).not.toContain('type="module"');
+
+      //M 2. 启动带 db + trace + playground + mock-echo 的完整真实应用。
+      const app = await mainMod.createApp({
+        dataDir: tempDataDir,
+        startHttp: true,
+        host: '127.0.0.1',
+        port: 0,
+        token: 'boss-main-token-08055',
+        plugins: ['db', 'trace', 'playground', 'mock-echo'],
+        configYaml: [
+          'server:',
+          '  host: 127.0.0.1',
+          '  port: 0',
+          '  token: boss-main-token-08055',
+          '  worker_token: worker-relay-token-08055',
+          'plugins:',
+          '  - name: db',
+          '  - name: trace',
+          '  - name: playground',
+          '    config:',
+          `      stackDocDistDir: ${JSON.stringify(tempOutDir)}`,
+          '  - name: mock-echo',
+        ].join('\n'),
+      });
+
+      try {
+        const fastify = app.server?.getFastify();
+        testMod.expect(fastify).toBeDefined();
+        if (fastify === undefined) return;
+
+        //M 2a. 相对 302 跳转（兼容 /v8/stack-doc 子路径反代）
+        const redirectRes = await fastify.inject({
+          method: 'GET',
+          url: '/stack-doc?tab=turn',
+        });
+        testMod.expect(redirectRes.statusCode).toBe(302);
+        testMod.expect(redirectRes.headers.location).toBe('stack-doc/?tab=turn');
+
+        //M 2b. /stack-doc/ 页面携带 no-store 与严格 CSP
+        const indexRes = await fastify.inject({
+          method: 'GET',
+          url: '/stack-doc/',
+        });
+        testMod.expect(indexRes.statusCode).toBe(200);
+        testMod.expect(indexRes.headers['cache-control']).toBe('no-store');
+        testMod.expect(String(indexRes.headers['content-security-policy'])).toContain("frame-ancestors 'none'");
+
+        //M 2c. SEC-03：拒绝编码穿越与非白名单扩展名
+        const travRes = await fastify.inject({
+          method: 'GET',
+          url: '/stack-doc/assets/..%2fstack-doc.static.json',
+        });
+        testMod.expect(travRes.statusCode).toBe(403);
+
+        //M 2d. SEC-01 鉴权矩阵：远端匿名 401、worker_relay 403、guest 403、member 降级 static_only、boss_admin 完整合流
+        const unauthRes = await fastify.inject({
+          method: 'GET',
+          url: '/api/playground/stack-doc?chain=boot',
+          remoteAddress: '10.0.0.8',
+        });
+        testMod.expect(unauthRes.statusCode).toBe(401);
+
+        const workerRes = await fastify.inject({
+          method: 'GET',
+          url: '/api/playground/stack-doc?chain=boot',
+          remoteAddress: '10.0.0.8',
+          headers: { authorization: 'Bearer worker-relay-token-08055' },
+        });
+        testMod.expect(workerRes.statusCode).toBe(403);
+
+        //M 注入可插拔账号会话令牌解析器验证 guest (403) 与 member (200 static_only)
+        app.server?.setSessionTokenResolver((rawToken: string) => {
+          if (rawToken === 'test-guest-token') {
+            return { verified: true, isLocal: false, role: 'guest', reason: 'test_guest' };
+          }
+          if (rawToken === 'test-member-token') {
+            return { verified: true, isLocal: false, role: 'member', reason: 'test_member' };
+          }
+          return undefined;
+        });
+
+        const guestRes = await fastify.inject({
+          method: 'GET',
+          url: '/api/playground/stack-doc?chain=turn',
+          remoteAddress: '10.0.0.8',
+          headers: { authorization: 'Bearer test-guest-token' },
+        });
+        testMod.expect(guestRes.statusCode).toBe(403);
+
+        const memberRes = await fastify.inject({
+          method: 'GET',
+          url: '/api/playground/stack-doc?chain=turn',
+          remoteAddress: '10.0.0.8',
+          headers: { authorization: 'Bearer test-member-token' },
+        });
+        testMod.expect(memberRes.statusCode).toBe(200);
+        const memberBody = memberRes.json<{ readonly ok: boolean; readonly bundle: StackDocBundle }>();
+        testMod.expect(memberBody.ok).toBe(true);
+        testMod.expect(memberBody.bundle.evidenceMode).toBe('static_only');
+        testMod.expect(memberBody.bundle.downgradeReason).toBe('insufficient_role');
+
+        //M 3. 运行一轮真实对话（包含系统提示词注入 + 工具调用四关口），再查 BossAdmin API 验证真实捕获！
+        app.ctx.tools.register({
+          name: 'stackdoc_demo_tool',
+          description: '演示工具',
+          sessionKinds: ['front'],
+          run: async () => 'tool-ok-result',
+        });
+        app.ctx.on('session/before-model', (req) => {
+          req.system.push('injected-system-prompt');
+        });
+
+        const ses = app.ctx.sessions.create({ id: 'ses_e2e_stackdoc', kind: 'front', model: 'mock/echo' });
+        ses.send('请帮我验证调用栈捕获');
+        await ses.run();
+
+        const sessionsRes = await fastify.inject({
+          method: 'GET',
+          url: '/api/playground/stack-doc/sessions?limit=10',
+          remoteAddress: '10.0.0.8',
+          headers: { authorization: 'Bearer boss-main-token-08055' },
+        });
+        testMod.expect(sessionsRes.statusCode).toBe(200);
+        const sessionsBody = sessionsRes.json<{
+          readonly ok: boolean;
+          readonly traceEnabled: boolean;
+          readonly sessions: ReadonlyArray<{ readonly sessionId: string }>;
+        }>();
+        testMod.expect(sessionsBody.traceEnabled).toBe(true);
+        testMod.expect(sessionsBody.sessions.some((s) => s.sessionId === 'ses_e2e_stackdoc')).toBe(true);
+
+        const turnRes = await fastify.inject({
+          method: 'GET',
+          url: '/api/playground/stack-doc?chain=turn&sessionId=ses_e2e_stackdoc',
+          remoteAddress: '10.0.0.8',
+          headers: { authorization: 'Bearer boss-main-token-08055' },
+        });
+        testMod.expect(turnRes.statusCode).toBe(200);
+        const turnBody = turnRes.json<{ readonly ok: boolean; readonly bundle: StackDocBundle }>();
+        testMod.expect(turnBody.ok).toBe(true);
+        testMod.expect(turnBody.bundle.evidenceMode).toBe('runtime_merged');
+
+        const turnChain = turnBody.bundle.chains.find((c) => c.chainId === 'turn');
+        testMod.expect(turnChain).toBeDefined();
+        testMod.expect(turnChain?.runtimeSpanCount).toBeGreaterThan(0);
+
+        const beforeModelNode = turnChain?.nodes.find(
+          (n) => n.eventName === 'session/before-model' && n.runtimeEvidence !== null,
+        );
+        testMod.expect(beforeModelNode).toBeDefined();
+        testMod.expect(beforeModelNode?.evidenceSource).toBe('hybrid_merged');
+        testMod.expect(beforeModelNode?.runtimeEvidence?.durationMs).toBeGreaterThanOrEqual(0);
+        testMod.expect(beforeModelNode?.paramDiff.length).toBeGreaterThan(0);
+
+        //M 严守 SEC-02：运行时投影绝不复制用户原始对话原文。
+        testMod.expect(JSON.stringify(turnBody.bundle)).not.toContain('请帮我验证调用栈捕获');
+      } finally {
+        await app.close();
+      }
+
+      //M 4. 验证 trace 插件未启用时自动降级 trace_disabled（零跨插件崩溃）。
+      const appNoTrace = await mainMod.createApp({
+        dataDir: tempDataNoTrace,
+        startHttp: true,
+        host: '127.0.0.1',
+        port: 0,
+        plugins: ['playground'],
+        configYaml: [
+          'server:',
+          '  host: 127.0.0.1',
+          '  port: 0',
+          'plugins:',
+          '  - name: playground',
+          '    config:',
+          `      stackDocDistDir: ${JSON.stringify(tempOutDir)}`,
+        ].join('\n'),
+      });
+      try {
+        const fastify = appNoTrace.server?.getFastify();
+        testMod.expect(fastify).toBeDefined();
+        if (fastify === undefined) return;
+
+        const bootRes = await fastify.inject({
+          method: 'GET',
+          url: '/api/playground/stack-doc?chain=boot',
+        });
+        testMod.expect(bootRes.statusCode).toBe(200);
+        const body = bootRes.json<{ readonly ok: boolean; readonly bundle: StackDocBundle }>();
+        testMod.expect(body.bundle.evidenceMode).toBe('static_only');
+        testMod.expect(body.bundle.downgradeReason).toBe('trace_disabled');
+      } finally {
+        await appNoTrace.close();
+      }
+    } finally {
+      fs.rmSync(tempOutDir, { recursive: true, force: true });
+      fs.rmSync(tempDataDir, { recursive: true, force: true });
+      fs.rmSync(tempDataNoTrace, { recursive: true, force: true });
+    }
+  });
+});

@@ -14,9 +14,11 @@ import * as payloadDiffMod from './PayloadDiff.ts';
 import type { ComputePayloadDiffInput, PayloadDiffResult } from './PayloadDiff.ts';
 import * as xrayMod from './PluginsXray.ts';
 import type { PluginsXraySnapshot } from './PluginsXray.ts';
+import * as stackDocRoutes from './StackDocRoutes.ts';
 
 export * from './PayloadDiff.ts';
 export * from './PluginsXray.ts';
+export * from './StackDocRoutes.ts';
 
 declare module 'cordis' {
   interface Context {
@@ -57,11 +59,20 @@ export const contract = {
     tables: [],
     sessionMetaKeys: [],
     spawnsSessions: [],
-    events: [],
+    events: ['stackdoc/collect'],
     services: ['playground'],
   },
   exits: {
-    routes: ['GET /api/playground/plugins-xray', 'POST /api/playground/payload-diff'],
+    routes: [
+      'GET /api/playground/plugins-xray',
+      'POST /api/playground/payload-diff',
+      'GET /stack-doc',
+      'GET /stack-doc/',
+      'GET /stack-doc/index.html',
+      'GET /stack-doc/assets/*',
+      'GET /api/playground/stack-doc',
+      'GET /api/playground/stack-doc/sessions',
+    ],
     tools: [],
     gates: [],
     lifecycle: 'restart-only',
@@ -95,13 +106,18 @@ function assertPlaygroundAccessAllowed(rawAuth: security.AuthContext): void {
  */
 export class PlaygroundService extends cordis.Service {
   private mountedServer: JimuHttpServer | undefined;    /** 已挂接的 Fastify HTTP 服务实例 */
+  private readonly stackDocDistDir?: string;            /** 可选覆盖 dist/stack-doc 产物目录 */
 
   /**
    * 构造 Playground 联调诊断服务并订阅 http/register 挂载安全 API 路由。
    * @param ctx Cordis 上下文句柄。
+   * @param rawConfig 可选插件配置对象（支持测试覆盖 stackDocDistDir）。
    */
-  constructor(ctx: cordis.Context) {
+  constructor(ctx: cordis.Context, rawConfig?: unknown) {
     super(ctx, 'playground');
+    if (checks.isRecord(rawConfig) && typeof rawConfig.stackDocDistDir === 'string') {
+      this.stackDocDistDir = rawConfig.stackDocDistDir;
+    }
     ctx.on('http/register', (server: JimuHttpServer) => {
       this.mountedServer = server;
       this.registerRoutes(server);
@@ -190,6 +206,13 @@ export class PlaygroundService extends cordis.Service {
         ...diffResult,
       });
     });
+
+    //M 3. 挂载 #266 独立实验调用栈文档页面与运行时合流诊断路由（零跨插件导入）。
+    stackDocRoutes.registerStackDocRoutes({
+      ctx: this.ctx,
+      server,
+      stackDocDistDir: this.stackDocDistDir,
+    });
   }
 }
 
@@ -200,7 +223,7 @@ export class PlaygroundService extends cordis.Service {
 export function mountPlayground(input: MountPlaygroundInput): void {
   if (input.ctx.get('playground') !== undefined) return;
 
-  new PlaygroundService(input.ctx);
+  new PlaygroundService(input.ctx, input.rawConfig);
 }
 
 /**

@@ -19,6 +19,8 @@
     "typecheck:web": "node node_modules/typescript/bin/tsc --noEmit -p web/tsconfig.web.json",
     "build": "bun scripts/Build.ts",
     "build:web": "bun web/Build_Web.ts",
+    "gen:stack-doc": "bun scripts/Gen_Stack_Doc.ts",
+    "build:stack-doc": "bun apps/stack-doc/Build_Stack_Doc.ts",
     "db:migrate": "bun scripts/Db_Migrate.ts",
     "test:rules": "bun test ztools/eslint-plugin-jimubots/Plugin.test.ts",
     "test:stage0": "bun test tests/Stage0.test.ts",

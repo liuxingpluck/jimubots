@@ -20,6 +20,7 @@ import type { PluginContract } from '../Contract.ts';
 import * as archSnapshot from './ArchSnapshot.ts';
 import * as schema from './Schema.ts';
 import type { ContextBlobRow, TraceEventRow } from './Schema.ts';
+import * as stackSpansMod from './StackSpans.ts';
 
 export {
   ARCH_REDACTED_VALUE,
@@ -81,7 +82,7 @@ export const contract = {
     configKeys: ['config.raw.trace', 'config.db.file', 'plugins[trace].recordMode'],
     envVars: [],
     tables: ['trace_events', 'context_blobs', 'sessions'],
-    events: ['config/reloaded', 'http/register', 'ready', 'internal/dispatch', 'trace/record'],
+    events: ['config/reloaded', 'http/register', 'ready', 'internal/dispatch', 'trace/record', 'stackdoc/collect'],
   },
   writes: {
     tables: ['trace_events', 'context_blobs'],
@@ -1196,6 +1197,7 @@ export class TraceService extends cordis.Service {
   private readonly sessionTraceEnabledCache = new Map<string, boolean>();             /** 持久开关缓存 */
   private readonly mountedServers = new WeakSet<JimuHttpServer>();                    /** 已挂服务集合 */
   private readonly archSnapshots: archSnapshot.ArchSnapshotCollector;                 /** 架构快照采集器 */
+  private readonly stackSpans: stackSpansMod.StackSpanCollector;                      /** 调用栈跨度采集器 */
   private listenersAttached = false;                                                  /** 旁听已挂载 */
   private inDispatchHook = false;                                                     /** 防重入守卫 */
   private disposed = false;                                                           /** 服务已卸载 */
@@ -1209,6 +1211,7 @@ export class TraceService extends cordis.Service {
     super(ctx, 'trace');
     this.recordMode = recordMode;
     this.archSnapshots = new archSnapshot.ArchSnapshotCollector(ctx, () => this.recordMode);
+    this.stackSpans = new stackSpansMod.StackSpanCollector(ctx);
     ctx.on('config/reloaded', (nextCfg: checks.JimuConfig) => {
       const tracePluginCfg = nextCfg.plugins.find((entry) => entry.name === 'trace')?.config;
       this.recordMode = resolveTraceRecordMode(tracePluginCfg, nextCfg.raw);
@@ -1227,6 +1230,14 @@ export class TraceService extends cordis.Service {
         this.disposed = true;
       };
     });
+  }
+
+  /**
+   * 暴露调用栈跨度采集器（供运行期诊断与单元测试读取活跃会话摘要）。
+   * @returns 当前绑定的 StackSpanCollector 实例。
+   */
+  getStackSpanCollector(): stackSpansMod.StackSpanCollector {
+    return this.stackSpans;
   }
 
   /**
@@ -2211,7 +2222,15 @@ export class TraceService extends cordis.Service {
     this.ctx.on('internal/dispatch', (mode, event, args: unknown[]) => {
       if (this.disposed || this.inDispatchHook) return;
       if (typeof event !== 'string') return;
-      if (event === 'trace' || event.startsWith('trace/') || event.startsWith('internal/')) return;
+
+      if (
+        event === 'trace'
+        || event.startsWith('trace/')
+        || event.startsWith('internal/')
+        || event.startsWith('stackdoc/')
+      ) {
+        return;
+      }
 
       this.inDispatchHook = true;
       try {

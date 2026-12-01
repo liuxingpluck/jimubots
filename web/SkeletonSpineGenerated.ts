@@ -687,9 +687,29 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/index.ts",
           "fileShortName": "index.ts",
           "eventName": "http/register",
-          "line": 1216,
+          "line": 1219,
           "prepend": false,
           "roleSummary": "挂载事件轨迹查询与架构运行快照接口"
+        },
+        {
+          "pluginName": "trace",
+          "pluginTier": "canonical",
+          "fileRelPath": "src/plugins/trace/StackSpans.ts",
+          "fileShortName": "StackSpans.ts",
+          "eventName": "http/register",
+          "line": 239,
+          "prepend": true,
+          "roleSummary": "向 Fastify HTTP 实例注册插件业务路由"
+        },
+        {
+          "pluginName": "trace",
+          "pluginTier": "canonical",
+          "fileRelPath": "src/plugins/trace/StackSpans.ts",
+          "fileShortName": "StackSpans.ts",
+          "eventName": "http/register",
+          "line": 247,
+          "prepend": false,
+          "roleSummary": "向 Fastify HTTP 实例注册插件业务路由"
         },
         {
           "pluginName": "web-api",
@@ -727,7 +747,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/playground/index.ts",
           "fileShortName": "index.ts",
           "eventName": "http/register",
-          "line": 105,
+          "line": 121,
           "prepend": false,
           "roleSummary": "挂载插件诊断与载荷联调观测路由"
         }
@@ -851,9 +871,19 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/index.ts",
           "fileShortName": "index.ts",
           "eventName": "ready",
-          "line": 1220,
+          "line": 1223,
           "prepend": false,
           "roleSummary": "完成启动阶段轨迹建档并启动定时清理"
+        },
+        {
+          "pluginName": "trace",
+          "pluginTier": "canonical",
+          "fileRelPath": "src/plugins/trace/StackSpans.ts",
+          "fileShortName": "StackSpans.ts",
+          "eventName": "ready",
+          "line": 278,
+          "prepend": false,
+          "roleSummary": "响应系统就绪信号完成工具注册或后台启动"
         },
         {
           "pluginName": "web-api",
@@ -975,7 +1005,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/index.ts",
           "fileShortName": "index.ts",
           "eventName": "config/reloaded",
-          "line": 1212,
+          "line": 1215,
           "prepend": false,
           "roleSummary": "热切换全链路事件记录模式与采样策略"
         },
@@ -1054,6 +1084,26 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "roleSummary": "向蜂群成员会话注入协同任务与上下文提示"
         },
         {
+          "pluginName": "trace",
+          "pluginTier": "canonical",
+          "fileRelPath": "src/plugins/trace/StackSpans.ts",
+          "fileShortName": "StackSpans.ts",
+          "eventName": "session/before-model",
+          "line": 506,
+          "prepend": true,
+          "roleSummary": "在模型调用前参与请求改写或推理响应"
+        },
+        {
+          "pluginName": "trace",
+          "pluginTier": "canonical",
+          "fileRelPath": "src/plugins/trace/StackSpans.ts",
+          "fileShortName": "StackSpans.ts",
+          "eventName": "session/before-model",
+          "line": 533,
+          "prepend": false,
+          "roleSummary": "在模型调用前参与请求改写或推理响应"
+        },
+        {
           "pluginName": "mock-echo",
           "pluginTier": "test",
           "fileRelPath": "src/plugins/mock-echo/index.ts",
@@ -1069,7 +1119,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "trace",
           "fileRelPath": "src/plugins/trace/index.ts",
           "fileShortName": "index.ts",
-          "line": 2211,
+          "line": 2222,
           "roleSummary": "经 internal/dispatch 旁路全量采集四关口与消息事件轨迹快照"
         },
         {
@@ -1103,6 +1153,26 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "roleSummary": "拦截访客工具调用并校验对话思考强度上限"
         },
         {
+          "pluginName": "trace",
+          "pluginTier": "canonical",
+          "fileRelPath": "src/plugins/trace/StackSpans.ts",
+          "fileShortName": "StackSpans.ts",
+          "eventName": "session/after-model",
+          "line": 547,
+          "prepend": true,
+          "roleSummary": "在模型返回后执行回答审查与约束校验"
+        },
+        {
+          "pluginName": "trace",
+          "pluginTier": "canonical",
+          "fileRelPath": "src/plugins/trace/StackSpans.ts",
+          "fileShortName": "StackSpans.ts",
+          "eventName": "session/after-model",
+          "line": 564,
+          "prepend": false,
+          "roleSummary": "在模型返回后执行回答审查与约束校验"
+        },
+        {
           "pluginName": "mock-echo",
           "pluginTier": "test",
           "fileRelPath": "src/plugins/mock-echo/index.ts",
@@ -1118,7 +1188,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "trace",
           "fileRelPath": "src/plugins/trace/index.ts",
           "fileShortName": "index.ts",
-          "line": 2211,
+          "line": 2222,
           "roleSummary": "经 internal/dispatch 旁路全量采集四关口与消息事件轨迹快照"
         },
         {
@@ -1162,6 +1232,26 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "roleSummary": "在结果整理轮次禁止再次派发子会话以防死循环"
         },
         {
+          "pluginName": "trace",
+          "pluginTier": "canonical",
+          "fileRelPath": "src/plugins/trace/StackSpans.ts",
+          "fileShortName": "StackSpans.ts",
+          "eventName": "session/before-tool",
+          "line": 578,
+          "prepend": true,
+          "roleSummary": "在工具执行前参与权限与安全拦截审查"
+        },
+        {
+          "pluginName": "trace",
+          "pluginTier": "canonical",
+          "fileRelPath": "src/plugins/trace/StackSpans.ts",
+          "fileShortName": "StackSpans.ts",
+          "eventName": "session/before-tool",
+          "line": 606,
+          "prepend": false,
+          "roleSummary": "在工具执行前参与权限与安全拦截审查"
+        },
+        {
           "pluginName": "mock-echo",
           "pluginTier": "test",
           "fileRelPath": "src/plugins/mock-echo/index.ts",
@@ -1177,7 +1267,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "trace",
           "fileRelPath": "src/plugins/trace/index.ts",
           "fileShortName": "index.ts",
-          "line": 2211,
+          "line": 2222,
           "roleSummary": "经 internal/dispatch 旁路全量采集四关口与消息事件轨迹快照"
         },
         {
@@ -1201,6 +1291,26 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
       "summary": "工具产出结果入历史前串行审查：可改写/脱敏 toolDone.outcome 或写入 stop 终止后续推理。",
       "listeners": [
         {
+          "pluginName": "trace",
+          "pluginTier": "canonical",
+          "fileRelPath": "src/plugins/trace/StackSpans.ts",
+          "fileShortName": "StackSpans.ts",
+          "eventName": "session/after-tool",
+          "line": 624,
+          "prepend": true,
+          "roleSummary": "在工具产出入历史前审查或改写输出结果"
+        },
+        {
+          "pluginName": "trace",
+          "pluginTier": "canonical",
+          "fileRelPath": "src/plugins/trace/StackSpans.ts",
+          "fileShortName": "StackSpans.ts",
+          "eventName": "session/after-tool",
+          "line": 647,
+          "prepend": false,
+          "roleSummary": "在工具产出入历史前审查或改写输出结果"
+        },
+        {
           "pluginName": "mock-echo",
           "pluginTier": "test",
           "fileRelPath": "src/plugins/mock-echo/index.ts",
@@ -1216,7 +1326,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "trace",
           "fileRelPath": "src/plugins/trace/index.ts",
           "fileShortName": "index.ts",
-          "line": 2211,
+          "line": 2222,
           "roleSummary": "经 internal/dispatch 旁路全量采集四关口与消息事件轨迹快照"
         },
         {
@@ -1238,13 +1348,24 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
       "emitterFileRelPath": "src/Sessions.ts",
       "emitLine": 242,
       "summary": "每当 user / assistant / toolResult 消息写入历史时异步广播，不可拦截。",
-      "listeners": [],
+      "listeners": [
+        {
+          "pluginName": "trace",
+          "pluginTier": "canonical",
+          "fileRelPath": "src/plugins/trace/StackSpans.ts",
+          "fileShortName": "StackSpans.ts",
+          "eventName": "session/new-message",
+          "line": 453,
+          "prepend": false,
+          "roleSummary": "监听会话新增消息事件执行旁路处理"
+        }
+      ],
       "dispatchObservers": [
         {
           "pluginName": "trace",
           "fileRelPath": "src/plugins/trace/index.ts",
           "fileShortName": "index.ts",
-          "line": 2211,
+          "line": 2222,
           "roleSummary": "经 internal/dispatch 旁路全量采集四关口与消息事件轨迹快照"
         },
         {
@@ -1278,6 +1399,16 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "roleSummary": "监听成员会话终态并推进蜂群汇总流转"
         },
         {
+          "pluginName": "trace",
+          "pluginTier": "canonical",
+          "fileRelPath": "src/plugins/trace/StackSpans.ts",
+          "fileShortName": "StackSpans.ts",
+          "eventName": "session/change",
+          "line": 404,
+          "prepend": false,
+          "roleSummary": "监听会话状态切换事件同步外部状态"
+        },
+        {
           "pluginName": "web-api",
           "pluginTier": "canonical",
           "fileRelPath": "src/plugins/web-api/index.ts",
@@ -1293,7 +1424,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "trace",
           "fileRelPath": "src/plugins/trace/index.ts",
           "fileShortName": "index.ts",
-          "line": 2211,
+          "line": 2222,
           "roleSummary": "经 internal/dispatch 旁路全量采集四关口与消息事件轨迹快照"
         }
       ]

@@ -1,0 +1,458 @@
+/**
+ * JimuBots #266 独立实验调用栈文档页面与运行时合流 API 路由（src/plugins/playground/StackDocRoutes.ts）：
+ * 1. 同源挂载 `/stack-doc`（RFC 3986 相对 302）、`/stack-doc/`（no-store + 严格 CSP）与 `/stack-doc/assets/*`（SEC-03 校验链）；
+ * 2. 提供 `GET /api/playground/stack-doc` 与 `GET /api/playground/stack-doc/sessions` 受 SEC-01 保护的只读诊断接口；
+ * 3. 通过 `ctx.serial('stackdoc/collect', req)` 事件桥从 `trace` 采集运行时跨度（零跨插件导入），`trace` 关闭时自动降级 `static_only`。
+ */
+import * as fsSync from 'node:fs';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import type * as cordis from 'cordis';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { JimuHttpServer } from '../../Server.ts';
+import type {
+  StackDocBundle,
+  StackDocChain,
+  StackDocChainId,
+  StackDocCollectRequest,
+} from '../../types/StackDoc.ts';
+import * as security from '../../utils/Security.ts';
+import * as stackDocMerge from '../../utils/StackDocMerge.ts';
+
+/** 注册 StackDoc 路由的单对象入参（遵循 `#783`）。 */
+export interface RegisterStackDocRoutesInput {
+  readonly ctx: cordis.Context;         /** Cordis 上下文句柄 */
+  readonly server: JimuHttpServer;      /** Fastify 5 HTTP 服务实例 */
+  readonly stackDocDistDir?: string;    /** 可选显式覆盖 dist/stack-doc 产物目录（测试用） */
+}
+
+/** `/stack-doc/` 页面严格 CSP 响应头（内联 application/json 脚本不被执行，不受阻拦）。 */
+export const STACK_DOC_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self'; "
+  + "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'";
+
+/** API 响应体字节硬上限（2 MiB）。 */
+const MAX_API_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+/** 合法 `sessionId` 格式白名单正则。 */
+const VALID_SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/u;
+
+/** `/stack-doc/assets/*` 允许的静态资源扩展名白名单（SEC-03）。 */
+const ALLOWED_ASSET_EXTS = new Set<string>(['.js', '.css', '.svg', '.woff2']);
+
+/** 允许扩展名到 MIME 类型映射。 */
+const ASSET_MIME_MAP: Readonly<Record<string, string>> = {
+  '.js': 'application/javascript; charset=utf-8',    /** IIFE 打包脚本 */
+  '.css': 'text/css; charset=utf-8',                 /** 样式表 */
+  '.svg': 'image/svg+xml',                           /** 矢量图标 */
+  '.woff2': 'font/woff2',                            /** Web 字体 */
+};
+
+/** 静态资产路径编码穿越预检正则（拦 `%00`/`%2e`/`%2f`/`%5c`）。 */
+const FORBIDDEN_ASSET_ENCODINGS_RE = /%(?:00|2e|2f|5c)/iu;
+
+/**
+ * 解析 `dist/stack-doc` 产物目录（同时兼容单文件二进制同级 `stack-doc/` 与源码开发态 `dist/stack-doc/`）。
+ * @param customDir 可选测试覆盖目录。
+ * @returns 包含 `index.html` 或 `stack-doc.static.json` 的目录绝对路径；未找到返回 null。
+ */
+export function resolveStackDocDistDir(customDir?: string): string | null {
+  if (customDir !== undefined && customDir.trim().length > 0) {
+    const resolved = path.resolve(customDir);
+    if (
+      fsSync.existsSync(path.join(resolved, 'index.html'))
+      || fsSync.existsSync(path.join(resolved, 'stack-doc.static.json'))
+    ) {
+      return resolved;
+    }
+    return null;
+  }
+
+  const candidates = [
+    path.resolve(path.dirname(process.execPath), 'stack-doc'),
+    path.resolve(process.cwd(), 'dist', 'stack-doc'),
+    path.resolve(import.meta.dirname, '..', '..', '..', 'dist', 'stack-doc'),
+  ];
+  for (const dir of candidates) {
+    if (
+      fsSync.existsSync(path.join(dir, 'index.html'))
+      || fsSync.existsSync(path.join(dir, 'stack-doc.static.json'))
+    ) {
+      return dir;
+    }
+  }
+  return null;
+}
+
+/**
+ * 提取请求 URL 的查询串后缀（含前导 `?`；无则返回空串）。
+ * @param rawUrl 原始请求 URL。
+ * @returns 查询串或空串。
+ */
+function getQuerySuffix(rawUrl: string): string {
+  const idx = rawUrl.indexOf('?');
+  if (idx < 0) return '';
+
+  return rawUrl.slice(idx);
+}
+
+/**
+ * 校验并按 SEC-03 发送 `/stack-doc/assets/*` 下的静态资产文件。
+ * @param distDir `dist/stack-doc` 根目录。
+ * @param rawWildcard Fastify 捕获的通配相对路径。
+ * @param reply Fastify 响应对象。
+ */
+async function serveStackDocAsset(distDir: string, rawWildcard: string, reply: FastifyReply): Promise<void> {
+  if (rawWildcard.length === 0 || rawWildcard.includes('\0') || FORBIDDEN_ASSET_ENCODINGS_RE.test(rawWildcard)) {
+    await reply.code(403).send({ ok: false, error: { code: 'SEC-03', message: '非法静态资源路径' } });
+    return;
+  }
+
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(rawWildcard);
+  } catch {
+    await reply.code(403).send({ ok: false, error: { code: 'SEC-03', message: '非法 URL 编码路径' } });
+    return;
+  }
+  if (decodedPath.includes('\0') || decodedPath.includes('..') || decodedPath.includes('\\')) {
+    await reply.code(403).send({ ok: false, error: { code: 'SEC-03', message: '禁止路径穿越或非法字符' } });
+    return;
+  }
+
+  const assetsBaseDir = path.join(distDir, 'assets');
+  if (!fsSync.existsSync(assetsBaseDir)) {
+    await reply.code(404).send({ ok: false, error: { code: 'NOT_FOUND', message: '静态资源目录不存在' } });
+    return;
+  }
+
+  let safePath: string;
+  try {
+    safePath = security.resolveSafeWorkspacePath(assetsBaseDir, decodedPath);
+  } catch (err: unknown) {
+    if (err instanceof security.SecurityError && err.statusCode === 404) {
+      await reply.code(404).send({ ok: false, error: { code: 'NOT_FOUND', message: '静态资源不存在' } });
+      return;
+    }
+    await reply.code(403).send({ ok: false, error: { code: 'SEC-03', message: '静态资源路径越界' } });
+    return;
+  }
+
+  const realBase = await fs.realpath(assetsBaseDir);
+  const realTarget = await fs.realpath(safePath);
+  let prefix = `${realBase}${path.sep}`;
+  if (realBase.endsWith(path.sep)) {
+    prefix = realBase;
+  }
+  if (!realTarget.startsWith(prefix)) {
+    await reply.code(403).send({ ok: false, error: { code: 'SEC-03', message: '符号链接越界已拦截' } });
+    return;
+  }
+
+  const ext = path.extname(realTarget).toLowerCase();
+  if (!ALLOWED_ASSET_EXTS.has(ext)) {
+    await reply.code(403).send({ ok: false, error: { code: 'SEC-03', message: '不允许的静态资源扩展名' } });
+    return;
+  }
+
+  const stat = await fs.stat(realTarget);
+  if (!stat.isFile()) {
+    await reply.code(404).send({ ok: false, error: { code: 'NOT_FOUND', message: '目标非普通文件' } });
+    return;
+  }
+
+  const content = await fs.readFile(realTarget);
+  void reply.header('content-type', ASSET_MIME_MAP[ext] ?? 'application/octet-stream');
+  void reply.header('cache-control', 'public, max-age=31536000, immutable');
+  void reply.header('x-content-type-options', 'nosniff');
+  await reply.code(200).send(content);
+}
+
+/**
+ * 安全读取磁盘上的 `stack-doc.static.json` 静态数据包。
+ * @param distDir `dist/stack-doc` 根目录。
+ * @returns 解析后的 `StackDocBundle`；缺失或损坏返回 null。
+ */
+async function readStaticBundle(distDir: string): Promise<StackDocBundle | null> {
+  try {
+    const safeFile = security.resolveSafeWorkspacePath(distDir, 'stack-doc.static.json');
+    const text = await fs.readFile(safeFile, 'utf8');
+    const parsed = JSON.parse(text) as StackDocBundle;
+    if (parsed.meta?.schemaVersion !== 1 || !Array.isArray(parsed.chains)) return null;
+
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 当合流后数据包序列化体积超过 2 MiB 时，自动裁减非静态节点并在 `meta.warnings` 中说明。
+ * @param bundle 待发送的数据包。
+ * @returns 控制在 2 MiB 以内的数据包。
+ */
+function enforceBundleSizeCap(bundle: StackDocBundle): StackDocBundle {
+  const rawPayload = JSON.stringify({ ok: true, bundle });
+  if (Buffer.byteLength(rawPayload, 'utf8') <= MAX_API_RESPONSE_BYTES) return bundle;
+
+  const trimmedChains: StackDocChain[] = bundle.chains.map((chain) => {
+    const trimmedNodes = chain.nodes.slice(0, 600).map((node) => ({
+      ...node,
+      paramsBefore: null,
+      paramsAfter: null,
+      paramDiff: node.paramDiff.slice(0, 8),
+    }));
+    return {
+      ...chain,
+      nodes: trimmedNodes,
+    };
+  });
+
+  return {
+    ...bundle,
+    meta: {
+      ...bundle.meta,
+      warnings: [
+        ...bundle.meta.warnings,
+        '响应体超过 2 MiB 上限，已自动裁剪部分运行时参数快照以保护内存',
+      ],
+    },
+    chains: trimmedChains,
+  };
+}
+
+/**
+ * 校验 `/api/playground/stack-doc` 访问身份（401 未登录；403 guest / worker_relay；返回是否为 BossAdmin）。
+ * @param auth 请求鉴权上下文。
+ * @returns 是否具备 BossAdmin 权限。
+ */
+function verifyStackDocApiAccess(auth: security.AuthContext): boolean {
+  security.requireVerified(auth);
+  if (auth.role === 'guest' || auth.role === 'worker_relay') {
+    throw new security.SecurityError('SEC-01', 403, '当前角色无权访问调用栈诊断接口');
+  }
+  return auth.role === 'boss_admin';
+}
+
+/**
+ * 向 Fastify 5 服务挂载 `/stack-doc` 页面与 `/api/playground/stack-doc*` 运行时合流诊断接口。
+ * @param input Cordis 上下文、HTTP 服务实例与可选产物目录覆盖。
+ */
+export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void {
+  const { ctx, server, stackDocDistDir } = input;
+  const app = server.getFastify();
+
+  //M 1. GET /stack-doc：RFC 3986 相对 302 跳转（兼容 /v8/stack-doc -> /v8/stack-doc/）。
+  app.get('/stack-doc', async (req: FastifyRequest, reply: FastifyReply) => {
+    const querySuffix = getQuerySuffix(req.url);
+    if (/[\r\n\0]/u.test(querySuffix)) {
+      await reply.code(400).send({ ok: false, error: { code: 'BAD_INPUT', message: '非法查询串' } });
+      return;
+    }
+    await reply.redirect(`stack-doc/${querySuffix}`, 302);
+  });
+
+  //M 2. GET /stack-doc/ 与 /stack-doc/index.html：返回内联静态 JSON 的独立实验页面。
+  const serveIndex = async (_req: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const distDir = resolveStackDocDistDir(stackDocDistDir);
+    if (distDir === null) {
+      await reply.code(503).send({
+        ok: false,
+        error: {
+          code: 'STACK_DOC_NOT_BUILT',
+          message: 'dist/stack-doc/index.html 尚未构建，请运行 bun run build:stack-doc',
+        },
+      });
+      return;
+    }
+    let safeIndex: string;
+    try {
+      safeIndex = security.resolveSafeWorkspacePath(distDir, 'index.html');
+    } catch {
+      await reply.code(404).send({ ok: false, error: { code: 'NOT_FOUND', message: '缺少 index.html' } });
+      return;
+    }
+    const html = await fs.readFile(safeIndex);
+    void reply.header('content-type', 'text/html; charset=utf-8');
+    void reply.header('cache-control', 'no-store');
+    void reply.header('content-security-policy', STACK_DOC_CSP);
+    void reply.header('x-content-type-options', 'nosniff');
+    await reply.code(200).send(html);
+  };
+
+  app.get('/stack-doc/', serveIndex);
+  app.get('/stack-doc/index.html', serveIndex);
+
+  //M 3. GET /stack-doc/assets/*：SEC-03 严格路径边界、realpath 与扩展名白名单。
+  app.get('/stack-doc/assets/*', async (req: FastifyRequest, reply: FastifyReply) => {
+    const distDir = resolveStackDocDistDir(stackDocDistDir);
+    if (distDir === null) {
+      await reply.code(404).send({ ok: false, error: { code: 'STACK_DOC_NOT_BUILT', message: '产物目录不存在' } });
+      return;
+    }
+    const params = req.params as { '*'?: string };
+    const wildcard = params['*'] ?? '';
+    await serveStackDocAsset(distDir, wildcard, reply);
+  });
+
+  //M 4. GET /api/playground/stack-doc?chain=boot|turn&sessionId=<id>&maxSteps=<n>
+  app.get('/api/playground/stack-doc', async (req: FastifyRequest, reply: FastifyReply) => {
+    const auth = server.getRequestAuth(req);
+    const isBossAdmin = verifyStackDocApiAccess(auth);
+    void reply.header('cache-control', 'no-store');
+
+    const query = (req.query ?? {}) as Record<string, unknown>;
+    const rawChain = query.chain;
+    if (rawChain !== 'boot' && rawChain !== 'turn') {
+      await reply.code(400).send({
+        ok: false,
+        error: { code: 'BAD_INPUT', message: '参数 chain 必填且仅允许 boot 或 turn' },
+      });
+      return;
+    }
+    const chainId: StackDocChainId = rawChain;
+
+    let sessionId = '';
+    if (query.sessionId !== undefined && query.sessionId !== '') {
+      if (typeof query.sessionId !== 'string' || !VALID_SESSION_ID_RE.test(query.sessionId)) {
+        await reply.code(400).send({
+          ok: false,
+          error: { code: 'BAD_INPUT', message: '参数 sessionId 格式非法（仅允许 1~128 位字母/数字/_/-）' },
+        });
+        return;
+      }
+      sessionId = query.sessionId;
+    }
+
+    let maxSteps: number | undefined;
+    if (query.maxSteps !== undefined && query.maxSteps !== '') {
+      const parsedSteps = Number(query.maxSteps);
+      if (!Number.isSafeInteger(parsedSteps) || parsedSteps < 1 || parsedSteps > 9999) {
+        await reply.code(400).send({
+          ok: false,
+          error: { code: 'BAD_INPUT', message: '参数 maxSteps 必须为 1~9999 的整数' },
+        });
+        return;
+      }
+      maxSteps = parsedSteps;
+    }
+
+    const distDir = resolveStackDocDistDir(stackDocDistDir);
+    if (distDir === null) {
+      await reply.code(503).send({
+        ok: false,
+        error: { code: 'STACK_DOC_NOT_BUILT', message: '静态调用栈快照未构建' },
+      });
+      return;
+    }
+    const staticBundle = await readStaticBundle(distDir);
+    if (staticBundle === null) {
+      await reply.code(503).send({
+        ok: false,
+        error: { code: 'STATIC_BUNDLE_INVALID', message: '无法读取或解析 stack-doc.static.json' },
+      });
+      return;
+    }
+
+    //G 非 BossAdmin 已核验用户安全降级为纯静态 AST 视图，绝不暴露运行时跨度与参数。
+    if (!isBossAdmin) {
+      const staticOnlyBundle: StackDocBundle = {
+        ...staticBundle,
+        evidenceMode: 'static_only',
+        downgradeReason: 'insufficient_role',
+      };
+      await reply.code(200).send({ ok: true, bundle: staticOnlyBundle });
+      return;
+    }
+
+    const collectReq: StackDocCollectRequest = {
+      chainId,
+      sessionId,
+      maxSpans: 1024,
+      spans: [],
+      nodeParams: [],
+      pluginOrder: [],
+      recentSessions: [],
+      responded: false,
+    };
+    await ctx.serial('stackdoc/collect', collectReq);
+
+    if (!collectReq.responded) {
+      const downgraded: StackDocBundle = {
+        ...staticBundle,
+        evidenceMode: 'static_only',
+        downgradeReason: 'trace_disabled',
+      };
+      await reply.code(200).send({ ok: true, bundle: downgraded });
+      return;
+    }
+
+    let resolvedSessionId = sessionId;
+    if (chainId === 'turn' && resolvedSessionId.length === 0 && collectReq.recentSessions.length > 0) {
+      resolvedSessionId = collectReq.recentSessions[0].sessionId;
+    }
+
+    const mergedChains: StackDocChain[] = staticBundle.chains.map((chain) => {
+      if (chain.chainId !== chainId) return chain;
+
+      return stackDocMerge.mergeStackDocChain({
+        staticChain: chain,
+        spans: collectReq.spans,
+        nodeParams: collectReq.nodeParams,
+        pluginOrder: collectReq.pluginOrder,
+        bootArgv: collectReq.bootArgv,
+        sessionId: resolvedSessionId,
+        maxSteps,
+      });
+    });
+
+    const mergedBundle = enforceBundleSizeCap({
+      ...staticBundle,
+      chains: mergedChains,
+      evidenceMode: 'runtime_merged',
+      downgradeReason: '',
+    });
+    await reply.code(200).send({ ok: true, bundle: mergedBundle });
+  });
+
+  //M 5. GET /api/playground/stack-doc/sessions?limit=20（仅限 BossAdmin）
+  app.get('/api/playground/stack-doc/sessions', async (req: FastifyRequest, reply: FastifyReply) => {
+    const auth = server.getRequestAuth(req);
+    security.requireBossAdmin(auth);
+    void reply.header('cache-control', 'no-store');
+
+    const query = (req.query ?? {}) as Record<string, unknown>;
+    let limit = 20;
+    if (query.limit !== undefined && query.limit !== '') {
+      const parsed = Number(query.limit);
+      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 100) {
+        await reply.code(400).send({
+          ok: false,
+          error: { code: 'BAD_INPUT', message: '参数 limit 必须为 1~100 的整数' },
+        });
+        return;
+      }
+      limit = parsed;
+    }
+
+    const collectReq: StackDocCollectRequest = {
+      chainId: 'turn',
+      sessionId: '',
+      maxSpans: 1,
+      listSessionsOnly: true,
+      sessionLimit: limit,
+      spans: [],
+      nodeParams: [],
+      pluginOrder: [],
+      recentSessions: [],
+      responded: false,
+    };
+    await ctx.serial('stackdoc/collect', collectReq);
+
+    await reply.code(200).send({
+      ok: true,
+      traceEnabled: collectReq.responded,
+      sessions: collectReq.recentSessions,
+    });
+  });
+}
