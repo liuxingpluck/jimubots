@@ -23,6 +23,7 @@
     "./Main.tsx",
     "./App.tsx",
     "./StackFrameCard.tsx",
+    "./VariableInspectorDrawer.tsx",
     "./ArchReviewTab.tsx",
     "./StackDocView.ts",
     "./StackDocApi.ts",

@@ -587,7 +587,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/collab/Relay.ts",
           "fileShortName": "Relay.ts",
           "eventName": "http/register",
-          "line": 1773,
+          "line": 1774,
           "prepend": false,
           "roleSummary": "挂载外部 AI 协同中继轮询与回信接口"
         },
@@ -627,7 +627,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/feishu/index.ts",
           "fileShortName": "index.ts",
           "eventName": "http/register",
-          "line": 1573,
+          "line": 1574,
           "prepend": false,
           "roleSummary": "挂载飞书事件回调、卡片交互与管理路由"
         },
@@ -697,7 +697,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "http/register",
-          "line": 239,
+          "line": 557,
           "prepend": true,
           "roleSummary": "向 Fastify HTTP 实例注册插件业务路由"
         },
@@ -707,7 +707,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "http/register",
-          "line": 247,
+          "line": 565,
           "prepend": false,
           "roleSummary": "向 Fastify HTTP 实例注册插件业务路由"
         },
@@ -717,7 +717,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
           "eventName": "http/register",
-          "line": 1743,
+          "line": 1745,
           "prepend": false,
           "roleSummary": "挂载主控制台静态资源、对话、设置与 SSE 路由"
         },
@@ -747,7 +747,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/playground/index.ts",
           "fileShortName": "index.ts",
           "eventName": "http/register",
-          "line": 122,
+          "line": 131,
           "prepend": false,
           "roleSummary": "挂载插件诊断与载荷联调观测路由"
         }
@@ -801,7 +801,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/collab/Relay.ts",
           "fileShortName": "Relay.ts",
           "eventName": "ready",
-          "line": 1778,
+          "line": 1779,
           "prepend": false,
           "roleSummary": "初始化外部协同中继轮询与接管状态机"
         },
@@ -841,7 +841,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/feishu/index.ts",
           "fileShortName": "index.ts",
           "eventName": "ready",
-          "line": 1578,
+          "line": 1579,
           "prepend": false,
           "roleSummary": "建立飞书长连接/事件接收通道并准备收发消息"
         },
@@ -881,7 +881,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "ready",
-          "line": 278,
+          "line": 596,
           "prepend": false,
           "roleSummary": "响应系统就绪信号完成工具注册或后台启动"
         },
@@ -935,7 +935,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/Bots.ts",
           "fileShortName": "Bots.ts",
           "eventName": "config/reloaded",
-          "line": 2004,
+          "line": 2005,
           "prepend": false,
           "roleSummary": "热同步机器人列表、默认模型与人设配置"
         },
@@ -955,7 +955,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/collab/Relay.ts",
           "fileShortName": "Relay.ts",
           "eventName": "config/reloaded",
-          "line": 1783,
+          "line": 1784,
           "prepend": false,
           "roleSummary": "热同步外部协同节点白名单与中继参数"
         },
@@ -965,7 +965,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/feishu/index.ts",
           "fileShortName": "index.ts",
           "eventName": "config/reloaded",
-          "line": 1586,
+          "line": 1587,
           "prepend": false,
           "roleSummary": "热重载飞书应用凭证、群策略与机器人绑定"
         },
@@ -1015,7 +1015,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
           "eventName": "config/reloaded",
-          "line": 1747,
+          "line": 1749,
           "prepend": false,
           "roleSummary": "热更新 HTTP 鉴权令牌与远端访问策略"
         },
@@ -1049,7 +1049,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/Bots.ts",
           "fileShortName": "Bots.ts",
           "eventName": "session/before-model",
-          "line": 2014,
+          "line": 2015,
           "prepend": true,
           "roleSummary": "前置注入基因提示词、活跃消息窗口与访客隔离护栏"
         },
@@ -1089,7 +1089,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/before-model",
-          "line": 522,
+          "line": 1204,
           "prepend": true,
           "roleSummary": "在模型调用前参与请求改写或推理响应"
         },
@@ -1099,7 +1099,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/before-model",
-          "line": 549,
+          "line": 1232,
           "prepend": false,
           "roleSummary": "在模型调用前参与请求改写或推理响应"
         },
@@ -1126,7 +1126,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "web-api",
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
-          "line": 1754,
+          "line": 1756,
           "roleSummary": "经 internal/dispatch 旁路向在线会话 SSE 流实时推送过程步骤"
         }
       ]
@@ -1148,7 +1148,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/Bots.ts",
           "fileShortName": "Bots.ts",
           "eventName": "session/after-model",
-          "line": 2357,
+          "line": 2358,
           "prepend": false,
           "roleSummary": "拦截访客工具调用并校验对话思考强度上限"
         },
@@ -1158,7 +1158,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/after-model",
-          "line": 563,
+          "line": 1248,
           "prepend": true,
           "roleSummary": "在模型返回后执行回答审查与约束校验"
         },
@@ -1168,7 +1168,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/after-model",
-          "line": 580,
+          "line": 1266,
           "prepend": false,
           "roleSummary": "在模型返回后执行回答审查与约束校验"
         },
@@ -1195,7 +1195,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "web-api",
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
-          "line": 1754,
+          "line": 1756,
           "roleSummary": "经 internal/dispatch 旁路向在线会话 SSE 流实时推送过程步骤"
         }
       ]
@@ -1217,7 +1217,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/Bots.ts",
           "fileShortName": "Bots.ts",
           "eventName": "session/before-tool",
-          "line": 2380,
+          "line": 2381,
           "prepend": true,
           "roleSummary": "按访客与轮次工具策略阻断越权工具调用"
         },
@@ -1237,7 +1237,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/before-tool",
-          "line": 594,
+          "line": 1282,
           "prepend": true,
           "roleSummary": "在工具执行前参与权限与安全拦截审查"
         },
@@ -1247,7 +1247,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/before-tool",
-          "line": 622,
+          "line": 1311,
           "prepend": false,
           "roleSummary": "在工具执行前参与权限与安全拦截审查"
         },
@@ -1274,7 +1274,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "web-api",
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
-          "line": 1754,
+          "line": 1756,
           "roleSummary": "经 internal/dispatch 旁路向在线会话 SSE 流实时推送过程步骤"
         }
       ]
@@ -1296,7 +1296,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/after-tool",
-          "line": 640,
+          "line": 1331,
           "prepend": true,
           "roleSummary": "在工具产出入历史前审查或改写输出结果"
         },
@@ -1306,7 +1306,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/after-tool",
-          "line": 663,
+          "line": 1355,
           "prepend": false,
           "roleSummary": "在工具产出入历史前审查或改写输出结果"
         },
@@ -1333,7 +1333,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "web-api",
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
-          "line": 1754,
+          "line": 1756,
           "roleSummary": "经 internal/dispatch 旁路向在线会话 SSE 流实时推送过程步骤"
         }
       ]
@@ -1355,7 +1355,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/new-message",
-          "line": 469,
+          "line": 1104,
           "prepend": false,
           "roleSummary": "监听会话新增消息事件执行旁路处理"
         }
@@ -1372,7 +1372,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "web-api",
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
-          "line": 1754,
+          "line": 1756,
           "roleSummary": "经 internal/dispatch 旁路向在线会话 SSE 流实时推送过程步骤"
         }
       ]
@@ -1404,7 +1404,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
           "fileShortName": "StackSpans.ts",
           "eventName": "session/change",
-          "line": 420,
+          "line": 1039,
           "prepend": false,
           "roleSummary": "监听会话状态切换事件同步外部状态"
         },
@@ -1414,7 +1414,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
           "eventName": "session/change",
-          "line": 1782,
+          "line": 1784,
           "prepend": false,
           "roleSummary": "向订阅前端的 SSE 流实时推送会话状态变化"
         }

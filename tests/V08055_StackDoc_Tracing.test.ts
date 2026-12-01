@@ -36,6 +36,18 @@ function createTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+/**
+ * 容错清理临时测试目录（规避 Windows 下 SQLite 句柄短时 EBUSY）。
+ * @param dir 待清理目录绝对路径。
+ */
+function safeRemoveTempDir(dir: string): void {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
+  } catch {
+    //G Windows 下偶发句柄延迟释放时跳过临时目录删除，不影响测试断言。
+  }
+}
+
 testMod.describe('#266 ParamDiff SEC-02 脱敏与差分', () => {
   testMod.test('先脱敏再比较：敏感键恒为 ***REDACTED*** 且绝不泄露是否变化', () => {
     const before = {
@@ -562,7 +574,7 @@ testMod.describe('#266 外部插件包目录解析（<dataDir>/plugins/stack-doc
         await app.close();
       }
     } finally {
-      fs.rmSync(tempDataDir, { recursive: true, force: true });
+      safeRemoveTempDir(tempDataDir);
     }
   });
 });
@@ -775,9 +787,255 @@ testMod.describe('#266 StackDocRoutes SEC-01/SEC-03 与真实运行时捕获 E2E
         await appNoTrace.close();
       }
     } finally {
-      fs.rmSync(tempOutDir, { recursive: true, force: true });
-      fs.rmSync(tempDataDir, { recursive: true, force: true });
-      fs.rmSync(tempDataNoTrace, { recursive: true, force: true });
+      safeRemoveTempDir(tempOutDir);
+      safeRemoveTempDir(tempDataDir);
+      safeRemoveTempDir(tempDataNoTrace);
+    }
+  });
+});
+
+testMod.describe('#351 Rich Boot 跨度、按句单轮追踪、#调试深度采集与 VS Code 跳转', () => {
+  testMod.test('ParamDiff 调试标记检测与脱敏预览 + StackDocView VS Code 链接与下拉文案构造', () => {
+    testMod.expect(paramDiff.isStackDocDebugText('#调试 查一下当前状态')).toBe(true);
+    testMod.expect(paramDiff.isStackDocDebugText('请帮我看看 #debug 状态')).toBe(true);
+    testMod.expect(paramDiff.isStackDocDebugText('普通问题 #debugger 不算')).toBe(false);
+    testMod.expect(paramDiff.isStackDocDebugText('普通对话消息')).toBe(false);
+
+    const safePreview = paramDiff.buildRedactedTextPreview(
+      '#调试 检查密钥 sk-secret-abcdef123456\n第二行内容',
+      80,
+    );
+    testMod.expect(safePreview).not.toContain('sk-secret-abcdef123456');
+    testMod.expect(safePreview).toContain('***REDACTED***');
+    testMod.expect(safePreview).not.toContain('\n');
+
+    const demoRepoRoot = path.join(REPO_ROOT, 'apps', 'stack-doc');
+    const vsUrlWin = stackDocView.buildVsCodeFileUrl({
+      sourceRoot: `${demoRepoRoot}\\`,
+      file: 'src/plugins/trace/StackSpans.ts',
+      startLine: 128,
+    });
+    const expectedPosixRoot = encodeURI(demoRepoRoot.replaceAll('\\', '/'));
+    testMod.expect(vsUrlWin).toBe(`vscode://file/${expectedPosixRoot}/src/plugins/trace/StackSpans.ts:128`);
+
+    testMod.expect(
+      stackDocView.buildVsCodeFileUrl({ sourceRoot: '', file: 'src/Main.ts', startLine: 1 }),
+    ).toBe('');
+    testMod.expect(
+      stackDocView.buildVsCodeFileUrl({ sourceRoot: demoRepoRoot, file: '(runtime)', startLine: 1 }),
+    ).toBe('');
+    testMod.expect(
+      stackDocView.buildVsCodeFileUrl({ sourceRoot: demoRepoRoot, file: '../secret.txt', startLine: 1 }),
+    ).toBe('');
+
+    const turnLabel = stackDocView.formatTurnOptionLabel({
+      turnId: 'turn_1',
+      sessionId: 'ses_feishu_abc',
+      userTextPreview: '#调试 查一下状态',
+      channel: 'feishu',
+      botId: 'assistant_1',
+      isDebug: true,
+      startedAtMs: new Date(2026, 11, 2, 2, 43, 0).getTime(),
+      durationMs: 42,
+      spanCount: 6,
+      replyPreview: '正常',
+    });
+    testMod.expect(turnLabel).toContain('[#调试]');
+    testMod.expect(turnLabel).toContain('「#调试 查一下状态」');
+    testMod.expect(turnLabel).toContain('飞书');
+    testMod.expect(turnLabel).toContain('42ms');
+    testMod.expect(turnLabel).not.toContain('ses_feishu_abc');
+
+    const bootLabel = stackDocView.formatBootOptionLabel({
+      startedAtMs: new Date(2026, 11, 2, 2, 45, 12).getTime(),
+      pluginCount: 14,
+      mode: 'Binary',
+      bootDurationMs: 18.4,
+    });
+    testMod.expect(bootLabel).toContain('本次启动');
+    testMod.expect(bootLabel).toContain('14 插件');
+  });
+
+  testMod.test('启动自动记录真实 Boot 变量 + 同会话双轮消息 ?turnId= 严格隔离 + #调试深度变量 + loopback sourceRoot', async () => {
+    const tempOutDir = createTempDir('jimu-stackdoc-351-dist-');
+    const tempDataDir = createTempDir('jimu-stackdoc-351-data-');
+
+    try {
+      await buildStackDoc.buildStackDocApp({ outDir: tempOutDir });
+      const app = await mainMod.createApp({
+        dataDir: tempDataDir,
+        startHttp: true,
+        host: '127.0.0.1',
+        port: 0,
+        token: 'boss-351-token',
+        plugins: ['db', 'trace', 'playground', 'mock-echo'],
+        configYaml: [
+          'server:',
+          '  host: 127.0.0.1',
+          '  port: 0',
+          '  token: boss-351-token',
+          'plugins:',
+          '  - name: db',
+          '  - name: trace',
+          '  - name: playground',
+          '    config:',
+          `      stackDocDistDir: ${JSON.stringify(tempOutDir)}`,
+          '  - name: mock-echo',
+        ].join('\n'),
+      });
+
+      try {
+        const fastify = app.server?.getFastify();
+        testMod.expect(fastify).toBeDefined();
+        if (fastify === undefined) return;
+
+        //M 1. 验证 Boot Chain 自动记录丰富实测变量与 bootSummary，且 loopback 返回 sourceRoot，远端绝不返回
+        const bootLocalRes = await fastify.inject({
+          method: 'GET',
+          url: '/api/playground/stack-doc?chain=boot',
+          remoteAddress: '127.0.0.1',
+        });
+        testMod.expect(bootLocalRes.statusCode).toBe(200);
+        const bootLocalBody = bootLocalRes.json<{ readonly ok: boolean; readonly bundle: StackDocBundle }>();
+        testMod.expect(bootLocalBody.bundle.evidenceMode).toBe('runtime_merged');
+        testMod.expect(bootLocalBody.bundle.bootSummary).toBeDefined();
+        testMod.expect(bootLocalBody.bundle.bootSummary?.pluginCount).toBeGreaterThanOrEqual(4);
+        testMod.expect(typeof bootLocalBody.bundle.sourceRoot).toBe('string');
+        testMod.expect((bootLocalBody.bundle.sourceRoot ?? '').length).toBeGreaterThan(0);
+
+        const bootChain = bootLocalBody.bundle.chains.find((c) => c.chainId === 'boot');
+        testMod.expect(bootChain).toBeDefined();
+        for (const anchorId of [
+          'boot/src/utils/Checks.ts#parseServeArgs',
+          'boot/src/Resources.ts#Resources.constructor',
+          'boot/src/Tools.ts#Tools.constructor',
+          'boot/src/Sessions.ts#Sessions.constructor',
+          'boot/src/plugins/Index.ts#sortPluginsByDependencies',
+          'boot/src/Server.ts#JimuHttpServer.start',
+          'boot/event:ready',
+        ]) {
+          const matchedNode = bootChain?.nodes.find((n) => n.anchorId === anchorId);
+          testMod.expect(matchedNode?.evidenceSource).toBe('hybrid_merged');
+          testMod.expect(matchedNode?.paramsAfter).not.toBeNull();
+          if (matchedNode !== undefined) {
+            const rows = stackDocView.extractInspectorVariableRows(matchedNode);
+            testMod.expect(rows.length).toBeGreaterThan(0);
+          }
+        }
+
+        const manifestRemoteRes = await fastify.inject({
+          method: 'GET',
+          url: '/api/playground/stack-doc/manifest',
+          remoteAddress: '10.0.0.9',
+          headers: { authorization: 'Bearer boss-351-token' },
+        });
+        const manifestRemoteBody = manifestRemoteRes.json<{ readonly sourceRoot?: string }>();
+        testMod.expect(manifestRemoteBody.sourceRoot).toBeUndefined();
+
+        //M 2. 同一会话内执行两轮独立消息（第 1 轮普通消息，第 2 轮 #调试 消息），验证按句独立追踪与 ?turnId= 严格过滤
+        const turn1Params: Record<string, unknown> = {
+          botId: 'assistant_1',
+          sessionId: 'ses_multi_turn_351',
+          channel: 'feishu',
+          userTextPreview: paramDiff.buildRedactedTextPreview('第一句普通查询天气', 120),
+          isDebug: false,
+          status: 'running',
+        };
+        await spanContext.traceFn({
+          anchorKey: 'turn/src/plugins/agent-core/Bots.ts#BotsService.receiveMessage',
+          sessionId: 'ses_multi_turn_351',
+          params: turn1Params,
+          run: async () => {
+            turn1Params.status = 'done';
+            turn1Params.replyPreview = '今日晴朗';
+            turn1Params.replyLength = 4;
+          },
+        });
+
+        const turn2Params: Record<string, unknown> = {
+          botId: 'assistant_1',
+          sessionId: 'ses_multi_turn_351',
+          channel: 'feishu',
+          userTextPreview: paramDiff.buildRedactedTextPreview('#调试 检查路由与状态 sk-demo-secret999', 120),
+          isDebug: true,
+          parsedCommand: '#调试',
+          status: 'running',
+        };
+        await spanContext.traceFn({
+          anchorKey: 'turn/src/plugins/agent-core/Bots.ts#BotsService.receiveMessage',
+          sessionId: 'ses_multi_turn_351',
+          params: turn2Params,
+          run: async () => {
+            const ses = app.ctx.sessions.create({ id: 'ses_multi_turn_351', kind: 'front', model: 'mock/echo' });
+            ses.send('#调试 检查路由与状态');
+            await ses.run();
+            turn2Params.status = 'done';
+            turn2Params.replyPreview = '路由健康正常';
+            turn2Params.answerPreview = '路由健康正常';
+            turn2Params.replyLength = 6;
+          },
+        });
+
+        const sessRes = await fastify.inject({
+          method: 'GET',
+          url: '/api/playground/stack-doc/sessions?limit=20',
+          remoteAddress: '127.0.0.1',
+        });
+        testMod.expect(sessRes.statusCode).toBe(200);
+        const sessBody = sessRes.json<{
+          readonly ok: boolean;
+          readonly turns: ReadonlyArray<{
+            readonly turnId: string;
+            readonly sessionId: string;
+            readonly userTextPreview: string;
+            readonly isDebug: boolean;
+            readonly channel: string;
+          }>;
+        }>();
+        testMod.expect(sessBody.ok).toBe(true);
+        const turn1 = sessBody.turns.find((t) => t.userTextPreview.includes('第一句普通查询天气'));
+        const turn2 = sessBody.turns.find((t) => t.userTextPreview.includes('#调试 检查路由与状态'));
+        testMod.expect(turn1).toBeDefined();
+        testMod.expect(turn2).toBeDefined();
+        testMod.expect(turn1?.isDebug).toBe(false);
+        testMod.expect(turn2?.isDebug).toBe(true);
+        testMod.expect(turn2?.userTextPreview).not.toContain('sk-demo-secret999');
+
+        if (turn1 !== undefined && turn2 !== undefined) {
+          const t1Res = await fastify.inject({
+            method: 'GET',
+            url: `/api/playground/stack-doc?chain=turn&turnId=${turn1.turnId}`,
+            remoteAddress: '127.0.0.1',
+          });
+          testMod.expect(t1Res.statusCode).toBe(200);
+          const t1Bundle = t1Res.json<{ readonly bundle: StackDocBundle }>().bundle;
+          const t1Chain = t1Bundle.chains.find((c) => c.chainId === 'turn');
+          const t1BotsNode = t1Chain?.nodes.find(
+            (n) => n.anchorId === 'turn/src/plugins/agent-core/Bots.ts#BotsService.receiveMessage',
+          );
+          testMod.expect(JSON.stringify(t1BotsNode?.paramsAfter)).toContain('今日晴朗');
+          testMod.expect(JSON.stringify(t1BotsNode?.paramsAfter)).not.toContain('路由健康正常');
+
+          const t2Res = await fastify.inject({
+            method: 'GET',
+            url: `/api/playground/stack-doc?chain=turn&turnId=${turn2.turnId}`,
+            remoteAddress: '127.0.0.1',
+          });
+          testMod.expect(t2Res.statusCode).toBe(200);
+          const t2Bundle = t2Res.json<{ readonly bundle: StackDocBundle }>().bundle;
+          const t2Chain = t2Bundle.chains.find((c) => c.chainId === 'turn');
+          const t2AfterModel = t2Chain?.nodes.find(
+            (n) => n.eventName === 'session/after-model' && n.runtimeEvidence !== null,
+          );
+          testMod.expect(t2AfterModel).toBeDefined();
+          testMod.expect(JSON.stringify(t2AfterModel?.paramsAfter)).toContain('answerPreview');
+        }
+      } finally {
+        await app.close();
+      }
+    } finally {
+      safeRemoveTempDir(tempOutDir);
+      safeRemoveTempDir(tempDataDir);
     }
   });
 });

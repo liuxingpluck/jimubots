@@ -15,9 +15,11 @@ import type { Session, SessionState } from '../../Sessions.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as configIO from '../../utils/ConfigIO.ts';
 import * as netProxy from '../../utils/NetProxy.ts';
+import * as paramDiff from '../../utils/ParamDiff.ts';
 import * as security from '../../utils/Security.ts';
 import * as channelHelpers from '../../utils/ChannelHelpers.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
+import * as spanContext from '../../utils/SpanContext.ts';
 import type {
   BotSessionKind,
   ChatAttachment,
@@ -2094,85 +2096,114 @@ export class WebApiService extends cordis.Service {
       try {
         const requestArrivedAt = Date.now();
         const sessionQueueSvc = this.ctx.get('sessionQueue');
-        let syncResult: ReceiveMessageResult | undefined;
-        if (sessionQueueSvc !== undefined) {
-          let syncSessionId = `ses_${crypto.randomBytes(4).toString('hex')}`;
-          if (payload.sessionId !== undefined && payload.sessionId.trim().length > 0) {
-            syncSessionId = payload.sessionId.trim();
-          }
-          let syncClaimKey = `web:sync:${crypto.randomBytes(8).toString('hex')}`;
-          if (payload.clientMsgId !== undefined) {
-            syncClaimKey = `web:${requestAuth.userId ?? 'local'}:${payload.clientMsgId}`;
-          }
-          const handle = await sessionQueueSvc.enqueue({
-            sessionId: syncSessionId,
-            claimKey: syncClaimKey,
-            kind: 'user',
-            observedAt: requestArrivedAt,
-            awaitResult: true,
-            origin: {
-              channel: 'http',
-              ...(payload.clientMsgId !== undefined && { clientMsgId: payload.clientMsgId }),
-            },
-            input: {
-              text: payload.text,
-              bot: payload.bot,
-              from: payload.from,
-              channel: 'http',
-              workspace: payload.workspace,
-              kind: payload.kind,
-              taskId: payload.taskId,
-              thinkingEffort: payload.thinkingEffort,
-              model: payload.model,
-              attachments: payload.attachments,
-              debug: payload.debug,
-              traceEnabled: payload.traceEnabled,
-              owner: serverOwner,
-              actor: buildPersistedQueueActor(requestAuth),
-            },
-          });
-          const settled = await handle.settled;
-          if (settled.error !== undefined) {
-            if (settled.error instanceof Error) {
-              throw settled.error;
+        const isDebug = paramDiff.isStackDocDebugText(payload.text) || payload.debug === true;
+        const syncTraceParams: Record<string, unknown> = {
+          channel: 'web',
+          endpoint: '/api/message',
+          botId: payload.bot ?? '',
+          sessionId: payload.sessionId ?? '',
+          workspace: payload.workspace ?? '',
+          model: payload.model ?? '',
+          userTextPreview: paramDiff.buildRedactedTextPreview(payload.text, 120),
+          isDebug,
+          attachmentCount: payload.attachments?.length ?? 0,
+          textLength: payload.text.length,
+          status: 'running',
+        };
+        const syncResult = await spanContext.traceFn({
+          anchorKey: 'turn/src/plugins/web-api/index.ts#WebApiService',
+          sessionId: payload.sessionId?.trim() ?? '',
+          params: syncTraceParams,
+          run: async (): Promise<ReceiveMessageResult> => {
+            let result: ReceiveMessageResult | undefined;
+            if (sessionQueueSvc !== undefined) {
+              let syncSessionId = `ses_${crypto.randomBytes(4).toString('hex')}`;
+              if (payload.sessionId !== undefined && payload.sessionId.trim().length > 0) {
+                syncSessionId = payload.sessionId.trim();
+              }
+              let syncClaimKey = `web:sync:${crypto.randomBytes(8).toString('hex')}`;
+              if (payload.clientMsgId !== undefined) {
+                syncClaimKey = `web:${requestAuth.userId ?? 'local'}:${payload.clientMsgId}`;
+              }
+              const handle = await sessionQueueSvc.enqueue({
+                sessionId: syncSessionId,
+                claimKey: syncClaimKey,
+                kind: 'user',
+                observedAt: requestArrivedAt,
+                awaitResult: true,
+                origin: {
+                  channel: 'http',
+                  ...(payload.clientMsgId !== undefined && { clientMsgId: payload.clientMsgId }),
+                },
+                input: {
+                  text: payload.text,
+                  bot: payload.bot,
+                  from: payload.from,
+                  channel: 'http',
+                  workspace: payload.workspace,
+                  kind: payload.kind,
+                  taskId: payload.taskId,
+                  thinkingEffort: payload.thinkingEffort,
+                  model: payload.model,
+                  attachments: payload.attachments,
+                  debug: payload.debug,
+                  traceEnabled: payload.traceEnabled,
+                  owner: serverOwner,
+                  actor: buildPersistedQueueActor(requestAuth),
+                },
+              });
+              const settled = await handle.settled;
+              if (settled.error !== undefined) {
+                if (settled.error instanceof Error) {
+                  throw settled.error;
+                }
+                throw new Error(getErrorMessage(settled.error));
+              }
+              result = settled.receiveResult ?? {
+                ok: settled.outcome.ok,
+                messageId: settled.outcome.messageId,
+                sessionId: handle.item.sessionId,
+                turnNodeId: settled.outcome.turnNodeId ?? '',
+                bot: previewBot?.name ?? payload.bot ?? 'default',
+                reply: settled.outcome.reply,
+                status: settled.outcome.status,
+                steps: 0,
+                toolRecords: [],
+                channel: 'http',
+                routedTo: settled.outcome.routedTo,
+                relayMessageId: settled.outcome.relayMessageId,
+              };
             }
-            throw new Error(getErrorMessage(settled.error));
-          }
-          syncResult = settled.receiveResult ?? {
-            ok: settled.outcome.ok,
-            messageId: settled.outcome.messageId,
-            sessionId: handle.item.sessionId,
-            turnNodeId: settled.outcome.turnNodeId ?? '',
-            bot: previewBot?.name ?? payload.bot ?? 'default',
-            reply: settled.outcome.reply,
-            status: settled.outcome.status,
-            steps: 0,
-            toolRecords: [],
-            channel: 'http',
-            routedTo: settled.outcome.routedTo,
-            relayMessageId: settled.outcome.relayMessageId,
-          };
-        }
-        if (syncResult === undefined) {
-          syncResult = await this.ctx.bots.receiveMessage({
-            text: payload.text,                        /** 用户发送的原始消息文本 */
-            bot: payload.bot,                          /** 可选目标机器人名称或 ID */
-            from: payload.from,                        /** 可选发信来源或发送者标识 */
-            channel: 'http',                           /** 服务端强制声明 HTTP 渠道（防 R-01 伪造 from 绕过 A1） */
-            workspace: payload.workspace,              /** 可选覆盖绑定的工作区名称 */
-            sessionId: payload.sessionId,              /** 可选复用的历史会话 ID */
-            kind: payload.kind,                        /** 可选会话类型 */
-            taskId: payload.taskId,                    /** 可选任务 ID */
-            thinkingEffort: payload.thinkingEffort,    /** 可选思考强度 */
-            model: payload.model,                      /** 可选单轮模型覆盖标识 */
-            attachments: payload.attachments,          /** 可选图片或文本文件附件列表 */
-            debug: payload.debug,                      /** 可选单轮开启全链路事件轨迹调试录制 */
-            traceEnabled: payload.traceEnabled,        /** 可选新建会话时直接持久化开启调试录制 */
-            owner: serverOwner,                        /** 服务端依据 requestAuth 强制写入的只读会话归属信息 */
-            actor: requestAuth,                        /** 服务端鉴权上下文（服务层纵深校验归属与工作区边界） */
-            clientMsgId: payload.clientMsgId,          /** 可选客户端幂等消息 ID */
-          });
-        }
+            if (result === undefined) {
+              result = await this.ctx.bots.receiveMessage({
+                text: payload.text,                        /** 用户发送的原始消息文本 */
+                bot: payload.bot,                          /** 可选目标机器人名称或 ID */
+                from: payload.from,                        /** 可选发信来源或发送者标识 */
+                channel: 'http',                           /** 服务端强制声明 HTTP 渠道（防 R-01 伪造 from 绕过 A1） */
+                workspace: payload.workspace,              /** 可选覆盖绑定的工作区名称 */
+                sessionId: payload.sessionId,              /** 可选复用的历史会话 ID */
+                kind: payload.kind,                        /** 可选会话类型 */
+                taskId: payload.taskId,                    /** 可选任务 ID */
+                thinkingEffort: payload.thinkingEffort,    /** 可选思考强度 */
+                model: payload.model,                      /** 可选单轮模型覆盖标识 */
+                attachments: payload.attachments,          /** 可选图片或文本文件附件列表 */
+                debug: payload.debug,                      /** 可选单轮开启全链路事件轨迹调试录制 */
+                traceEnabled: payload.traceEnabled,        /** 可选新建会话时直接持久化开启调试录制 */
+                owner: serverOwner,                        /** 服务端依据 requestAuth 强制写入的只读会话归属信息 */
+                actor: requestAuth,                        /** 服务端鉴权上下文（服务层纵深校验归属与工作区边界） */
+                clientMsgId: payload.clientMsgId,          /** 可选客户端幂等消息 ID */
+              });
+            }
+            syncTraceParams.sessionId = result.sessionId;
+            syncTraceParams.status = result.status;
+            syncTraceParams.replyLength = result.reply.length;
+            syncTraceParams.replyPreview = paramDiff.buildRedactedTextPreview(result.reply, 120);
+            if (result.routedTo !== undefined && result.routedTo.length > 0) {
+              syncTraceParams.routeTarget = result.routedTo;
+            }
+            return result;
+          },
+        });
         await reply.code(200).send(syncResult);
       } catch (error: unknown) {
         if (error instanceof security.SecurityError) {
@@ -3799,33 +3830,61 @@ export class WebApiService extends cordis.Service {
     let handedOffToRelay = false;
     let turnTerminalState: SessionState = 'done';
     try {
-      let result: ReceiveMessageResult | undefined;
-      if (queueHandle !== undefined) {
-        const settled = await queueHandle.settled;
-        if (settled.error !== undefined) {
-          if (settled.error instanceof Error) {
-            throw settled.error;
+      const isDebug = paramDiff.isStackDocDebugText(input.text) || input.debug === true;
+      const asyncTraceParams: Record<string, unknown> = {
+        channel: 'web',
+        endpoint: '/api/message/async',
+        botId: runState.botId,
+        sessionId: runState.sessionId,
+        workspace: runState.workspace,
+        model: input.model ?? '',
+        userTextPreview: paramDiff.buildRedactedTextPreview(input.text, 120),
+        isDebug,
+        attachmentCount: input.attachments?.length ?? 0,
+        textLength: input.text.length,
+        status: 'running',
+      };
+      const result = await spanContext.traceFn({
+        anchorKey: 'turn/src/plugins/web-api/index.ts#WebApiService',
+        sessionId: runState.sessionId,
+        params: asyncTraceParams,
+        run: async (): Promise<ReceiveMessageResult> => {
+          let turnResult: ReceiveMessageResult | undefined;
+          if (queueHandle !== undefined) {
+            const settled = await queueHandle.settled;
+            if (settled.error !== undefined) {
+              if (settled.error instanceof Error) {
+                throw settled.error;
+              }
+              throw new Error(getErrorMessage(settled.error));
+            }
+            turnResult = settled.receiveResult ?? {
+              ok: settled.outcome.ok,
+              messageId: settled.outcome.messageId,
+              sessionId: runState.sessionId,
+              turnNodeId: settled.outcome.turnNodeId ?? '',
+              bot: runState.botName,
+              reply: settled.outcome.reply,
+              status: settled.outcome.status,
+              steps: 0,
+              toolRecords: [],
+              channel: runState.channel,
+              routedTo: settled.outcome.routedTo,
+              relayMessageId: settled.outcome.relayMessageId,
+            };
           }
-          throw new Error(getErrorMessage(settled.error));
-        }
-        result = settled.receiveResult ?? {
-          ok: settled.outcome.ok,
-          messageId: settled.outcome.messageId,
-          sessionId: runState.sessionId,
-          turnNodeId: settled.outcome.turnNodeId ?? '',
-          bot: runState.botName,
-          reply: settled.outcome.reply,
-          status: settled.outcome.status,
-          steps: 0,
-          toolRecords: [],
-          channel: runState.channel,
-          routedTo: settled.outcome.routedTo,
-          relayMessageId: settled.outcome.relayMessageId,
-        };
-      }
-      if (result === undefined) {
-        result = await this.ctx.bots.receiveMessage(input);
-      }
+          if (turnResult === undefined) {
+            turnResult = await this.ctx.bots.receiveMessage(input);
+          }
+          asyncTraceParams.status = turnResult.status;
+          asyncTraceParams.replyLength = turnResult.reply.length;
+          asyncTraceParams.replyPreview = paramDiff.buildRedactedTextPreview(turnResult.reply, 120);
+          if (turnResult.routedTo !== undefined && turnResult.routedTo.length > 0) {
+            asyncTraceParams.routeTarget = turnResult.routedTo;
+          }
+          return turnResult;
+        },
+      });
       if (this.disposed) return;
 
       //G C3/C6 防复活与防代次串扣：若在 receiveMessage 期间触发了 /stop，新产生的外发 relay 消息必须立即关单，且不覆写后续新轮次状态。

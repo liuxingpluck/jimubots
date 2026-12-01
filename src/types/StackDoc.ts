@@ -78,6 +78,7 @@ export interface RuntimeSpanEvidence {
   readonly durationMs: number | null;         /** 耗时毫秒数；未知或运行中为 null */
   readonly status: RuntimeSpanStatus;         /** 运行状态 */
   readonly sessionId: string;                 /** 关联会话 ID；启动链为空串 */
+  readonly turnId?: string;                   /** 所属单轮用户消息 ID；启动链或未绑定时为空串 */
   readonly stepIndex: number;                 /** runOneStep 步序号；不适用为 -1 */
   readonly toolIndex?: number;                /** 可选单步内工具调用序号；不适用为 -1 */
   readonly instanceKey?: string;              /** 可选动态列表实例名（如插件名） */
@@ -137,6 +138,7 @@ export interface StackDocChain {
   readonly nodes: readonly StackDocNode[];    /** DFS 先序扁平节点数组 */
   readonly runtimeSpanCount: number;          /** 成功合流的运行时跨度数 */
   readonly sessionId: string;                 /** turn 链所选会话 ID；boot 为空串 */
+  readonly turnId?: string;                   /** turn 链所选单轮消息 ID；未按单轮筛选时省略或为空串 */
 }
 
 /** 全函数静态索引条目（构建期 100% 覆盖）。 */
@@ -149,12 +151,36 @@ export interface FunctionIndexEntry {
   readonly docSummary: string;    /** 文档首段 */
 }
 
+/** 当前进程启动记录摘要（用于启动链路顶部下拉展示）。 */
+export interface StackDocBootSummary {
+  readonly startedAtMs: number;        /** 启动就绪 Unix 毫秒时间戳 */
+  readonly pluginCount: number;        /** 已成功挂载插件数量 */
+  readonly mode: string;               /** 启动模式（Binary / DevBun） */
+  readonly bootDurationMs: number;     /** 本次启动耗时（ms） */
+}
+
+/** 环形缓冲中可选择的单轮用户消息执行摘要（按原话展示，支持 `#调试` 标记）。 */
+export interface StackDocTurnSummary {
+  readonly turnId: string;               /** 单轮对话进程内唯一 ID */
+  readonly sessionId: string;            /** 所属会话 ID */
+  readonly userTextPreview: string;      /** 用户原话前 80 字（SEC-02 脱敏） */
+  readonly channel: string;              /** 来源渠道（feishu / web / peer / relay / internal） */
+  readonly botId: string;                /** 归属机器人 ID */
+  readonly isDebug: boolean;             /** 是否包含 #调试 或 #debug 深度采集标记 */
+  readonly startedAtMs: number;          /** 该轮开始 Unix 毫秒时间戳 */
+  readonly durationMs: number | null;    /** 该轮总耗时（ms）；进行中为 null */
+  readonly spanCount: number;            /** 该轮捕获到的跨度总数 */
+  readonly replyPreview: string;         /** 回复摘要前 80 字（SEC-02 脱敏） */
+}
+
 /** 服务端 API 与离线页面共用的完整调用栈数据包。 */
 export interface StackDocBundle {
   readonly meta: AstExtractionMeta;                                        /** 构建期 AST 元数据 */
   readonly chains: readonly StackDocChain[];                               /** boot / turn 调用链列表 */
   readonly evidenceMode: 'static_only' | 'runtime_merged' | 'imported';    /** 当前证据模式 */
   readonly downgradeReason: string;                                        /** 降级原因编码（无降级为空串） */
+  readonly sourceRoot?: string;                                            /** 仅本机回环管理员可见的源码根路径（用于 VS Code 跳转） */
+  readonly bootSummary?: StackDocBootSummary;                              /** 本次启动摘要（用于启动链下拉展示） */
 }
 
 /** 与某个运行时跨度绑定的脱敏参数快照对。 */
@@ -176,13 +202,16 @@ export interface StackDocSessionSummary {
 export interface StackDocCollectRequest {
   readonly chainId: StackDocChainId;            /** 请求的调用链标识 */
   readonly sessionId: string;                   /** turn 链目标会话；boot 为空串 */
+  readonly turnId?: string;                     /** 可选 turn 链单轮消息 ID（严格过滤单句执行全链路） */
   readonly maxSpans: number;                    /** 允许返回的最大跨度数 */
-  readonly listSessionsOnly?: boolean;          /** 为 true 时仅填充 recentSessions */
-  readonly sessionLimit?: number;               /** 列出最近会话时的条数上限 */
+  readonly listSessionsOnly?: boolean;          /** 为 true 时仅填充 recentSessions / recentTurns */
+  readonly sessionLimit?: number;               /** 列出最近会话与单轮记录时的条数上限 */
   spans: RuntimeSpanEvidence[];                 /** 由 trace 填充的运行时跨度列表 */
   nodeParams: StackDocNodeParams[];             /** 由 trace 填充的脱敏前后参数快照 */
   pluginOrder: string[];                        /** 由 trace 从 ctx.resources.pluginStatus 填充的插件顺序 */
   recentSessions: StackDocSessionSummary[];     /** 由 trace 填充的最近会话列表 */
+  recentTurns?: StackDocTurnSummary[];          /** 由 trace 填充的最近单轮用户消息列表 */
+  bootSummary?: StackDocBootSummary;            /** 由 trace 填充的本次启动摘要 */
   bootArgv?: string[];                          /** 由 trace 填充的脱敏 CLI argv（佐证 spawn_backend） */
   responded: boolean;                           /** trace 响应后置为 true；未响应视为 trace_disabled */
 }

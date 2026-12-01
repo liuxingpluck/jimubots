@@ -24,6 +24,7 @@ export interface RegisterStackDocRoutesInput {
   readonly ctx: cordis.Context;         /** Cordis 上下文句柄 */
   readonly server: JimuHttpServer;      /** Fastify 5 HTTP 服务实例 */
   readonly stackDocDistDir?: string;    /** 可选显式覆盖 dist/stack-doc 产物目录（测试用） */
+  readonly sourceRoot?: string;         /** 可选显式配置的本机源码根路径（用于 VS Code 跳转） */
 }
 
 /** `/stack-doc/` 页面严格 CSP 响应头（内联 application/json 脚本不被执行，不受阻拦）。 */
@@ -316,11 +317,60 @@ function verifyStackDocApiAccess(auth: security.AuthContext): boolean {
 }
 
 /**
+ * 动态解析当前仓库源码根目录（POSIX 斜杠格式，零硬编码路径）：
+ * 仅在已核验的本机回环管理员请求中使用，供「在 VS Code 打开」按钮拼接 `vscode://file/...`。
+ * 优先级：显式插件配置 `playground.source_root` > `config.raw.playground.source_root` >
+ * `process.env.JIMUBOTS_SOURCE_ROOT` > 含 `src/Main.ts` 的 `process.cwd()` > 模块上级仓库根。
+ * @param ctx Cordis 上下文句柄。
+ * @param configuredSourceRoot 可选插件配置传入的源码根目录。
+ * @returns POSIX 格式的源码根绝对路径；无法确定返回空串。
+ */
+export function resolveLocalSourceRoot(ctx: cordis.Context, configuredSourceRoot?: string): string {
+  const normalizePosix = (raw: string): string => path.resolve(raw).replaceAll('\\', '/').replace(/\/+$/u, '');
+  const isValidRepoDir = (dir: string): boolean => fsSync.existsSync(path.join(dir, 'src', 'Main.ts'));
+
+  const explicitCandidates: string[] = [];
+  if (configuredSourceRoot !== undefined && configuredSourceRoot.trim().length > 0) {
+    explicitCandidates.push(configuredSourceRoot.trim());
+  }
+  const rawCfg = ctx.get('resources')?.config.raw;
+  if (rawCfg !== undefined && typeof rawCfg === 'object' && rawCfg !== null && !Array.isArray(rawCfg)) {
+    const rawPg = rawCfg.playground;
+    if (typeof rawPg === 'object' && rawPg !== null && !Array.isArray(rawPg)) {
+      const pgRec = rawPg as Record<string, unknown>;
+      if (typeof pgRec.source_root === 'string' && pgRec.source_root.trim().length > 0) {
+        explicitCandidates.push(pgRec.source_root.trim());
+      }
+      if (typeof pgRec.sourceRoot === 'string' && pgRec.sourceRoot.trim().length > 0) {
+        explicitCandidates.push(pgRec.sourceRoot.trim());
+      }
+    }
+  }
+  const envRoot = process.env.JIMUBOTS_SOURCE_ROOT;
+  if (typeof envRoot === 'string' && envRoot.trim().length > 0) {
+    explicitCandidates.push(envRoot.trim());
+  }
+
+  for (const candidate of explicitCandidates) {
+    if (fsSync.existsSync(candidate)) return normalizePosix(candidate);
+  }
+
+  const autoCandidates = [
+    process.cwd(),
+    path.resolve(import.meta.dirname, '..', '..', '..'),
+  ];
+  for (const candidate of autoCandidates) {
+    if (isValidRepoDir(candidate)) return normalizePosix(candidate);
+  }
+  return '';
+}
+
+/**
  * 向 Fastify 5 服务挂载 `/stack-doc` 页面与 `/api/playground/stack-doc*` 运行时合流诊断接口。
  * @param input Cordis 上下文、HTTP 服务实例与可选产物目录覆盖。
  */
 export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void {
-  const { ctx, server, stackDocDistDir } = input;
+  const { ctx, server, stackDocDistDir, sourceRoot: configuredSourceRoot } = input;
   const app = server.getFastify();
   const dataDir = ctx.get('resources')?.root;
 
@@ -406,6 +456,18 @@ export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void
       sessionId = query.sessionId;
     }
 
+    let turnId = '';
+    if (query.turnId !== undefined && query.turnId !== '') {
+      if (typeof query.turnId !== 'string' || !VALID_SESSION_ID_RE.test(query.turnId)) {
+        await reply.code(400).send({
+          ok: false,
+          error: { code: 'BAD_INPUT', message: '参数 turnId 格式非法（仅允许 1~128 位字母/数字/_/-）' },
+        });
+        return;
+      }
+      turnId = query.turnId;
+    }
+
     let maxSteps: number | undefined;
     if (query.maxSteps !== undefined && query.maxSteps !== '') {
       const parsedSteps = Number(query.maxSteps);
@@ -447,14 +509,21 @@ export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void
       return;
     }
 
+    let localSourceRoot = '';
+    if (auth.isLocal) {
+      localSourceRoot = resolveLocalSourceRoot(ctx, configuredSourceRoot);
+    }
+
     const collectReq: StackDocCollectRequest = {
       chainId,
       sessionId,
+      ...(turnId.length > 0 && { turnId }),
       maxSpans: 1024,
       spans: [],
       nodeParams: [],
       pluginOrder: [],
       recentSessions: [],
+      recentTurns: [],
       responded: false,
     };
     await ctx.serial('stackdoc/collect', collectReq);
@@ -464,14 +533,29 @@ export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void
         ...staticBundle,
         evidenceMode: 'static_only',
         downgradeReason: 'trace_disabled',
+        ...(localSourceRoot.length > 0 && { sourceRoot: localSourceRoot }),
       };
       await reply.code(200).send({ ok: true, bundle: downgraded });
       return;
     }
 
     let resolvedSessionId = sessionId;
-    if (chainId === 'turn' && resolvedSessionId.length === 0 && collectReq.recentSessions.length > 0) {
-      resolvedSessionId = collectReq.recentSessions[0].sessionId;
+    let resolvedTurnId = turnId;
+    if (chainId === 'turn' && resolvedTurnId.length > 0) {
+      const matchedTurn = (collectReq.recentTurns ?? []).find((item) => item.turnId === resolvedTurnId);
+      if (matchedTurn !== undefined && matchedTurn.sessionId.length > 0) {
+        resolvedSessionId = matchedTurn.sessionId;
+      }
+    }
+    if (chainId === 'turn' && resolvedTurnId.length === 0 && resolvedSessionId.length === 0) {
+      const latestTurn = (collectReq.recentTurns ?? [])[0];
+      if (latestTurn !== undefined) {
+        resolvedTurnId = latestTurn.turnId;
+        resolvedSessionId = latestTurn.sessionId;
+      }
+      if (latestTurn === undefined && collectReq.recentSessions.length > 0) {
+        resolvedSessionId = collectReq.recentSessions[0].sessionId;
+      }
     }
 
     const mergedChains: StackDocChain[] = staticBundle.chains.map((chain) => {
@@ -484,6 +568,7 @@ export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void
         pluginOrder: collectReq.pluginOrder,
         bootArgv: collectReq.bootArgv,
         sessionId: resolvedSessionId,
+        ...(resolvedTurnId.length > 0 && { turnId: resolvedTurnId }),
         maxSteps,
       });
     });
@@ -493,6 +578,8 @@ export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void
       chains: mergedChains,
       evidenceMode: 'runtime_merged',
       downgradeReason: '',
+      ...(localSourceRoot.length > 0 && { sourceRoot: localSourceRoot }),
+      ...(collectReq.bootSummary !== undefined && { bootSummary: collectReq.bootSummary }),
     });
     await reply.code(200).send({ ok: true, bundle: mergedBundle });
   });
@@ -527,6 +614,7 @@ export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void
       nodeParams: [],
       pluginOrder: [],
       recentSessions: [],
+      recentTurns: [],
       responded: false,
     };
     await ctx.serial('stackdoc/collect', collectReq);
@@ -535,13 +623,15 @@ export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void
       ok: true,
       traceEnabled: collectReq.responded,
       sessions: collectReq.recentSessions,
+      turns: collectReq.recentTurns ?? [],
+      bootSummary: collectReq.bootSummary ?? null,
     });
   });
 
-  //M 6. GET /api/playground/stack-doc/manifest：返回当前已安装外部插件包清单与来源（不暴露宿主机绝对路径）。
+  //M 6. GET /api/playground/stack-doc/manifest：返回当前已安装外部插件包清单与来源（仅本机回环管理员附带 sourceRoot）。
   app.get('/api/playground/stack-doc/manifest', async (req: FastifyRequest, reply: FastifyReply) => {
     const auth = server.getRequestAuth(req);
-    verifyStackDocApiAccess(auth);
+    const isBossAdmin = verifyStackDocApiAccess(auth);
     void reply.header('cache-control', 'no-store');
 
     const located = resolveStackDocLocation(stackDocDistDir, dataDir);
@@ -553,10 +643,15 @@ export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void
       return;
     }
     const manifest = await readPluginManifest(located.dir);
+    let localSourceRoot = '';
+    if (isBossAdmin && auth.isLocal) {
+      localSourceRoot = resolveLocalSourceRoot(ctx, configuredSourceRoot);
+    }
     await reply.code(200).send({
       ok: true,
       source: located.source,
       manifest,
+      ...(localSourceRoot.length > 0 && { sourceRoot: localSourceRoot }),
     });
   });
 }

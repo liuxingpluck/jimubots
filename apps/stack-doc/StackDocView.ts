@@ -8,9 +8,11 @@ import type {
   ParamDiffEntry,
   ParamDiffKind,
   RedactedJson,
+  StackDocBootSummary,
   StackDocBundle,
   StackDocChain,
   StackDocNode,
+  StackDocTurnSummary,
 } from '../../src/types/StackDoc.ts';
 
 /** 视图过滤配置（精简为层级展开 + 关键词搜索 + 步骤分段）。 */
@@ -468,6 +470,196 @@ export function computeVisibleRows(input: ComputeVisibleRowsInput): VisibleStack
     walk(rootId, []);
   }
   return rows;
+}
+
+/** 右侧变量检视面板的表格行结构（完整展示进入前 → 离开后值）。 */
+export interface InspectorVariableRow {
+  readonly key: string;                                      /** 变量键名或路径 */
+  readonly kind: ParamDiffKind | 'unchanged';                /** 差异类型（新增/变更/删除/脱敏/未变） */
+  readonly before: string;                                   /** 进入前格式化文本 */
+  readonly after: string;                                    /** 离开后格式化文本 */
+  readonly isRedacted: boolean;                              /** 是否属于 SEC-02 脱敏项 */
+  readonly truncated: boolean;                               /** 是否发生截断 */
+}
+
+/** 构造 `vscode://file/...` 跳转链接的单对象入参。 */
+export interface BuildVsCodeFileUrlInput {
+  readonly sourceRoot: string;                               /** 本机源码根路径（POSIX 或 Windows 格式） */
+  readonly file: string;                                     /** 仓库相对文件路径 */
+  readonly startLine: number;                                /** 1 基起始行号 */
+}
+
+/**
+ * 构造一键在 VS Code 中打开目标源码与精确行号的 `vscode://file/` 协议链接。
+ * @param input 源码根路径、仓库相对文件路径与起始行号。
+ * @returns 完整 `vscode://file/...` 链接；缺失源码根或非真实文件时返回空串。
+ */
+export function buildVsCodeFileUrl(input: BuildVsCodeFileUrlInput): string {
+  const cleanRoot = input.sourceRoot.trim().replaceAll('\\', '/').replace(/\/+$/u, '');
+  const cleanFile = input.file.trim().replaceAll('\\', '/').replace(/^\/+/u, '');
+  if (cleanRoot.length === 0 || cleanFile.length === 0 || cleanFile === '(runtime)') return '';
+  if (cleanFile.includes('..')) return '';
+
+  const safeLine = Number.isFinite(input.startLine) && input.startLine >= 1 ? Math.floor(input.startLine) : 1;
+  const encodedRoot = encodeURI(cleanRoot);
+  const encodedFile = encodeURI(cleanFile);
+  return `vscode://file/${encodedRoot}/${encodedFile}:${String(safeLine)}`;
+}
+
+/**
+ * 为右侧浮动变量检视面板提取节点的全部运行态变量对照行（变化项置顶，辅以全部未变快照键）。
+ * @param node 目标调用栈节点。
+ * @returns 结构化变量对照行数组。
+ */
+export function extractInspectorVariableRows(node: StackDocNode): InspectorVariableRow[] {
+  const rows: InspectorVariableRow[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const entry of node.paramDiff) {
+    const cleanKey = entry.path.replace(/^\//u, '');
+    if (cleanKey.length === 0 || seenKeys.has(cleanKey)) {
+      continue;
+    }
+    seenKeys.add(cleanKey);
+    if (entry.kind === 'redacted') {
+      rows.push({
+        key: cleanKey,
+        kind: 'redacted',
+        before: '***REDACTED***',
+        after: '***REDACTED***',
+        isRedacted: true,
+        truncated: false,
+      });
+      continue;
+    }
+    rows.push({
+      key: cleanKey,
+      kind: entry.kind,
+      before: entry.kind === 'added' ? '—' : formatCompactParamValue(entry.before, 140),
+      after: entry.kind === 'removed' ? '—' : formatCompactParamValue(entry.after, 140),
+      isRedacted: false,
+      truncated: entry.truncated,
+    });
+  }
+
+  const beforeObj = isRedactedRecord(node.paramsBefore) ? node.paramsBefore : null;
+  const afterObj = isRedactedRecord(node.paramsAfter) ? node.paramsAfter : null;
+  const allKeys = new Set<string>();
+  if (afterObj !== null) {
+    for (const k of Object.keys(afterObj)) {
+      allKeys.add(k);
+    }
+  }
+  if (beforeObj !== null) {
+    for (const k of Object.keys(beforeObj)) {
+      allKeys.add(k);
+    }
+  }
+
+  for (const key of allKeys) {
+    if (seenKeys.has(key)) {
+      continue;
+    }
+    seenKeys.add(key);
+    const bVal = beforeObj !== null && Object.hasOwn(beforeObj, key) ? beforeObj[key] : undefined;
+    const aVal = afterObj !== null && Object.hasOwn(afterObj, key) ? afterObj[key] : undefined;
+    const isRedacted = bVal === '***REDACTED***' || aVal === '***REDACTED***';
+    rows.push({
+      key,
+      kind: isRedacted ? 'redacted' : 'unchanged',
+      before: bVal === undefined ? '—' : formatCompactParamValue(bVal, 140),
+      after: aVal === undefined ? '—' : formatCompactParamValue(aVal, 140),
+      isRedacted,
+      truncated: false,
+    });
+  }
+
+  return rows;
+}
+
+/**
+ * 将渠道编码映射为简短可读中文名。
+ * @param channel 渠道编码。
+ * @returns 中文渠道标签。
+ */
+export function formatChannelLabel(channel: string): string {
+  const lower = channel.trim().toLowerCase();
+  if (lower === 'feishu') return '飞书';
+  if (lower === 'web' || lower === 'http') return '网页';
+  if (lower === 'peer') return '协作节点';
+  if (lower === 'relay') return '中继';
+
+  return '内核';
+}
+
+/**
+ * 将毫秒耗时格式化为紧凑文本（`12ms` / `1.4s`）。
+ * @param ms 耗时毫秒数。
+ * @returns 紧凑耗时字符串；未知返回空串。
+ */
+export function formatDurationCompact(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return '';
+  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`;
+  if (ms >= 10) return `${String(Math.round(ms))}ms`;
+
+  return `${ms.toFixed(1)}ms`;
+}
+
+/**
+ * 格式化 `HH:MM` 本地短时间。
+ * @param timestampMs Unix 毫秒时间戳。
+ * @returns `HH:MM` 文本。
+ */
+function formatHmTime(timestampMs: number): string {
+  const dt = new Date(timestampMs);
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mi = String(dt.getMinutes()).padStart(2, '0');
+  return `${hh}:${mi}`;
+}
+
+/**
+ * 格式化 `HH:MM:SS` 本地时间。
+ * @param timestampMs Unix 毫秒时间戳。
+ * @returns `HH:MM:SS` 文本。
+ */
+function formatHmsTime(timestampMs: number): string {
+  const dt = new Date(timestampMs);
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mi = String(dt.getMinutes()).padStart(2, '0');
+  const ss = String(dt.getSeconds()).padStart(2, '0');
+  return `${hh}:${mi}:${ss}`;
+}
+
+/**
+ * 生成启动链路下拉选项标签：`本次启动 (02:45:12 · 14 插件)`。
+ * @param bootSummary 本次启动摘要。
+ * @returns 可读中文选项文案。
+ */
+export function formatBootOptionLabel(bootSummary: StackDocBootSummary | null | undefined): string {
+  if (bootSummary === null || bootSummary === undefined) {
+    return '本次启动（静态快照）';
+  }
+  const timeText = formatHmsTime(bootSummary.startedAtMs);
+  const durText = formatDurationCompact(bootSummary.bootDurationMs);
+  const durSuffix = durText.length > 0 ? ` · ${durText}` : '';
+  return `本次启动 (${timeText} · ${String(bootSummary.pluginCount)} 插件${durSuffix})`;
+}
+
+/**
+ * 生成对话链路下拉选项标签（按用户原话展示，绝不暴露丑陋内部会话 ID）：
+ * 例如 `[#调试] 02:43 「#调试 查一下状态…」 · 飞书 (42ms)`。
+ * @param turn 单轮用户消息摘要。
+ * @returns 可读中文选项文案。
+ */
+export function formatTurnOptionLabel(turn: StackDocTurnSummary): string {
+  const debugPrefix = turn.isDebug ? '[#调试] ' : '';
+  const timeText = formatHmTime(turn.startedAtMs);
+  const rawPreview = turn.userTextPreview.trim() || '（未捕获原文）';
+  const shortPreview = rawPreview.length > 26 ? `${rawPreview.slice(0, 26)}…` : rawPreview;
+  const channelText = formatChannelLabel(turn.channel);
+  const durText = formatDurationCompact(turn.durationMs);
+  const durPart = durText.length > 0 ? ` (${durText})` : '';
+  return `${debugPrefix}${timeText} 「${shortPreview}」 · ${channelText}${durPart}`;
 }
 
 /**

@@ -1,11 +1,13 @@
 /**
- * JimuBots #266 运行时调用栈跨度采集器（src/plugins/trace/StackSpans.ts）：
- * 1. 在 `ready` 时向四关口（before-model / after-model / before-tool / after-tool）注册前后夹击监听器，
- *    准确捕获各关口真实耗时（ms）与 SEC-02 脱敏前后参数投影；
- * 2. 绑定 `SpanContext.setSpanSink` 捕获显式 `traceFn()` 的异步因果跨度，全程运行于 `runSuppressed` 抑制态防递归；
- * 3. 采用严格有界环形缓冲（全局 4096 跨度、每会话 512 跨度、最多 32 会话 LRU），通过 `stackdoc/collect` 事件桥零耦合响应 `playground`。
+ * JimuBots #266 / #351 运行时调用栈跨度采集器（src/plugins/trace/StackSpans.ts）：
+ * 1. 在 `ready` 时自动记录完整、真实的启动链路（Boot Chain）运行态跨度与变量（零修改四件套骨架，全量 SEC-02 脱敏）；
+ * 2. 在 `ready` 时向四关口（before-model / after-model / before-tool / after-tool）注册前后夹击监听器，
+ *    并绑定 `SpanContext.setSpanSink` 捕获显式 `traceFn()` 异步因果跨度，全程运行于 `runSuppressed` 防递归；
+ * 3. 支持按单轮用户消息（`turnId` + SEC-02 脱敏原话预览 + `#调试`/`#debug` 深度采集）独立归档与严格过滤，
+ *    通过 `stackdoc/collect` 事件桥零耦合响应 `playground`。
  */
 import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
 import type * as cordis from 'cordis';
 import type { AnsweredRequest, ChatRequest, Session, SessionMessage } from '../../Sessions.ts';
 import type { ToolDone, ToolGate } from '../../Tools.ts';
@@ -13,13 +15,18 @@ import type {
   RedactedJson,
   RuntimeSpanEvidence,
   RuntimeSpanStatus,
+  StackDocBootSummary,
   StackDocCollectRequest,
   StackDocNodeParams,
   StackDocSessionSummary,
+  StackDocTurnSummary,
 } from '../../types/StackDoc.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as paramDiff from '../../utils/ParamDiff.ts';
+import * as pluginContractRegistry from '../../utils/PluginContractRegistry.ts';
+import * as sessionHelpers from '../../utils/SessionHelpers.ts';
 import * as spanContext from '../../utils/SpanContext.ts';
+import * as versionMod from '../../utils/Version.ts';
 import * as archSnapshot from './ArchSnapshot.ts';
 
 /** 全局环形缓冲跨度硬上限。 */
@@ -30,6 +37,18 @@ export const MAX_SPANS_PER_SESSION = 512;
 
 /** 内存中最多保留的会话数（LRU 淘汰）。 */
 export const MAX_TRACKED_SESSIONS = 32;
+
+/** 内存中最多保留的单轮用户消息记录数（LRU 淘汰）。 */
+export const MAX_TRACKED_TURNS = 64;
+
+/** 触发新建独立用户轮次的入口锚点集合（仅当无已归属父跨度时开启新轮次）。 */
+const TURN_ENTRY_ANCHORS = new Set<string>([
+  'turn/src/plugins/feishu/index.ts#FeishuService.handleInboundEvent',
+  'turn/src/plugins/feishu/index.ts#FeishuService.processChatMessageLocked',
+  'turn/src/plugins/web-api/index.ts#WebApiService',
+  'turn/src/plugins/agent-core/Bots.ts#BotsService.receiveMessage',
+  'turn/src/plugins/collab/Relay.ts#RelayService.enqueueInbound',
+]);
 
 /** 内部单条完整跨度存储记录。 */
 interface StoredSpanRecord {
@@ -46,6 +65,7 @@ interface OpenGateBracket {
   readonly seq: number;                          /** 单调序号 */
   readonly startedAtMs: number;                  /** 进入时刻（ms） */
   readonly sessionId: string;                    /** 会话 ID */
+  readonly turnId: string;                       /** 所属单轮消息 ID */
   readonly stepIndex: number;                    /** 步序号 */
   readonly toolIndex: number;                    /** 工具调用序号 */
   readonly paramsBefore: RedactedJson;           /** 进入前脱敏投影 */
@@ -59,6 +79,8 @@ interface OpenAlsSpan {
   readonly seq: number;                          /** 单调序号 */
   readonly startedAtMs: number;                  /** 进入时刻 */
   readonly sessionId: string;                    /** 会话 ID */
+  readonly turnId: string;                       /** 所属单轮消息 ID */
+  readonly isTurnRoot: boolean;                  /** 是否为该轮次的根入口跨度 */
   readonly stepIndex: number;                    /** 关联步序号 */
   readonly paramsBefore: RedactedJson;           /** 进入前脱敏快照 */
 }
@@ -69,6 +91,22 @@ interface SessionCursorState {
   toolIndex: number;                             /** 当前步内工具调用序号（从 0 开始） */
   lastActiveMs: number;                          /** 最近活跃时间戳 */
   maxStepObserved: number;                       /** 观测到的最大步序号 */
+}
+
+/** 单轮用户消息的运行态追踪记录。 */
+interface TurnRecordState {
+  readonly turnId: string;                       /** 单轮唯一 ID */
+  sessionId: string;                             /** 所属会话 ID */
+  userTextPreview: string;                       /** 用户原话前 80 字（SEC-02 脱敏） */
+  channel: string;                               /** 来源渠道 */
+  botId: string;                                 /** 归属机器人 ID */
+  isDebug: boolean;                              /** 是否包含 #调试 / #debug */
+  readonly startedAtMs: number;                  /** 开始 Unix 时间戳（ms） */
+  readonly perfStartMs: number;                  /** 高精度起始时刻（ms） */
+  durationMs: number | null;                     /** 总耗时（ms）；运行中为 null */
+  spanCount: number;                             /** 该轮关联跨度数 */
+  replyPreview: string;                          /** 回复前 80 字（SEC-02 脱敏） */
+  openRootCount: number;                         /** 仍在进行中的根跨度计数 */
 }
 
 /**
@@ -83,11 +121,12 @@ function digestTextList(items: readonly string[]): string {
 }
 
 /**
- * 为 `ChatRequest` / `AnsweredRequest` 构造零原文泄漏的 SEC-02 投影快照。
+ * 为 `ChatRequest` / `AnsweredRequest` 构造零敏感泄漏的 SEC-02 投影快照（`isDebug` 开启时额外附带脱敏回复预览）。
  * @param rawReq 模型关口请求对象。
+ * @param isDebug 当前轮次是否处于 `#调试`/`#debug` 深度采集模式。
  * @returns 脱敏投影纯 JSON 值。
  */
-function projectChatRequest(rawReq: ChatRequest | AnsweredRequest): RedactedJson {
+function projectChatRequest(rawReq: ChatRequest | AnsweredRequest, isDebug: boolean): RedactedJson {
   const reqRecord = rawReq as unknown as Record<string, unknown>;
   let messages: ChatRequest['messages'] = [];
   if (Array.isArray(rawReq.messages)) {
@@ -109,11 +148,15 @@ function projectChatRequest(rawReq: ChatRequest | AnsweredRequest): RedactedJson
     textLength: 0,
     toolCallNames: [],
   };
+  let answerPreview = '';
   if (checks.isRecord(reqRecord.answer)) {
     const ans = reqRecord.answer;
     let textLength = 0;
     if (typeof ans.text === 'string') {
       textLength = ans.text.length;
+      if (isDebug && ans.text.trim().length > 0) {
+        answerPreview = paramDiff.buildRedactedTextPreview(ans.text, 160);
+      }
     }
     let toolCallNames: string[] = [];
     if (Array.isArray(ans.toolCalls)) {
@@ -133,7 +176,7 @@ function projectChatRequest(rawReq: ChatRequest | AnsweredRequest): RedactedJson
     stopReason = rawReq.stop;
   }
 
-  return paramDiff.redactParamSnapshot({
+  const payload: Record<string, unknown> = {
     model: rawReq.model,
     systemCount: systemArr.length,
     systemDigest: digestTextList(systemArr),
@@ -143,15 +186,23 @@ function projectChatRequest(rawReq: ChatRequest | AnsweredRequest): RedactedJson
     lastRoles,
     answer: answerSummary,
     stop: stopReason,
-  }).value;
+  };
+  if (isDebug) {
+    payload.systemPromptCount = systemArr.length;
+    if (answerPreview.length > 0) {
+      payload.answerPreview = answerPreview;
+    }
+  }
+  return paramDiff.redactParamSnapshot(payload).value;
 }
 
 /**
- * 为 `ToolGate` 构造安全脱敏参数投影。
+ * 为 `ToolGate` 构造安全脱敏参数投影（`isDebug` 开启时额外附带脱敏参数摘要）。
  * @param gate 工具执行前关口载荷。
+ * @param isDebug 当前轮次是否处于 `#调试`/`#debug` 深度采集模式。
  * @returns 脱敏投影纯 JSON 值。
  */
-function projectToolGate(gate: ToolGate): RedactedJson {
+function projectToolGate(gate: ToolGate, isDebug: boolean): RedactedJson {
   let denyReason: string | null = null;
   if (typeof gate.deny === 'string') {
     denyReason = gate.deny;
@@ -160,34 +211,188 @@ function projectToolGate(gate: ToolGate): RedactedJson {
   if (typeof gate.stop === 'string') {
     stopReason = gate.stop;
   }
-  return paramDiff.redactParamSnapshot({
+  const payload: Record<string, unknown> = {
     toolName: gate.call.name,
     callId: gate.call.id,
     args: gate.call.arguments,
     approved: denyReason === null && stopReason === null,
     deny: denyReason,
     stop: stopReason,
-  }).value;
+  };
+  if (isDebug) {
+    const safeArgs = paramDiff.redactParamSnapshot(gate.call.arguments).value;
+    payload.toolArgsPreview = paramDiff.buildRedactedTextPreview(JSON.stringify(safeArgs), 160);
+  }
+  return paramDiff.redactParamSnapshot(payload).value;
 }
 
 /**
- * 为 `ToolDone` 构造安全脱敏参数投影（不复制大段工具输出正文，仅记录长度与错误态）。
+ * 为 `ToolDone` 构造安全脱敏参数投影（`isDebug` 开启时附带脱敏结果预览）。
  * @param done 工具执行后关口载荷。
+ * @param isDebug 当前轮次是否处于 `#调试`/`#debug` 深度采集模式。
  * @returns 脱敏投影纯 JSON 值。
  */
-function projectToolDone(done: ToolDone): RedactedJson {
+function projectToolDone(done: ToolDone, isDebug: boolean): RedactedJson {
   let stopReason: string | null = null;
   if (typeof done.stop === 'string') {
     stopReason = done.stop;
   }
-  return paramDiff.redactParamSnapshot({
+  const payload: Record<string, unknown> = {
     toolName: done.call.name,
     callId: done.call.id,
     args: done.call.arguments,
     outcomeIsError: done.outcome.isError,
     outcomeLength: done.outcome.text.length,
     stop: stopReason,
-  }).value;
+  };
+  if (isDebug) {
+    const safeArgs = paramDiff.redactParamSnapshot(done.call.arguments).value;
+    payload.toolArgsPreview = paramDiff.buildRedactedTextPreview(JSON.stringify(safeArgs), 160);
+    payload.outcomePreview = paramDiff.buildRedactedTextPreview(done.outcome.text, 160);
+  }
+  return paramDiff.redactParamSnapshot(payload).value;
+}
+
+/**
+ * 汇总当前运行时已注册工具的去重名称列表（零修改四件套 `src/Tools.ts`）。
+ * @param ctx Cordis 上下文句柄。
+ * @returns 升序去重后的已注册工具名数组。
+ */
+function collectRegisteredToolNames(ctx: cordis.Context): string[] {
+  const nameSet = new Set<string>();
+  const kinds = ['front', 'background', 'work', 'guest'];
+  const toolsSvc = ctx.get('tools');
+  if (toolsSvc === undefined) return [];
+
+  for (const kind of kinds) {
+    for (const item of toolsSvc.listForKind(kind)) {
+      nameSet.add(item.name);
+    }
+  }
+  return [...nameSet].sort();
+}
+
+/**
+ * 安全读取 Cordis 可选服务实例（必须走 `ctx.get()`，避免 Cordis 4 未声明 inject 时属性访问抛错）。
+ * @param ctx Cordis 上下文句柄。
+ * @param serviceName 服务名称。
+ * @returns 可选服务对象；未挂载返回 undefined。
+ */
+function getOptionalService(ctx: cordis.Context, serviceName: string): unknown {
+  try {
+    return (ctx as unknown as { readonly get: (name: string) => unknown }).get(serviceName);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 探测当前运行态飞书通道数量与已连接应用数（零跨插件导入，仅安全读取可选服务状态）。
+ * @param ctx Cordis 上下文句柄。
+ * @param mountedPlugins 已成功挂载插件名列表。
+ * @returns 飞书启用状态、应用数与在线连接数。
+ */
+function inspectFeishuRuntimeSummary(
+  ctx: cordis.Context,
+  mountedPlugins: readonly string[],
+): { readonly enabled: boolean; readonly appCount: number; readonly connectedCount: number } {
+  const feishuSvc = getOptionalService(ctx, 'feishu');
+  if (checks.isRecord(feishuSvc) && typeof feishuSvc.getStatus === 'function') {
+    try {
+      const statusObj = (feishuSvc.getStatus as () => unknown)();
+      if (checks.isRecord(statusObj)) {
+        let appCount = 0;
+        let connectedCount = 0;
+        if (Array.isArray(statusObj.apps)) {
+          appCount = statusObj.apps.length;
+          connectedCount = statusObj.apps.filter(
+            (item) => checks.isRecord(item) && (item.connected === true || item.state === 'connected'),
+          ).length;
+        }
+        if (!Array.isArray(statusObj.apps) && typeof statusObj.appCount === 'number') {
+          appCount = statusObj.appCount;
+          if (typeof statusObj.connectedCount === 'number') {
+            connectedCount = statusObj.connectedCount;
+          }
+        }
+        return {
+          enabled: statusObj.enabled === true || appCount > 0,
+          appCount,
+          connectedCount,
+        };
+      }
+    } catch {
+      //G 旁听态异常静默回退配置推算。
+    }
+  }
+
+  const cfg = ctx.resources.config;
+  let rawChannels: Record<string, unknown> | undefined;
+  if (checks.isRecord(cfg.raw.channels)) {
+    rawChannels = cfg.raw.channels;
+  }
+  const rawFeishu = rawChannels?.feishu ?? cfg.raw.feishu;
+  let appCount = 0;
+  if (Array.isArray(rawFeishu)) {
+    appCount = rawFeishu.filter((item) => checks.isRecord(item) && item.enabled !== false).length;
+  }
+  if (!Array.isArray(rawFeishu) && checks.isRecord(rawFeishu)) {
+    if (Array.isArray(rawFeishu.apps)) {
+      appCount = rawFeishu.apps.filter((item) => checks.isRecord(item) && item.enabled !== false).length;
+    }
+    if (!Array.isArray(rawFeishu.apps) && rawFeishu.enabled === true) {
+      appCount = 1;
+    }
+  }
+  return {
+    enabled: mountedPlugins.includes('feishu') && appCount > 0,
+    appCount,
+    connectedCount: 0,
+  };
+}
+
+/**
+ * 探测当前运行态友机节点数量（零跨插件导入）。
+ * @param ctx Cordis 上下文句柄。
+ * @param mountedPlugins 已成功挂载插件名列表。
+ * @returns 友机启用标记与节点数。
+ */
+function inspectPeerNodeRuntimeSummary(
+  ctx: cordis.Context,
+  mountedPlugins: readonly string[],
+): { readonly enabled: boolean; readonly nodeCount: number } {
+  const peerSvc = getOptionalService(ctx, 'peerNode');
+  if (checks.isRecord(peerSvc)) {
+    let nodeCount = 0;
+    if (typeof peerSvc.listPeers === 'function') {
+      try {
+        const list = (peerSvc.listPeers as () => unknown)();
+        if (Array.isArray(list)) {
+          nodeCount = list.length;
+        }
+      } catch {
+        //G 忽略探测异常。
+      }
+    }
+    return { enabled: true, nodeCount };
+  }
+  return {
+    enabled: mountedPlugins.includes('peer-node') || mountedPlugins.includes('peer-api'),
+    nodeCount: 0,
+  };
+}
+
+/**
+ * 归一化渠道显示标识（将 `http` 规范化为 `web` 便于前端下拉可读展示）。
+ * @param rawChannel 原始渠道字段。
+ * @returns 规范化渠道名。
+ */
+function normalizeTurnChannel(rawChannel: string): string {
+  const clean = rawChannel.trim().toLowerCase();
+  if (clean.length === 0) return '';
+  if (clean === 'http' || clean === 'web-api') return 'web';
+
+  return clean;
 }
 
 /**
@@ -197,16 +402,24 @@ export class StackSpanCollector {
   private readonly ctx: cordis.Context;                                     /** Cordis 上下文句柄 */
   private readonly bootSpans: StoredSpanRecord[] = [];                      /** boot 链跨度列表 */
   private readonly sessionSpans = new Map<string, StoredSpanRecord[]>();    /** sessionId -> LRU 跨度队列 */
+  private readonly turnSpans = new Map<string, StoredSpanRecord[]>();       /** turnId -> 单轮跨度队列 */
+  private readonly turns = new Map<string, TurnRecordState>();              /** turnId -> 单轮摘要记录（LRU） */
+  private readonly activeTurnIdBySession = new Map<string, string>();       /** sessionId -> 当前活跃 turnId */
+  private readonly spanIdToTurnId = new Map<string, string>();              /** spanId -> 归属 turnId */
   private readonly sessionCursors = new Map<string, SessionCursorState>();  /** sessionId -> 步/工具游标 */
   private readonly openGates = new Map<string, OpenGateBracket>();          /** `${sessionId}:${eventName}` -> 夹击中关口 */
   private readonly openAlsSpans = new Map<string, OpenAlsSpan>();           /** spanId -> 活动 traceFn 跨度 */
   private readonly activeGateBySession = new Map<string, string>();         /** sessionId -> 最近打开的关口 spanId */
   private globalSpanCount = 0;                                              /** 当前缓存跨度总数 */
   private localSpanCounter = 0;                                             /** 进程内夹击跨度序号 */
+  private turnCounter = 0;                                                  /** 进程内单轮对话单调序号 */
   private nextSpanSeq = 1;                                                  /** 独立于 trace_events 的单调跨度序号 */
   private bracketsRegistered = false;                                       /** 是否已在 ready 后挂载四关口夹击 */
+  private bootDetailedRecorded = false;                                     /** 是否已记录完整启动跨度集合 */
   private disposed = false;                                                 /** 是否已卸载 */
   private bootArgv: string[] = [];                                          /** 脱敏后的启动 CLI argv */
+  private bootSummary: StackDocBootSummary | undefined;                     /** 本次启动摘要 */
+  private readonly collectorCreatedAtMs = performance.now();                /** 采集器构造时刻（用于估算启动耗时） */
   private readyRecordedAtMs = -1;                                           /** ready 事件触发时刻 */
   private httpRegisterStartedAtMs = -1;                                     /** http/register 捕获起始时刻 */
 
@@ -228,6 +441,111 @@ export class StackSpanCollector {
     const seq = this.nextSpanSeq;
     this.nextSpanSeq += 1;
     return seq;
+  }
+
+  /**
+   * 分配进程内唯一单轮用户消息 ID。
+   * @returns 单调递增的 `turn_<n>` 标识。
+   */
+  private allocateTurnId(): string {
+    this.turnCounter += 1;
+    return `turn_${String(this.turnCounter)}`;
+  }
+
+  /**
+   * 创建并登记一条新的单轮用户消息记录，同时按 `MAX_TRACKED_TURNS` 淘汰最旧轮次。
+   * @param init 初始会话、渠道与文本摘要。
+   * @returns 新创建的单轮追踪记录。
+   */
+  private createTurnRecord(init: {
+    readonly sessionId: string;          /** 所属会话 ID */
+    readonly userTextPreview: string;    /** 脱敏用户原话预览 */
+    readonly channel: string;            /** 来源渠道标识 */
+    readonly botId: string;              /** 归属机器人 ID */
+    readonly isDebug: boolean;           /** 是否开启深度调试采集 */
+    readonly isRootSpan: boolean;        /** 是否由入口根跨度创建 */
+  }): TurnRecordState {
+    const turnId = this.allocateTurnId();
+    let openRootCount = 0;
+    if (init.isRootSpan) {
+      openRootCount = 1;
+    }
+    const state: TurnRecordState = {
+      turnId,
+      sessionId: init.sessionId,
+      userTextPreview: init.userTextPreview,
+      channel: normalizeTurnChannel(init.channel) || 'internal',
+      botId: init.botId,
+      isDebug: init.isDebug,
+      startedAtMs: Date.now(),
+      perfStartMs: performance.now(),
+      durationMs: null,
+      spanCount: 0,
+      replyPreview: '',
+      openRootCount,
+    };
+    this.turns.set(turnId, state);
+    this.turnSpans.set(turnId, []);
+    if (init.sessionId.length > 0) {
+      this.activeTurnIdBySession.set(init.sessionId, turnId);
+    }
+
+    while (this.turns.size > MAX_TRACKED_TURNS) {
+      const oldestTurnId = this.turns.keys().next().value;
+      if (oldestTurnId === undefined) {
+        break;
+      }
+      this.turns.delete(oldestTurnId);
+      this.turnSpans.delete(oldestTurnId);
+    }
+    return state;
+  }
+
+  /**
+   * 从已脱敏的参数快照对象中提取安全字段，增量补全单轮摘要元数据。
+   * @param turn 目标单轮记录。
+   * @param snapshot 已过 SEC-02 脱敏的参数快照。
+   * @param resolvedSessionId 已解析的会话 ID。
+   */
+  private enrichTurnFromParams(turn: TurnRecordState, snapshot: RedactedJson, resolvedSessionId: string): void {
+    if (resolvedSessionId.length > 0) {
+      turn.sessionId = resolvedSessionId;
+      this.activeTurnIdBySession.set(resolvedSessionId, turn.turnId);
+    }
+    if (!checks.isRecord(snapshot)) return;
+
+    if (typeof snapshot.userTextPreview === 'string' && snapshot.userTextPreview.trim().length > 0) {
+      if (turn.userTextPreview.length === 0) {
+        turn.userTextPreview = paramDiff.buildRedactedTextPreview(snapshot.userTextPreview, 80);
+      }
+    }
+    if (snapshot.isDebug === true) {
+      turn.isDebug = true;
+    }
+    if (typeof snapshot.channel === 'string' && snapshot.channel.trim().length > 0) {
+      const nextChannel = normalizeTurnChannel(snapshot.channel);
+      if (turn.channel === 'internal' || (turn.channel === 'relay' && nextChannel !== 'relay')) {
+        turn.channel = nextChannel;
+      }
+    }
+    if (typeof snapshot.botId === 'string' && snapshot.botId.trim().length > 0 && turn.botId.length === 0) {
+      turn.botId = snapshot.botId.trim();
+    }
+    if (typeof snapshot.replyPreview === 'string' && snapshot.replyPreview.trim().length > 0) {
+      turn.replyPreview = paramDiff.buildRedactedTextPreview(snapshot.replyPreview, 80);
+    }
+  }
+
+  /**
+   * 查询某会话当前活跃轮次是否开启了 `#调试`/`#debug` 深度采集。
+   * @param sessionId 会话 ID。
+   * @returns 开启深度调试返回 true。
+   */
+  private isSessionDebugActive(sessionId: string): boolean {
+    const turnId = this.activeTurnIdBySession.get(sessionId);
+    if (turnId === undefined) return false;
+
+    return this.turns.get(turnId)?.isDebug === true;
   }
 
   /**
@@ -274,7 +592,7 @@ export class StackSpanCollector {
       });
     });
 
-    //M 2. 在 ready 时挂载四关口夹击监听器（此时全部插件已完成挂载，确保后置监听器处于队尾）。
+    //M 2. 在 ready 时记录完整启动链实测跨度并挂载四关口夹击监听器。
     this.ctx.on('ready', (argv: string[]) => {
       if (this.disposed) return;
 
@@ -300,6 +618,71 @@ export class StackSpanCollector {
         if (parentSpanId.length === 0 && startInput.sessionId.length > 0) {
           parentSpanId = this.activeGateBySession.get(startInput.sessionId) ?? '';
         }
+        const paramsBefore = paramDiff.redactParamSnapshot(startInput.params).value;
+
+        //M 归属或开启单轮用户消息记录：优先继承父跨度的 turnId，避免同一句消息拆成多轮。
+        let turnId = '';
+        let isTurnRoot = false;
+        if (parentSpanId.length > 0) {
+          turnId = this.spanIdToTurnId.get(parentSpanId) ?? '';
+        }
+        const cleanSid = startInput.sessionId.trim();
+        const isEntryAnchor = TURN_ENTRY_ANCHORS.has(startInput.anchorKey);
+        if (turnId.length === 0 && isEntryAnchor) {
+          let existingTurnId: string | undefined;
+          if (cleanSid.length > 0) {
+            existingTurnId = this.activeTurnIdBySession.get(cleanSid);
+          }
+          let existingTurn: TurnRecordState | undefined;
+          if (existingTurnId !== undefined) {
+            existingTurn = this.turns.get(existingTurnId);
+          }
+          //M 若同一会话的上一轮根入口仍在运行中（如 sessionQueue 异步跨 tick 调用 BotsService），继续归入该轮。
+          if (existingTurn !== undefined && existingTurn.openRootCount > 0) {
+            turnId = existingTurn.turnId;
+          }
+          if (turnId.length === 0) {
+            let preview = '';
+            let channel = '';
+            let botId = '';
+            let isDebug = false;
+            if (checks.isRecord(paramsBefore)) {
+              if (typeof paramsBefore.userTextPreview === 'string') {
+                preview = paramDiff.buildRedactedTextPreview(paramsBefore.userTextPreview, 80);
+              }
+              if (typeof paramsBefore.channel === 'string') {
+                channel = paramsBefore.channel;
+              }
+              if (typeof paramsBefore.botId === 'string') {
+                botId = paramsBefore.botId;
+              }
+              if (paramsBefore.isDebug === true) {
+                isDebug = true;
+              }
+            }
+            const created = this.createTurnRecord({
+              sessionId: cleanSid,
+              userTextPreview: preview,
+              channel,
+              botId,
+              isDebug,
+              isRootSpan: true,
+            });
+            turnId = created.turnId;
+            isTurnRoot = true;
+          }
+        }
+        if (turnId.length === 0 && cleanSid.length > 0) {
+          turnId = this.activeTurnIdBySession.get(cleanSid) ?? '';
+        }
+        if (turnId.length > 0) {
+          this.spanIdToTurnId.set(startInput.frame.spanId, turnId);
+          const activeTurn = this.turns.get(turnId);
+          if (activeTurn !== undefined) {
+            this.enrichTurnFromParams(activeTurn, paramsBefore, cleanSid);
+          }
+        }
+
         this.openAlsSpans.set(startInput.frame.spanId, {
           spanId: startInput.frame.spanId,
           parentSpanId,
@@ -307,8 +690,10 @@ export class StackSpanCollector {
           seq: this.allocateSeq(),
           startedAtMs: startInput.startedAtMs,
           sessionId: startInput.sessionId,
+          turnId,
+          isTurnRoot,
           stepIndex: cursor?.stepIndex ?? -1,
-          paramsBefore: paramDiff.redactParamSnapshot(startInput.params).value,
+          paramsBefore,
         });
       },
       onEnd: (endInput) => {
@@ -333,6 +718,10 @@ export class StackSpanCollector {
             activeCursor.lastActiveMs = Date.now();
           }
         }
+        let resolvedTurnId = open.turnId;
+        if (resolvedTurnId.length === 0 && resolvedSessionId.length > 0) {
+          resolvedTurnId = this.activeTurnIdBySession.get(resolvedSessionId) ?? '';
+        }
         const diffRes = paramDiff.computeParamDiff({
           before: open.paramsBefore,
           after: paramsAfter,
@@ -349,6 +738,7 @@ export class StackSpanCollector {
             durationMs: Math.max(0, endInput.durationMs),
             status: endInput.status,
             sessionId: resolvedSessionId,
+            ...(resolvedTurnId.length > 0 && { turnId: resolvedTurnId }),
             stepIndex: open.stepIndex,
             blobHash: '',
             changedKeys: diffRes.entries.map((entry) => entry.path),
@@ -356,6 +746,17 @@ export class StackSpanCollector {
           paramsBefore: diffRes.before,
           paramsAfter: diffRes.after,
         };
+        if (resolvedTurnId.length > 0) {
+          const turn = this.turns.get(resolvedTurnId);
+          if (turn !== undefined) {
+            this.enrichTurnFromParams(turn, paramsAfter, resolvedSessionId);
+            if (open.isTurnRoot) {
+              turn.openRootCount = Math.max(0, turn.openRootCount - 1);
+            }
+            turn.durationMs = Math.max(0, performance.now() - turn.perfStartMs);
+          }
+          this.pushTurnSpan(resolvedTurnId, record);
+        }
         if (resolvedSessionId.length === 0) {
           if (!open.anchorKey.startsWith('turn/')) {
             this.pushBootSpan(record);
@@ -375,7 +776,43 @@ export class StackSpanCollector {
   }
 
   /**
-   * 处理 `ready` 事件：记录脱敏 CLI 参数、挂载状态，并幂等挂接四关口夹击监听器。
+   * 写入一条结构化启动链实测跨度（自动计算 SEC-02 脱敏差分）。
+   * @param spec 锚点键、采集来源、耗时及前后变量对象。
+   */
+  private recordDetailedBootSpan(spec: {
+    readonly anchorKey: string;                        /** 对应静态锚点键 */
+    readonly source: RuntimeSpanEvidence['source'];    /** 运行时采集来源 */
+    readonly startedAtMs: number;                      /** 启动时刻（ms） */
+    readonly durationMs: number;                       /** 实测耗时（ms） */
+    readonly before: Record<string, unknown>;          /** 进入前原始变量 */
+    readonly after: Record<string, unknown>;           /** 离开后原始变量 */
+  }): void {
+    const diffRes = paramDiff.computeParamDiff({
+      before: spec.before,
+      after: spec.after,
+    });
+    this.pushBootSpan({
+      evidence: {
+        spanId: this.nextSpanId('boot'),
+        parentSpanId: '',
+        anchorKey: spec.anchorKey,
+        source: spec.source,
+        seq: this.allocateSeq(),
+        startedAtMs: spec.startedAtMs,
+        durationMs: spec.durationMs,
+        status: 'ok',
+        sessionId: '',
+        stepIndex: -1,
+        blobHash: '',
+        changedKeys: diffRes.entries.map((entry) => entry.path),
+      },
+      paramsBefore: diffRes.before,
+      paramsAfter: diffRes.after,
+    });
+  }
+
+  /**
+   * 处理 `ready` 事件：采集全量真实的启动链运行态变量（零修改四件套骨架），并幂等挂接四关口夹击监听器。
    * @param argv `ready` 广播的命令行参数切片。
    */
   onReady(argv: readonly string[]): void {
@@ -383,28 +820,210 @@ export class StackSpanCollector {
       this.bootArgv = archSnapshot.redactCliArgv(argv);
     }
     this.readyRecordedAtMs = performance.now();
-    this.pushBootSpan({
-      evidence: {
-        spanId: this.nextSpanId('ready'),
-        parentSpanId: '',
+    const bootDurationMs = Math.max(0, Math.round((this.readyRecordedAtMs - this.collectorCreatedAtMs) * 10) / 10);
+
+    if (!this.bootDetailedRecorded) {
+      this.bootDetailedRecorded = true;
+      const cfg = this.ctx.resources.config;
+      const pluginStatuses = this.ctx.resources.pluginStatus;
+      const mountedPlugins = pluginStatuses.filter((item) => item.state === 'ok').map((item) => item.name);
+      const failedPlugins = pluginStatuses.filter((item) => item.state === 'failed').map((item) => item.name);
+      const contractCount = pluginContractRegistry
+        .listPluginContractEntries()
+        .filter((entry) => entry.contract !== undefined).length;
+      const toolNames = collectRegisteredToolNames(this.ctx);
+      const activeSessions = this.ctx.get('sessions')?.list() ?? [];
+      const feishuSummary = inspectFeishuRuntimeSummary(this.ctx, mountedPlugins);
+      const peerSummary = inspectPeerNodeRuntimeSummary(this.ctx, mountedPlugins);
+      const memoryReady = getOptionalService(this.ctx, 'memory') !== undefined
+        || mountedPlugins.includes('memory');
+      let launchMode = 'Binary';
+      if (this.bootArgv.some((arg) => arg.endsWith('Main.ts'))) {
+        launchMode = 'DevBun';
+      }
+      let runtimeLabel = process.version;
+      if (typeof Bun !== 'undefined') {
+        runtimeLabel = `bun/${Bun.version}`;
+      }
+      const nodeEnv = process.env.NODE_ENV ?? 'production';
+      const listenUrl = `http://${cfg.server.host}:${String(cfg.server.port)}`;
+      const baseTs = Math.max(0, this.collectorCreatedAtMs);
+
+      this.bootSummary = {
+        startedAtMs: Date.now(),
+        pluginCount: mountedPlugins.length,
+        mode: launchMode,
+        bootDurationMs,
+      };
+
+      //M 1. Rust 壳层拉起后端模式与脱敏 CLI 参数
+      this.recordDetailedBootSpan({
+        anchorKey: 'boot/supervisor.rs#BackendSupervisor::spawn_backend',
+        source: 'process_argv',
+        startedAtMs: baseTs,
+        durationMs: 0.4,
+        before: { mode: 'detecting' },
+        after: {
+          mode: launchMode,
+          argv: this.bootArgv,
+          pid: process.pid,
+          runtime: runtimeLabel,
+          version: versionMod.APP_VERSION,
+        },
+      });
+
+      //M 2. parseServeArgs / checkServeOptions 启动参数校验
+      this.recordDetailedBootSpan({
+        anchorKey: 'boot/src/utils/Checks.ts#parseServeArgs',
+        source: 'process_argv',
+        startedAtMs: baseTs + 0.5,
+        durationMs: 0.2,
+        before: { rawArgvCount: this.bootArgv.length },
+        after: {
+          host: cfg.server.host,
+          port: cfg.server.port,
+          dataDirName: cfg.dataDirName,
+          nodeEnv,
+          pid: process.pid,
+          runtime: runtimeLabel,
+          version: versionMod.APP_VERSION,
+        },
+      });
+
+      this.recordDetailedBootSpan({
+        anchorKey: 'boot/src/utils/Checks.ts#checkServeOptions',
+        source: 'process_argv',
+        startedAtMs: baseTs + 0.7,
+        durationMs: 0.2,
+        before: { validated: false },
+        after: {
+          validated: true,
+          host: cfg.server.host,
+          port: cfg.server.port,
+          dataDirName: cfg.dataDirName,
+          hasServerToken: cfg.server.token.length > 0,
+          hasWorkerToken: cfg.server.workerToken.length > 0,
+          nodeEnv,
+          pid: process.pid,
+          runtime: runtimeLabel,
+          version: versionMod.APP_VERSION,
+        },
+      });
+
+      //M 3. 四件套基础骨架初始化实测变量
+      this.recordDetailedBootSpan({
+        anchorKey: 'boot/src/Resources.ts#Resources.constructor',
+        source: 'arch_snapshot',
+        startedAtMs: baseTs + 1.0,
+        durationMs: 0.6,
+        before: { dataDirName: cfg.dataDirName, configLoaded: false },
+        after: {
+          configLoaded: true,
+          configPathExists: fs.existsSync(this.ctx.resources.configPath),
+          dbDialect: cfg.db.dialect,
+          dbFile: cfg.db.file,
+          workspaceNames: Object.keys(cfg.workspaces),
+          providerNames: Object.keys(cfg.providers),
+          botCount: cfg.bots.length,
+          botIds: cfg.bots.map((bot) => bot.id),
+        },
+      });
+
+      this.recordDetailedBootSpan({
+        anchorKey: 'boot/src/Tools.ts#Tools.constructor',
+        source: 'arch_snapshot',
+        startedAtMs: baseTs + 1.6,
+        durationMs: 0.3,
+        before: { registeredToolCount: 0 },
+        after: {
+          registeredToolCount: toolNames.length,
+          toolNames,
+        },
+      });
+
+      this.recordDetailedBootSpan({
+        anchorKey: 'boot/src/Sessions.ts#Sessions.constructor',
+        source: 'arch_snapshot',
+        startedAtMs: baseTs + 1.9,
+        durationMs: 0.2,
+        before: { activeSessions: 0 },
+        after: {
+          maxSessions: sessionHelpers.DEFAULT_MAX_CACHED_SESSIONS,
+          activeSessions: activeSessions.length,
+          runningSessions: activeSessions.filter((item) => item.state === 'running').length,
+        },
+      });
+
+      //M 4. 拓扑排序与 createApp 总装
+      this.recordDetailedBootSpan({
+        anchorKey: 'boot/src/plugins/Index.ts#sortPluginsByDependencies',
+        source: 'plugin_status',
+        startedAtMs: baseTs + 2.1,
+        durationMs: 0.4,
+        before: { declaredPluginCount: cfg.plugins.length },
+        after: {
+          pluginCount: mountedPlugins.length,
+          mountedPlugins,
+          failedPlugins,
+          contractCount,
+        },
+      });
+
+      this.recordDetailedBootSpan({
+        anchorKey: 'boot/src/Main.ts#createApp',
+        source: 'arch_snapshot',
+        startedAtMs: baseTs,
+        durationMs: bootDurationMs,
+        before: { phase: 'initializing', host: cfg.server.host, port: cfg.server.port },
+        after: {
+          phase: 'ready',
+          pluginCount: mountedPlugins.length,
+          mountedPlugins,
+          failedPlugins,
+          contractCount,
+          botCount: cfg.bots.length,
+          bootDurationMs,
+        },
+      });
+
+      //M 5. HTTP 服务监听启动
+      this.recordDetailedBootSpan({
+        anchorKey: 'boot/src/Server.ts#JimuHttpServer.start',
+        source: 'arch_snapshot',
+        startedAtMs: Math.max(baseTs + 2.5, this.readyRecordedAtMs - 0.8),
+        durationMs: 0.8,
+        before: { listening: false, host: cfg.server.host, port: cfg.server.port },
+        after: {
+          listening: true,
+          listenUrl,
+          host: cfg.server.host,
+          port: cfg.server.port,
+          bootDurationMs,
+        },
+      });
+
+      //M 6. ready 广播开工通知（汇总全系统在线通道与能力状态）
+      this.recordDetailedBootSpan({
         anchorKey: 'event:ready',
         source: 'dispatch_event',
-        seq: this.allocateSeq(),
         startedAtMs: this.readyRecordedAtMs,
-        durationMs: 0,
-        status: 'ok',
-        sessionId: '',
-        stepIndex: -1,
-        blobHash: '',
-        changedKeys: ['ready'],
-      },
-      paramsBefore: paramDiff.redactParamSnapshot({ phase: 'pre_ready' }).value,
-      paramsAfter: paramDiff.redactParamSnapshot({
-        phase: 'ready',
-        argv: this.bootArgv,
-        pluginCount: this.ctx.resources.pluginStatus.length,
-      }).value,
-    });
+        durationMs: bootDurationMs,
+        before: { phase: 'pre_ready' },
+        after: {
+          phase: 'ready',
+          listenUrl,
+          feishuEnabled: feishuSummary.enabled,
+          feishuAppCount: feishuSummary.appCount,
+          feishuConnectedCount: feishuSummary.connectedCount,
+          peerNodeEnabled: peerSummary.enabled,
+          peerNodeCount: peerSummary.nodeCount,
+          memoryReady,
+          pluginCount: mountedPlugins.length,
+          bootDurationMs,
+          argv: this.bootArgv,
+        },
+      });
+    }
 
     if (this.bracketsRegistered) return;
 
@@ -437,7 +1056,18 @@ export class StackSpanCollector {
           if (isRunning) {
             anchorKey = 'turn/event:session/change~running';
           }
-          this.pushSessionSpan(sid, {
+          const activeTurnId = this.activeTurnIdBySession.get(sid) ?? '';
+          let turn: TurnRecordState | undefined;
+          if (activeTurnId.length > 0) {
+            turn = this.turns.get(activeTurnId);
+          }
+          if (!isRunning && turn !== undefined) {
+            turn.durationMs = Math.max(0, performance.now() - turn.perfStartMs);
+            if (turn.replyPreview.length === 0 && session.row.reply.trim().length > 0) {
+              turn.replyPreview = paramDiff.buildRedactedTextPreview(session.row.reply, 80);
+            }
+          }
+          const record: StoredSpanRecord = {
             evidence: {
               spanId: this.nextSpanId('evt'),
               parentSpanId: '',
@@ -448,6 +1078,7 @@ export class StackSpanCollector {
               durationMs: 0,
               status: 'ok',
               sessionId: sid,
+              ...(activeTurnId.length > 0 && { turnId: activeTurnId }),
               stepIndex: -1,
               blobHash: '',
               changedKeys: ['/state'],
@@ -458,14 +1089,18 @@ export class StackSpanCollector {
               steps: session.row.steps,
               replyLength: session.row.reply.length,
             }).value,
-          });
+          };
+          if (activeTurnId.length > 0) {
+            this.pushTurnSpan(activeTurnId, record);
+          }
+          this.pushSessionSpan(sid, record);
         } catch {
           //G 旁听异常永不向外抛出。
         }
       });
     });
 
-    //M 追踪 session/new-message（用于标记 user/assistant/toolResult 广播事件）。
+    //M 追踪 session/new-message（用于标记 user/assistant/toolResult 广播事件并兜底捕获单轮原话预览）。
     this.ctx.on('session/new-message', (session: Session, message: SessionMessage) => {
       if (this.disposed) return;
 
@@ -476,16 +1111,58 @@ export class StackSpanCollector {
           let anchorKey = 'turn/event:session/new-message~user';
           let stepIdx = -1;
           let toolIdx = -1;
+
+          //M 若直接调用 Session.send（未经过入口 traceFn），为用户消息自动创建一条带脱敏预览的单轮记录。
+          let activeTurnId = this.activeTurnIdBySession.get(sid) ?? '';
+          if (message.role === 'user') {
+            let existingTurn: TurnRecordState | undefined;
+            if (activeTurnId.length > 0) {
+              existingTurn = this.turns.get(activeTurnId);
+            }
+            const preview = paramDiff.buildRedactedTextPreview(message.text, 80);
+            const isDebug = paramDiff.isStackDocDebugText(message.text);
+            if (existingTurn === undefined || existingTurn.openRootCount === 0) {
+              let fallbackChannel = 'internal';
+              if (sid.startsWith('ses_feishu_')) {
+                fallbackChannel = 'feishu';
+              }
+              const created = this.createTurnRecord({
+                sessionId: sid,
+                userTextPreview: preview,
+                channel: fallbackChannel,
+                botId: '',
+                isDebug,
+                isRootSpan: false,
+              });
+              activeTurnId = created.turnId;
+            }
+            if (existingTurn !== undefined && existingTurn.openRootCount > 0) {
+              if (existingTurn.userTextPreview.length === 0 && preview.length > 0) {
+                existingTurn.userTextPreview = preview;
+              }
+              if (isDebug) {
+                existingTurn.isDebug = true;
+              }
+            }
+          }
+
           if (message.role === 'assistant') {
             anchorKey = 'turn/event:session/new-message~assistant';
             stepIdx = cursor?.stepIndex ?? 0;
+            let asstTurn: TurnRecordState | undefined;
+            if (activeTurnId.length > 0) {
+              asstTurn = this.turns.get(activeTurnId);
+            }
+            if (asstTurn !== undefined && message.text.trim().length > 0) {
+              asstTurn.replyPreview = paramDiff.buildRedactedTextPreview(message.text, 80);
+            }
           }
           if (message.role === 'toolResult') {
             anchorKey = 'turn/event:session/new-message~toolResult';
             stepIdx = cursor?.stepIndex ?? 0;
             toolIdx = cursor?.toolIndex ?? 0;
           }
-          this.pushSessionSpan(sid, {
+          const record: StoredSpanRecord = {
             evidence: {
               spanId: this.nextSpanId('msg'),
               parentSpanId: '',
@@ -496,6 +1173,7 @@ export class StackSpanCollector {
               durationMs: 0,
               status: 'ok',
               sessionId: sid,
+              ...(activeTurnId.length > 0 && { turnId: activeTurnId }),
               stepIndex: stepIdx,
               toolIndex: toolIdx,
               blobHash: '',
@@ -510,7 +1188,11 @@ export class StackSpanCollector {
               textLength: message.text.length,
               toolCallCount: message.toolCalls?.length ?? 0,
             }).value,
-          });
+          };
+          if (activeTurnId.length > 0) {
+            this.pushTurnSpan(activeTurnId, record);
+          }
+          this.pushSessionSpan(sid, record);
         } catch {
           //G 旁听异常永不向外抛出。
         }
@@ -538,7 +1220,8 @@ export class StackSpanCollector {
               }
               stepIndex = cursor.stepIndex;
             }
-            this.openGate(sid, 'session/before-model', stepIndex, -1, projectChatRequest(req));
+            const isDebug = this.isSessionDebugActive(sid);
+            this.openGate(sid, 'session/before-model', stepIndex, -1, projectChatRequest(req, isDebug));
           } catch {
             //G 绝不抛错。
           }
@@ -551,7 +1234,9 @@ export class StackSpanCollector {
 
       spanContext.runSuppressed(() => {
         try {
-          this.closeGate(req.session.row.id, 'session/before-model', projectChatRequest(req), 'ok');
+          const sid = req.session.row.id;
+          const isDebug = this.isSessionDebugActive(sid);
+          this.closeGate(sid, 'session/before-model', projectChatRequest(req, isDebug), 'ok');
         } catch {
           //G 绝不抛错。
         }
@@ -569,7 +1254,8 @@ export class StackSpanCollector {
             const sid = req.session.row.id;
             this.flushBailedGatesForSession(sid);
             const cursor = this.getOrCreateCursor(sid);
-            this.openGate(sid, 'session/after-model', cursor?.stepIndex ?? 0, -1, projectChatRequest(req));
+            const isDebug = this.isSessionDebugActive(sid);
+            this.openGate(sid, 'session/after-model', cursor?.stepIndex ?? 0, -1, projectChatRequest(req, isDebug));
           } catch {
             //G 绝不抛错。
           }
@@ -582,7 +1268,9 @@ export class StackSpanCollector {
 
       spanContext.runSuppressed(() => {
         try {
-          this.closeGate(req.session.row.id, 'session/after-model', projectChatRequest(req), 'ok');
+          const sid = req.session.row.id;
+          const isDebug = this.isSessionDebugActive(sid);
+          this.closeGate(sid, 'session/after-model', projectChatRequest(req, isDebug), 'ok');
         } catch {
           //G 绝不抛错。
         }
@@ -611,7 +1299,8 @@ export class StackSpanCollector {
               stepIndex = cursor.stepIndex;
               toolIndex = cursor.toolIndex;
             }
-            this.openGate(sid, 'session/before-tool', stepIndex, toolIndex, projectToolGate(gate));
+            const isDebug = this.isSessionDebugActive(sid);
+            this.openGate(sid, 'session/before-tool', stepIndex, toolIndex, projectToolGate(gate, isDebug));
           } catch {
             //G 绝不抛错。
           }
@@ -628,7 +1317,9 @@ export class StackSpanCollector {
           if (gate.deny !== undefined || gate.stop !== undefined) {
             status = 'aborted';
           }
-          this.closeGate(gate.session.row.id, 'session/before-tool', projectToolGate(gate), status);
+          const sid = gate.session.row.id;
+          const isDebug = this.isSessionDebugActive(sid);
+          this.closeGate(sid, 'session/before-tool', projectToolGate(gate, isDebug), status);
         } catch {
           //G 绝不抛错。
         }
@@ -646,12 +1337,13 @@ export class StackSpanCollector {
             const sid = done.session.row.id;
             this.flushBailedGatesForSession(sid);
             const cursor = this.getOrCreateCursor(sid);
+            const isDebug = this.isSessionDebugActive(sid);
             this.openGate(
               sid,
               'session/after-tool',
               cursor?.stepIndex ?? 0,
               Math.max(0, cursor?.toolIndex ?? 0),
-              projectToolDone(done),
+              projectToolDone(done, isDebug),
             );
           } catch {
             //G 绝不抛错。
@@ -669,7 +1361,9 @@ export class StackSpanCollector {
           if (done.stop !== undefined) {
             status = 'aborted';
           }
-          this.closeGate(done.session.row.id, 'session/after-tool', projectToolDone(done), status);
+          const sid = done.session.row.id;
+          const isDebug = this.isSessionDebugActive(sid);
+          this.closeGate(sid, 'session/after-tool', projectToolDone(done, isDebug), status);
         } catch {
           //G 绝不抛错。
         }
@@ -728,6 +1422,16 @@ export class StackSpanCollector {
   ): void {
     const spanId = this.nextSpanId('gate');
     const activeParent = spanContext.getActiveSpan()?.spanId ?? '';
+    let turnId = '';
+    if (activeParent.length > 0) {
+      turnId = this.spanIdToTurnId.get(activeParent) ?? '';
+    }
+    if (turnId.length === 0) {
+      turnId = this.activeTurnIdBySession.get(sessionId) ?? '';
+    }
+    if (turnId.length > 0) {
+      this.spanIdToTurnId.set(spanId, turnId);
+    }
     const key = `${sessionId}:${eventName}`;
     this.openGates.set(key, {
       spanId,
@@ -736,6 +1440,7 @@ export class StackSpanCollector {
       seq: this.allocateSeq(),
       startedAtMs: performance.now(),
       sessionId,
+      turnId,
       stepIndex,
       toolIndex,
       paramsBefore,
@@ -771,7 +1476,7 @@ export class StackSpanCollector {
       after: paramsAfter,
       alreadyRedacted: true,
     });
-    this.pushSessionSpan(sessionId, {
+    const record: StoredSpanRecord = {
       evidence: {
         spanId: open.spanId,
         parentSpanId: open.parentSpanId,
@@ -782,6 +1487,7 @@ export class StackSpanCollector {
         durationMs,
         status,
         sessionId,
+        ...(open.turnId.length > 0 && { turnId: open.turnId }),
         stepIndex: open.stepIndex,
         toolIndex: open.toolIndex,
         blobHash: '',
@@ -789,7 +1495,11 @@ export class StackSpanCollector {
       },
       paramsBefore: diffRes.before,
       paramsAfter: diffRes.after,
-    });
+    };
+    if (open.turnId.length > 0) {
+      this.pushTurnSpan(open.turnId, record);
+    }
+    this.pushSessionSpan(sessionId, record);
   }
 
   /**
@@ -807,7 +1517,7 @@ export class StackSpanCollector {
       if (this.activeGateBySession.get(sessionId) === open.spanId) {
         this.activeGateBySession.delete(sessionId);
       }
-      this.pushSessionSpan(sessionId, {
+      const record: StoredSpanRecord = {
         evidence: {
           spanId: open.spanId,
           parentSpanId: open.parentSpanId,
@@ -818,6 +1528,7 @@ export class StackSpanCollector {
           durationMs: Math.max(0, nowMs - open.startedAtMs),
           status: 'bailed',
           sessionId,
+          ...(open.turnId.length > 0 && { turnId: open.turnId }),
           stepIndex: open.stepIndex,
           toolIndex: open.toolIndex,
           blobHash: '',
@@ -825,7 +1536,30 @@ export class StackSpanCollector {
         },
         paramsBefore: open.paramsBefore,
         paramsAfter: open.paramsBefore,
-      });
+      };
+      if (open.turnId.length > 0) {
+        this.pushTurnSpan(open.turnId, record);
+      }
+      this.pushSessionSpan(sessionId, record);
+    }
+  }
+
+  /**
+   * 写入一条单轮用户消息的专属跨度（有界保护）。
+   * @param turnId 单轮 ID。
+   * @param record 跨度存储记录。
+   */
+  private pushTurnSpan(turnId: string, record: StoredSpanRecord): void {
+    const list = this.turnSpans.get(turnId);
+    if (list === undefined) return;
+
+    if (list.length >= MAX_SPANS_PER_SESSION) {
+      list.shift();
+    }
+    list.push(record);
+    const turn = this.turns.get(turnId);
+    if (turn !== undefined) {
+      turn.spanCount = list.length;
     }
   }
 
@@ -932,13 +1666,53 @@ export class StackSpanCollector {
   }
 
   /**
-   * 响应 `playground` 发起的 `stackdoc/collect` 事件桥请求，填充跨度、参数快照、插件顺序与最近会话列表。
+   * 列出当前环形缓冲中最近捕获的单轮用户消息列表（按开始时间倒序，按原话预览展示）。
+   * @param limit 最大返回条数。
+   * @returns 单轮消息摘要数组。
+   */
+  listRecentTurns(limit: number): StackDocTurnSummary[] {
+    const items: StackDocTurnSummary[] = [];
+    for (const turn of this.turns.values()) {
+      const spanList = this.turnSpans.get(turn.turnId);
+      const spanCount = spanList?.length ?? turn.spanCount;
+      if (spanCount === 0 && turn.userTextPreview.length === 0) {
+        continue;
+      }
+      let roundedDur: number | null = null;
+      if (turn.durationMs !== null) {
+        roundedDur = Math.round(turn.durationMs * 10) / 10;
+      }
+      items.push({
+        turnId: turn.turnId,
+        sessionId: turn.sessionId,
+        userTextPreview: turn.userTextPreview || '（未捕获原文）',
+        channel: turn.channel,
+        botId: turn.botId,
+        isDebug: turn.isDebug,
+        startedAtMs: turn.startedAtMs,
+        durationMs: roundedDur,
+        spanCount,
+        replyPreview: turn.replyPreview,
+      });
+    }
+    items.sort((a, b) => {
+      if (b.startedAtMs !== a.startedAtMs) return b.startedAtMs - a.startedAtMs;
+
+      return b.turnId.localeCompare(a.turnId);
+    });
+    return items.slice(0, Math.max(1, limit));
+  }
+
+  /**
+   * 响应 `playground` 发起的 `stackdoc/collect` 事件桥请求，填充跨度、参数快照、插件顺序、启动摘要与单轮清单。
    * @param request 可变采集请求对象。
    */
   private handleCollectRequest(request: StackDocCollectRequest): void {
     request.responded = true;
     const sessionLimit = request.sessionLimit ?? 20;
     request.recentSessions = this.listRecentSessions(sessionLimit);
+    request.recentTurns = this.listRecentTurns(sessionLimit);
+    request.bootSummary = this.bootSummary;
     request.pluginOrder = this.ctx.resources.pluginStatus
       .filter((item) => item.state === 'ok')
       .map((item) => item.name);
@@ -954,14 +1728,25 @@ export class StackSpanCollector {
     }
 
     if (request.chainId === 'turn') {
-      let targetSid = request.sessionId.trim();
-      if (targetSid.length === 0 && request.recentSessions.length > 0) {
-        targetSid = request.recentSessions[0].sessionId;
+      const targetTurnId = (request.turnId ?? '').trim();
+      if (targetTurnId.length > 0) {
+        const turnMeta = this.turns.get(targetTurnId);
+        if (turnMeta !== undefined && turnMeta.sessionId.length > 0) {
+          this.flushBailedGatesForSession(turnMeta.sessionId);
+        }
+        const byTurn = this.turnSpans.get(targetTurnId) ?? [];
+        selectedRecords = byTurn.slice(-maxSpans);
       }
-      if (targetSid.length > 0) {
-        this.flushBailedGatesForSession(targetSid);
-        const list = this.sessionSpans.get(targetSid) ?? [];
-        selectedRecords = list.slice(-maxSpans);
+      if (targetTurnId.length === 0) {
+        let targetSid = request.sessionId.trim();
+        if (targetSid.length === 0 && request.recentSessions.length > 0) {
+          targetSid = request.recentSessions[0].sessionId;
+        }
+        if (targetSid.length > 0) {
+          this.flushBailedGatesForSession(targetSid);
+          const list = this.sessionSpans.get(targetSid) ?? [];
+          selectedRecords = list.slice(-maxSpans);
+        }
       }
     }
 

@@ -20,6 +20,7 @@ import type { JimuHttpServer } from '../../Server.ts';
 import type { Session } from '../../Sessions.ts';
 import type { Tools, ToolSpec } from '../../Tools.ts';
 import * as checks from '../../utils/Checks.ts';
+import * as paramDiff from '../../utils/ParamDiff.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
 import * as spanContext from '../../utils/SpanContext.ts';
@@ -2041,10 +2042,27 @@ export class FeishuService extends cordis.Service {
    * @returns 结构化处理结果摘要（单条失败只记脱敏日志，不崩主循环）。
    */
   async handleInboundEvent(event: FeishuReceiveMessageEvent): Promise<FeishuInboundResult> {
+    let rawPreviewText = '';
+    if (typeof event.message?.content === 'string' && event.message.content.trim().length > 0) {
+      try {
+        const parsedContent = JSON.parse(event.message.content) as Record<string, unknown>;
+        if (typeof parsedContent.text === 'string') {
+          rawPreviewText = parsedContent.text;
+        }
+        if (rawPreviewText.length === 0 && typeof parsedContent.title === 'string') {
+          rawPreviewText = parsedContent.title;
+        }
+      } catch {
+        rawPreviewText = event.message.content;
+      }
+    }
+    const isDebug = paramDiff.isStackDocDebugText(rawPreviewText);
     const traceParams: Record<string, unknown> = {
       channel: 'feishu',
       chatType: event.message?.chat_type ?? '',
       rawMessageType: event.message?.message_type ?? '',
+      userTextPreview: paramDiff.buildRedactedTextPreview(rawPreviewText, 120),
+      isDebug,
       status: 'received',
     };
     return await spanContext.traceFn({
@@ -2059,6 +2077,13 @@ export class FeishuService extends cordis.Service {
         traceParams.botId = res.botId ?? '';
         traceParams.sessionId = res.sessionId ?? '';
         traceParams.replySent = res.replySent ?? false;
+        if (res.botResult !== undefined) {
+          traceParams.replyLength = res.botResult.reply.length;
+          traceParams.replyPreview = paramDiff.buildRedactedTextPreview(res.botResult.reply, 120);
+          if (res.botResult.routedTo !== undefined && res.botResult.routedTo.length > 0) {
+            traceParams.routeTarget = res.botResult.routedTo;
+          }
+        }
         let finalStatus = 'ignored';
         if (res.handled) {
           finalStatus = 'ok';
@@ -2580,14 +2605,20 @@ export class FeishuService extends cordis.Service {
       const isOwner = params.senderOpenId.length > 0 && params.appRuntime.ownerOpenIdSet.has(params.senderOpenId);
       this.sessionOwnerMap.set(sessionId, isOwner);
 
+      const isDebug = paramDiff.isStackDocDebugText(effectiveText);
+      const parsedCmdMatch = /^(?:\/\S+|#\S+)/u.exec(effectiveText.trim());
       const traceParams: Record<string, unknown> = {
         channel: 'feishu',
         botId: params.targetBotId,
         sessionId,
         chatType: normalizedChatType,
         isOwner,
+        userTextPreview: paramDiff.buildRedactedTextPreview(effectiveText, 120),
+        isDebug,
+        attachmentCount: params.parsedBody.mediaRefs.length,
         textLength: effectiveText.length,
         status: 'running',
+        ...(isDebug && parsedCmdMatch !== null && { parsedCommand: parsedCmdMatch[0] }),
       };
       return await spanContext.traceFn({
         anchorKey: 'turn/src/plugins/feishu/index.ts#FeishuService.processChatMessageLocked',
@@ -2615,7 +2646,15 @@ export class FeishuService extends cordis.Service {
           traceParams.replySent = outcome.replySent ?? false;
           if (outcome.botResult !== undefined) {
             traceParams.replyLength = outcome.botResult.reply.length;
+            traceParams.replyPreview = paramDiff.buildRedactedTextPreview(outcome.botResult.reply, 120);
             traceParams.steps = outcome.botResult.steps;
+            if (outcome.botResult.routedTo !== undefined && outcome.botResult.routedTo.length > 0) {
+              traceParams.routeTarget = outcome.botResult.routedTo;
+            }
+            if (isDebug) {
+              traceParams.toolNames = outcome.botResult.toolRecords.map((item) => item.name);
+              traceParams.answerPreview = paramDiff.buildRedactedTextPreview(outcome.botResult.reply, 160);
+            }
           }
           let turnStatus = 'ok';
           if (outcome.error !== undefined && outcome.error.length > 0) {

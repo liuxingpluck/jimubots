@@ -15,6 +15,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { JimuHttpServer } from '../../Server.ts';
 import type { Tools } from '../../Tools.ts';
 import * as checks from '../../utils/Checks.ts';
+import * as paramDiff from '../../utils/ParamDiff.ts';
 import * as security from '../../utils/Security.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
 import * as spanContext from '../../utils/SpanContext.ts';
@@ -2236,14 +2237,23 @@ export class RelayService extends cordis.Service {
     const createdAt = resolveTimestampMs(input.createdAt, 'createdAt');
     const sanitizedText = sanitizeRelayText(cleanText);
     const traceSessionId = sessionId ?? '';
+    const isDebug = paramDiff.isStackDocDebugText(sanitizedText);
+    const parsedCmdMatch = /^(?:\/\S+|#\S+)/u.exec(sanitizedText.trim());
     const traceParams: Record<string, unknown> = {
       channel: 'relay',
       direction,
       toWorker,
+      routeTarget: toWorker,
       sessionId: traceSessionId,
+      userTextPreview: paramDiff.buildRedactedTextPreview(sanitizedText, 120),
+      isDebug,
       textLength: sanitizedText.length,
       attachmentCount: validatedAttachments.length,
       status: 'enqueueing',
+      ...(isDebug && {
+        matchedRouteRule: `relay:${toWorker}`,
+        ...(parsedCmdMatch !== null && { parsedCommand: parsedCmdMatch[0] }),
+      }),
     };
 
     return spanContext.traceFn({
@@ -2416,6 +2426,7 @@ export class RelayService extends cordis.Service {
       relayMessageId: primaryId,
       workerId: expectedWorkerId ?? '',
       replyLength: safeReplyText.length,
+      replyPreview: paramDiff.buildRedactedTextPreview(safeReplyText, 120),
       alsoCloseCount: alsoCloseIds.length,
       followUp: isFollowUp,
       status: 'replying',

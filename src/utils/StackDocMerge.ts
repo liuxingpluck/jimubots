@@ -24,6 +24,7 @@ export interface MergeStackDocChainInput {
   readonly pluginOrder?: readonly string[];                  /** 运行时实际插件挂载顺序（boot 链用） */
   readonly bootArgv?: readonly string[];                     /** 运行时脱敏 CLI argv（佐证 spawn_backend） */
   readonly sessionId?: string;                               /** 本次合流选中的会话 ID（turn 链用） */
+  readonly turnId?: string;                                  /** 可选单轮用户消息 ID（严格过滤单轮全链路跨度） */
   readonly maxSteps?: number;                                /** 可选最大展开步数上限 */
 }
 
@@ -281,8 +282,10 @@ export function mergeStackDocChain(input: MergeStackDocChainInput): StackDocChai
   }
 
   const targetSessionId = (input.sessionId ?? input.staticChain.sessionId ?? '').trim();
+  const targetTurnId = (input.turnId ?? input.staticChain.turnId ?? '').trim();
   const filteredSpans = input.spans.filter((span) => {
     if (input.staticChain.chainId === 'boot') return true;
+    if (targetTurnId.length > 0) return span.turnId === targetTurnId;
     if (targetSessionId.length === 0) return true;
 
     return span.sessionId === targetSessionId;
@@ -734,5 +737,6 @@ export function mergeStackDocChain(input: MergeStackDocChainInput): StackDocChai
     nodes: orderedFlat,
     runtimeSpanCount: consumedSpanIds.size,
     sessionId: targetSessionId,
+    ...(targetTurnId.length > 0 && { turnId: targetTurnId }),
   };
 }

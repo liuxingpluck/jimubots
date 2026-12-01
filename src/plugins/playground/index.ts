@@ -50,8 +50,8 @@ export const contract = {
     coreServices: ['resources', 'sessions', 'tools'],
   },
   reads: {
-    configKeys: [],
-    envVars: [],
+    configKeys: ['config.raw.playground.source_root'],
+    envVars: ['JIMUBOTS_SOURCE_ROOT'],
     tables: [],
     events: ['http/register'],
   },
@@ -108,16 +108,25 @@ function assertPlaygroundAccessAllowed(rawAuth: security.AuthContext): void {
 export class PlaygroundService extends cordis.Service {
   private mountedServer: JimuHttpServer | undefined;    /** 已挂接的 Fastify HTTP 服务实例 */
   private readonly stackDocDistDir?: string;            /** 可选覆盖 dist/stack-doc 产物目录 */
+  private readonly sourceRoot?: string;                 /** 可选本机源码根路径（用于 VS Code 跳转） */
 
   /**
    * 构造 Playground 联调诊断服务并订阅 http/register 挂载安全 API 路由。
    * @param ctx Cordis 上下文句柄。
-   * @param rawConfig 可选插件配置对象（支持测试覆盖 stackDocDistDir）。
+   * @param rawConfig 可选插件配置对象（支持测试覆盖 stackDocDistDir 与 source_root）。
    */
   constructor(ctx: cordis.Context, rawConfig?: unknown) {
     super(ctx, 'playground');
-    if (checks.isRecord(rawConfig) && typeof rawConfig.stackDocDistDir === 'string') {
-      this.stackDocDistDir = rawConfig.stackDocDistDir;
+    if (checks.isRecord(rawConfig)) {
+      if (typeof rawConfig.stackDocDistDir === 'string') {
+        this.stackDocDistDir = rawConfig.stackDocDistDir;
+      }
+      if (typeof rawConfig.source_root === 'string') {
+        this.sourceRoot = rawConfig.source_root;
+      }
+      if (this.sourceRoot === undefined && typeof rawConfig.sourceRoot === 'string') {
+        this.sourceRoot = rawConfig.sourceRoot;
+      }
     }
     ctx.on('http/register', (server: JimuHttpServer) => {
       this.mountedServer = server;
@@ -213,6 +222,7 @@ export class PlaygroundService extends cordis.Service {
       ctx: this.ctx,
       server,
       stackDocDistDir: this.stackDocDistDir,
+      sourceRoot: this.sourceRoot,
     });
   }
 }

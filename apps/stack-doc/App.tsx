@@ -1,24 +1,30 @@
 /**
- * JimuBots #266 调用栈分层文档主应用（apps/stack-doc/App.tsx）：
- * 1. 顶部 3 标签页：启动链路（Rust 壳 → Main → 就绪）、一轮对话链路（入站 → 四关口 → 回复）、全函数监控架构评审；
- * 2. 在线托管（`/stack-doc/`）自动拉取实时会话清单与合流数据，顶部 Live Runtime Panel 直观呈现当前会话与关键实时变量；
- * 3. 支持 `file://` 静默离线打开、本地 JSON 导入、层级展开药丸、关键词搜索、暗/浅色主题及 `j`/`k`/`←`/`→`/`/`/`e` 快捷键。
+ * JimuBots #266 / #351 调用栈分层文档主应用（apps/stack-doc/App.tsx）：
+ * 1. 极简单行顶栏（~48px）：左侧 JB + 链路下拉（启动链路/对话链路/架构评审）+ 上下文记录下拉（本次启动 / 单句用户原话）；
+ *    右侧 展开层级下拉 + 搜索框 + 刷新 + 浅/深色切换 + `⋯` 设置弹层（内置本机源码路径、Bearer 令牌与 JSON 导入）；
+ * 2. 点击任意卡片高亮并弹出右侧浮动变量检视面板（真实进入前 → 离开后变量对照 + 一键在 VS Code 打开）；
+ * 3. 兼容 `file://` 静默离线快照、本地 JSON 导入与 `j`/`k`/`←`/`→`/`/`/`e`/`Esc` 快捷键。
  */
 import * as React from 'react';
 import type {
+  StackDocBootSummary,
   StackDocBundle,
   StackDocChain,
   StackDocChainId,
   StackDocNode,
-  StackDocSessionSummary,
+  StackDocTurnSummary,
 } from '../../src/types/StackDoc.ts';
 import * as archReviewMod from './ArchReviewTab.tsx';
 import * as stackDocApi from './StackDocApi.ts';
 import * as stackDocView from './StackDocView.ts';
 import * as frameCardMod from './StackFrameCard.tsx';
+import * as inspectorMod from './VariableInspectorDrawer.tsx';
 
-/** 顶层标签页枚举。 */
+/** 顶层视图枚举。 */
 type ActiveTabId = 'boot' | 'turn' | 'review';
+
+/** `localStorage` 持久化本机源码根路径键名。 */
+const SOURCE_ROOT_STORAGE_KEY = 'jimu_stackdoc_source_root';
 
 /**
  * 从数据包中按 `chainId` 查找对应调用链。
@@ -33,41 +39,21 @@ function findChain(bundle: StackDocBundle | null, chainId: StackDocChainId): Sta
 }
 
 /**
- * 检测 boot 链中运行时 `spawn_backend` 实测的启动模式（`DevBun` / `Binary` / 空串）。
- * @param bootChain 启动调用链。
- * @returns 识别到的模式标识。
+ * 安全读取 `localStorage` 中的自定义本机源码根路径。
+ * @returns 本地保存的路径字符串；不可用时为空串。
  */
-function detectObservedBootMode(bootChain: StackDocChain | undefined): string {
-  if (bootChain === undefined) return '';
+function readStoredSourceRoot(): string {
+  try {
+    if (typeof window === 'undefined' || window.localStorage === undefined) return '';
 
-  for (const node of bootChain.nodes) {
-    if (!node.symbol.includes('spawn_backend')) {
-      continue;
-    }
-    if (node.paramsAfter !== null && typeof node.paramsAfter === 'object' && !Array.isArray(node.paramsAfter)) {
-      const modeVal = node.paramsAfter.mode;
-      if (typeof modeVal === 'string') return modeVal;
-    }
+    return (window.localStorage.getItem(SOURCE_ROOT_STORAGE_KEY) ?? '').trim();
+  } catch {
+    return '';
   }
-  return '';
 }
 
 /**
- * 将在线异常降级码映射为极简提示（离线 `file://` 静默回退，不输出冗余提示）。
- * @param code 降级码。
- * @returns 简短提示或空串。
- */
-function formatCompactOnlineNotice(code: string): string {
-  if (code === 'unauthenticated') return '需管理员令牌查看实时捕获';
-  if (code === 'forbidden' || code === 'insufficient_role') return '当前账号无实时捕获权限';
-  if (code === 'trace_disabled') return 'trace 插件未启用';
-  if (code === 'playground_disabled') return 'playground 插件未启用';
-
-  return '';
-}
-
-/**
- * 渲染 JimuBots #266 调用栈分层文档应用。
+ * 渲染 JimuBots #266 / #351 调用栈分层文档应用。
  * @returns 根 React 元素。
  */
 export function App(): React.ReactElement {
@@ -77,63 +63,111 @@ export function App(): React.ReactElement {
   const [activeTab, setActiveTab] = React.useState<ActiveTabId>('boot');
   const [theme, setTheme] = React.useState<'dark' | 'light'>('dark');
   const [authToken, setAuthToken] = React.useState<string>('');
-  const [downgradeCode, setDowngradeCode] = React.useState<string>('');
   const [loadingLive, setLoadingLive] = React.useState<boolean>(false);
 
-  //M 会话选择与工具栏状态（精简：仅保留层级展开、搜索框与推理步分段）
-  const [sessions, setSessions] = React.useState<readonly StackDocSessionSummary[]>([]);
-  const [selectedSessionId, setSelectedSessionId] = React.useState<string>('');
-  const [expandDepth, setExpandDepth] = React.useState<number>(5);
+  //M 本机源码路径（服务端自动探测 + 本地手动配置覆盖）
+  const [serverSourceRoot, setServerSourceRoot] = React.useState<string>(staticInitial?.sourceRoot ?? '');
+  const [customSourceRoot, setCustomSourceRoot] = React.useState<string>(() => readStoredSourceRoot());
+
+  //M 上下文记录状态（启动摘要 & 单轮用户原话列表）
+  const [bootSummary, setBootSummary] = React.useState<StackDocBootSummary | null>(staticInitial?.bootSummary ?? null);
+  const [turns, setTurns] = React.useState<readonly StackDocTurnSummary[]>([]);
+  const [selectedTurnId, setSelectedTurnId] = React.useState<string>('');
+
+  //M 树视图展开、搜索与右侧检视状态
+  const [expandDepth, setExpandDepth] = React.useState<number>(3);
   const [overrides, setOverrides] = React.useState<Map<string, boolean>>(() => new Map());
   const [searchQuery, setSearchQuery] = React.useState<string>('');
-  const [stepFilter, setStepFilter] = React.useState<string>('all');
   const [selectedNodeId, setSelectedNodeId] = React.useState<string>('');
-  const [copiedAnchorId, setCopiedAnchorId] = React.useState<string>('');
+  const [copiedSourceId, setCopiedSourceId] = React.useState<string>('');
 
-  //M 本地 JSON 导入面板状态
+  //M 设置弹层与本地 JSON 导入弹窗状态
+  const [settingsOpen, setSettingsOpen] = React.useState<boolean>(false);
   const [importOpen, setImportOpen] = React.useState<boolean>(false);
   const [importText, setImportText] = React.useState<string>('');
   const [importError, setImportError] = React.useState<string>('');
 
   const searchInputRef = React.useRef<HTMLInputElement | null>(null);
+  const sourceRootInputRef = React.useRef<HTMLInputElement | null>(null);
+  const settingsMenuRef = React.useRef<HTMLDivElement | null>(null);
 
   React.useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
+  React.useEffect(() => {
+    if (!settingsOpen) return;
+
+    const handleClickOutside = (ev: MouseEvent): void => {
+      if (settingsMenuRef.current !== null && !settingsMenuRef.current.contains(ev.target as Node)) {
+        setSettingsOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handleClickOutside);
+    return () => window.removeEventListener('mousedown', handleClickOutside);
+  }, [settingsOpen]);
+
+  const handleSaveCustomSourceRoot = (nextVal: string): void => {
+    setCustomSourceRoot(nextVal);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage !== undefined) {
+        const trimmed = nextVal.trim();
+        if (trimmed.length > 0) {
+          window.localStorage.setItem(SOURCE_ROOT_STORAGE_KEY, trimmed);
+        } else {
+          window.localStorage.removeItem(SOURCE_ROOT_STORAGE_KEY);
+        }
+      }
+    } catch {
+      //G 忽略受限环境存储异常。
+    }
+  };
+
   const refreshLive = React.useCallback(
-    async (targetTab: ActiveTabId, sessionIdOverride?: string): Promise<void> => {
-      if (targetTab === 'review') return;
-      if (isOfflineFile) return;
+    async (targetTab: ActiveTabId, turnIdOverride?: string): Promise<void> => {
+      if (targetTab === 'review' || isOfflineFile) return;
 
       setLoadingLive(true);
-      const sessRes = await stackDocApi.fetchLiveSessions(authToken);
-      let effectiveSessionId = sessionIdOverride ?? selectedSessionId;
-      if (sessRes.sessions.length > 0) {
-        setSessions(sessRes.sessions);
-        if (effectiveSessionId.length === 0) {
-          effectiveSessionId = sessRes.sessions[0]?.sessionId ?? '';
-          if (effectiveSessionId.length > 0) {
-            setSelectedSessionId(effectiveSessionId);
-          }
+      const [sessRes, manifestRes] = await Promise.all([
+        stackDocApi.fetchLiveSessions(authToken),
+        stackDocApi.fetchManifestSourceRoot(authToken),
+      ]);
+      if (manifestRes.sourceRoot.length > 0) {
+        setServerSourceRoot(manifestRes.sourceRoot);
+      }
+      if (sessRes.bootSummary !== null) {
+        setBootSummary(sessRes.bootSummary);
+      }
+      setTurns(sessRes.turns);
+
+      let effectiveTurnId = turnIdOverride ?? selectedTurnId;
+      if (targetTab === 'turn') {
+        const exists = sessRes.turns.some((item) => item.turnId === effectiveTurnId);
+        if (!exists) {
+          effectiveTurnId = sessRes.turns[0]?.turnId ?? '';
+          setSelectedTurnId(effectiveTurnId);
         }
       }
 
       const liveRes = await stackDocApi.fetchLiveStackDoc({
         chainId: targetTab,
-        sessionId: targetTab === 'turn' ? effectiveSessionId : '',
+        sessionId: '',
+        turnId: targetTab === 'turn' ? effectiveTurnId : '',
         authToken,
       });
       setLoadingLive(false);
 
       if (liveRes.ok && liveRes.bundle !== undefined) {
         setBundle(liveRes.bundle);
-        setDowngradeCode(liveRes.bundle.downgradeReason);
-        return;
+        if (liveRes.bundle.sourceRoot !== undefined && liveRes.bundle.sourceRoot.length > 0) {
+          setServerSourceRoot(liveRes.bundle.sourceRoot);
+        }
+        if (liveRes.bundle.bootSummary !== undefined) {
+          setBootSummary(liveRes.bundle.bootSummary);
+        }
       }
-      setDowngradeCode(liveRes.offlineOrReason);
     },
-    [authToken, isOfflineFile, selectedSessionId],
+    [authToken, isOfflineFile, selectedTurnId],
   );
 
   React.useEffect(() => {
@@ -148,17 +182,6 @@ export function App(): React.ReactElement {
     return findChain(bundle, activeTab);
   }, [bundle, activeTab]);
 
-  const runtimeSummary = React.useMemo(
-    () => stackDocView.summarizeChainRuntime(activeChain),
-    [activeChain],
-  );
-
-  const stepTags = React.useMemo(() => {
-    if (activeChain === undefined) return [];
-
-    return stackDocView.extractStepTags(activeChain);
-  }, [activeChain]);
-
   const visibleRows = React.useMemo(() => {
     if (activeChain === undefined) return [];
 
@@ -168,10 +191,16 @@ export function App(): React.ReactElement {
         expandDepth,
         overrides,
         searchQuery,
-        stepFilter,
+        stepFilter: 'all',
       },
     });
-  }, [activeChain, expandDepth, overrides, searchQuery, stepFilter]);
+  }, [activeChain, expandDepth, overrides, searchQuery]);
+
+  const selectedNode: StackDocNode | undefined = React.useMemo(() => {
+    if (activeChain === undefined || selectedNodeId.length === 0) return undefined;
+
+    return activeChain.nodes.find((n) => n.id === selectedNodeId);
+  }, [activeChain, selectedNodeId]);
 
   const handleToggleExpand = React.useCallback(
     (nodeId: string) => {
@@ -224,15 +253,30 @@ export function App(): React.ReactElement {
     if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
       void navigator.clipboard.writeText(text).catch(() => undefined);
     }
-    setCopiedAnchorId(node.id);
+    setCopiedSourceId(node.id);
     window.setTimeout(() => {
-      setCopiedAnchorId((cur) => (cur === node.id ? '' : cur));
+      setCopiedSourceId((cur) => (cur === node.id ? '' : cur));
     }, 1400);
   }, []);
 
-  //M 键盘快捷导航（j / k 上下移动，← / → 折叠/展开，/ 聚焦搜索，e 展开子树）
+  //M 键盘快捷导航（Esc 关闭右侧检视与弹层；j/k 上下移动；←/→ 折叠展开；/ 聚焦搜索；e 展开子树）
   React.useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent): void => {
+      if (ev.key === 'Escape') {
+        if (settingsOpen) {
+          setSettingsOpen(false);
+          return;
+        }
+        if (importOpen) {
+          setImportOpen(false);
+          return;
+        }
+        if (selectedNodeId.length > 0) {
+          setSelectedNodeId('');
+        }
+        return;
+      }
+
       const tag = (ev.target as HTMLElement | null)?.tagName ?? '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (activeTab === 'review') return;
@@ -292,11 +336,28 @@ export function App(): React.ReactElement {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, visibleRows, selectedNodeId, handleExpandSubtree]);
+  }, [activeTab, visibleRows, selectedNodeId, settingsOpen, importOpen, handleExpandSubtree]);
 
-  const handleApplyDepth = (depth: number): void => {
-    setExpandDepth(depth);
+  const handleDepthSelectChange = (rawVal: string): void => {
+    if (rawVal === 'all') {
+      setExpandDepth(Number.POSITIVE_INFINITY);
+    } else {
+      setExpandDepth(Number(rawVal));
+    }
     setOverrides(new Map());
+  };
+
+  const depthSelectValue = expandDepth === Number.POSITIVE_INFINITY ? 'all' : String(expandDepth);
+
+  const handleChainChange = (nextTab: ActiveTabId): void => {
+    setActiveTab(nextTab);
+    setSelectedNodeId('');
+  };
+
+  const handleTurnSelectChange = (nextTurnId: string): void => {
+    setSelectedTurnId(nextTurnId);
+    setSelectedNodeId('');
+    void refreshLive('turn', nextTurnId);
   };
 
   const handleImportSubmit = (rawText: string): void => {
@@ -307,8 +368,8 @@ export function App(): React.ReactElement {
     }
     setImportError('');
     setBundle(parsed.bundle);
-    setDowngradeCode('imported_local');
     setImportOpen(false);
+    setSettingsOpen(false);
   };
 
   const handleImportFileChange = (ev: React.ChangeEvent<HTMLInputElement>): void => {
@@ -330,164 +391,188 @@ export function App(): React.ReactElement {
 
   const handleResetToStatic = (): void => {
     setBundle(staticInitial);
-    setDowngradeCode('');
     setImportOpen(false);
     setImportError('');
+    setSettingsOpen(false);
   };
 
-  const handleSessionChange = (nextSid: string): void => {
-    setSelectedSessionId(nextSid);
-    setStepFilter('all');
-    if (activeTab !== 'turn') {
-      setActiveTab('turn');
-    }
-    void refreshLive('turn', nextSid);
+  const handleOpenSourceRootSettings = (): void => {
+    setSettingsOpen(true);
+    window.setTimeout(() => {
+      sourceRootInputRef.current?.focus();
+    }, 40);
   };
 
-  const evidenceMode = bundle?.evidenceMode ?? 'static_only';
-  const runtimeSpanCount = activeChain?.runtimeSpanCount ?? 0;
-  const totalNodeCount = activeChain?.nodes.length ?? 0;
+  const effectiveSourceRoot = customSourceRoot.trim().length > 0
+    ? customSourceRoot.trim()
+    : serverSourceRoot;
   const versionText = bundle !== null ? `v${bundle.meta.appVersion} @ ${bundle.meta.gitCommit}` : '未加载';
-  const compactNotice = isOfflineFile ? '' : formatCompactOnlineNotice(downgradeCode);
-
-  let runtimePillClass = 'is-idle';
-  let runtimePillText = `调用栈 · ${String(totalNodeCount)} 帧`;
-  if (evidenceMode === 'runtime_merged' && runtimeSpanCount > 0) {
-    runtimePillClass = 'is-live';
-    runtimePillText = `⚡ 实时捕获 · ${String(runtimeSpanCount)} spans`;
-  } else if (evidenceMode === 'runtime_merged') {
-    runtimePillClass = 'is-online';
-    runtimePillText = '● 实时在线 · 等待新对话';
-  } else if (evidenceMode === 'imported') {
-    runtimePillClass = 'is-imported';
-    runtimePillText = `⬆ 本地导入 · ${String(runtimeSpanCount)} spans`;
-  }
-
-  const observedBootMode = detectObservedBootMode(findChain(bundle, 'boot'));
+  const inspectorOpen = activeTab !== 'review' && selectedNode !== undefined;
 
   return (
     <div className="sd-shell">
-      <header className="sd-header">
-        <div className="sd-brand">
-          <span className="sd-logo">JB</span>
-          <span className="sd-brand-title">JimuBots 调用栈分层文档</span>
-          <span className="sd-brand-ver sd-mono">{versionText}</span>
-        </div>
+      <header className="sd-topbar" aria-label="调用栈顶部工具栏">
+        <div className="sd-topbar-left">
+          <span className="sd-logo" title={`JimuBots 调用栈文档 · ${versionText}`}>JB</span>
 
-        <nav className="sd-tabs" aria-label="调用栈视图切换">
-          <button
-            type="button"
-            className={activeTab === 'boot' ? 'sd-tab is-active' : 'sd-tab'}
-            onClick={() => {
-              setActiveTab('boot');
-              setStepFilter('all');
-            }}
+          <select
+            className="sd-select sd-select-chain"
+            aria-label="选择调用链路视图"
+            value={activeTab}
+            onChange={(ev) => handleChainChange(ev.target.value as ActiveTabId)}
           >
-            启动链路（Rust 壳 → Main → 就绪）
-          </button>
-          <button
-            type="button"
-            className={activeTab === 'turn' ? 'sd-tab is-active' : 'sd-tab'}
-            onClick={() => setActiveTab('turn')}
-          >
-            一轮对话链路（入站 → 四关口 → 回复）
-          </button>
-          <button
-            type="button"
-            className={activeTab === 'review' ? 'sd-tab is-active' : 'sd-tab'}
-            onClick={() => setActiveTab('review')}
-          >
-            全函数监控架构评审
-          </button>
-        </nav>
+            <option value="boot">启动链路</option>
+            <option value="turn">对话链路</option>
+            <option value="review">架构评审</option>
+          </select>
 
-        <div className="sd-header-actions">
-          {!isOfflineFile && (
-            <input
-              type="password"
-              className="sd-token-input"
-              placeholder="可选 Bearer 令牌"
-              aria-label="可选访问令牌"
-              value={authToken}
-              onChange={(ev) => setAuthToken(ev.target.value)}
-            />
-          )}
-          <button
-            type="button"
-            className="sd-btn"
-            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-          >
-            {theme === 'dark' ? '☀ 浅色' : '☾ 暗色'}
-          </button>
-        </div>
-      </header>
-
-      <section className="sd-runtime-bar" aria-label="实时会话与变量摘要栏">
-        <div className="sd-runtime-left">
-          <span className={`sd-ev-badge ${runtimePillClass}`}>{runtimePillText}</span>
-
-          {sessions.length > 0 && (
+          {activeTab === 'boot' && (
             <select
-              className="sd-select sd-mono"
-              aria-label="选择实时捕获会话"
-              value={selectedSessionId}
-              onChange={(ev) => handleSessionChange(ev.target.value)}
+              className="sd-select sd-select-context"
+              aria-label="启动记录上下文"
+              value="current"
+              onChange={() => undefined}
             >
-              {sessions.map((sess) => (
-                <option key={sess.sessionId} value={sess.sessionId}>
-                  {sess.sessionId} · {sess.spanCount} spans · {sess.stepCount} 步
+              <option value="current">
+                {stackDocView.formatBootOptionLabel(bootSummary)}
+              </option>
+            </select>
+          )}
+
+          {activeTab === 'turn' && (
+            <select
+              className="sd-select sd-select-context"
+              aria-label="选择对话轮次"
+              value={selectedTurnId}
+              onChange={(ev) => handleTurnSelectChange(ev.target.value)}
+            >
+              {turns.length === 0 && (
+                <option value="">暂无捕获对话（发送 #调试 可触发全链路采集）</option>
+              )}
+              {turns.map((turn) => (
+                <option key={turn.turnId} value={turn.turnId}>
+                  {stackDocView.formatTurnOptionLabel(turn)}
                 </option>
               ))}
             </select>
           )}
-
-          {runtimeSummary.variables.length > 0 && (
-            <div className="sd-live-summary" aria-label="实时捕获关键变量">
-              {runtimeSummary.variables.map((item) => (
-                <span key={item.key} className="sd-summary-chip sd-mono">
-                  <span className="sd-var-k">{item.key}</span>
-                  <span className="sd-var-v">={item.value}</span>
-                </span>
-              ))}
-            </div>
-          )}
-
-          {compactNotice.length > 0 && (
-            <span className="sd-banner-reason">{compactNotice}</span>
-          )}
-
-          {evidenceMode === 'imported' && (
-            <span className="sd-warn-pill">⚠ 本地导入数据未经服务端脱敏</span>
-          )}
         </div>
 
-        <div className="sd-runtime-right">
+        <div className="sd-topbar-right">
+          {activeTab !== 'review' && (
+            <>
+              <select
+                className="sd-select sd-select-depth"
+                aria-label="选择默认展开层级"
+                value={depthSelectValue}
+                onChange={(ev) => handleDepthSelectChange(ev.target.value)}
+              >
+                <option value="1">展开 1 层</option>
+                <option value="2">展开 2 层</option>
+                <option value="3">展开 3 层</option>
+                <option value="all">全部展开</option>
+                <option value="0">全部折叠</option>
+              </select>
+
+              <input
+                ref={searchInputRef}
+                type="search"
+                className="sd-search"
+                placeholder="搜索函数 / 文件 / 变量"
+                aria-label="搜索调用栈节点"
+                value={searchQuery}
+                onChange={(ev) => setSearchQuery(ev.target.value)}
+              />
+            </>
+          )}
+
           {!isOfflineFile && activeTab !== 'review' && (
             <button
               type="button"
-              className="sd-btn sd-btn-primary"
+              className="sd-btn"
               disabled={loadingLive}
+              title="刷新实时捕获数据"
               onClick={() => void refreshLive(activeTab)}
             >
-              {loadingLive ? '同步中…' : '⟳ 刷新实时'}
+              {loadingLive ? '同步中…' : '⟳ 刷新'}
             </button>
           )}
 
           <button
             type="button"
-            className="sd-btn"
-            onClick={() => setImportOpen((cur) => !cur)}
+            className="sd-btn sd-btn-icon"
+            title={theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
+            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
           >
-            ⬆ 导入 JSON
+            {theme === 'dark' ? '☀ 浅色' : '☾ 深色'}
           </button>
 
-          {evidenceMode === 'imported' && (
-            <button type="button" className="sd-btn" onClick={handleResetToStatic}>
-              恢复快照
+          <div className="sd-settings-wrap" ref={settingsMenuRef}>
+            <button
+              type="button"
+              className={settingsOpen ? 'sd-btn sd-btn-more is-active' : 'sd-btn sd-btn-more'}
+              aria-label="更多设置"
+              aria-expanded={settingsOpen}
+              title="更多设置"
+              onClick={() => setSettingsOpen((cur) => !cur)}
+            >
+              ⋯
             </button>
-          )}
+
+            {settingsOpen && (
+              <div className="sd-popover" role="dialog" aria-label="调用栈设置">
+                <div className="sd-popover-head">
+                  <span className="sd-popover-title">设置</span>
+                  <span className="sd-popover-ver sd-mono">{versionText}</span>
+                </div>
+
+                <label className="sd-popover-field">
+                  <span>本机源码根目录（VS Code 跳转）</span>
+                  <input
+                    ref={sourceRootInputRef}
+                    type="text"
+                    className="sd-popover-input sd-mono"
+                    placeholder={serverSourceRoot || '例如 C:/workspace/jimubots'}
+                    value={customSourceRoot}
+                    onChange={(ev) => handleSaveCustomSourceRoot(ev.target.value)}
+                  />
+                </label>
+
+                {!isOfflineFile && (
+                  <label className="sd-popover-field">
+                    <span>可选 Bearer 令牌</span>
+                    <input
+                      type="password"
+                      className="sd-popover-input"
+                      placeholder="远端访问时填写管理员令牌"
+                      value={authToken}
+                      onChange={(ev) => setAuthToken(ev.target.value)}
+                    />
+                  </label>
+                )}
+
+                <div className="sd-popover-actions">
+                  <button
+                    type="button"
+                    className="sd-btn"
+                    onClick={() => {
+                      setImportOpen(true);
+                      setSettingsOpen(false);
+                    }}
+                  >
+                    ⬆ 导入 JSON
+                  </button>
+                  {bundle?.evidenceMode === 'imported' && (
+                    <button type="button" className="sd-btn" onClick={handleResetToStatic}>
+                      恢复快照
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
-      </section>
+      </header>
 
       {importOpen && (
         <section className="sd-import-drawer" aria-label="本地导入 JSON 快照">
@@ -517,104 +602,7 @@ export function App(): React.ReactElement {
         </section>
       )}
 
-      {activeTab !== 'review' && (
-        <section className="sd-toolbar" aria-label="层级展开与搜索工具栏">
-          <div className="sd-toolbar-group">
-            <button
-              type="button"
-              className={expandDepth === 1 && overrides.size === 0 ? 'sd-pill is-active' : 'sd-pill'}
-              onClick={() => handleApplyDepth(1)}
-            >
-              展开 1 层
-            </button>
-            <button
-              type="button"
-              className={expandDepth === 2 && overrides.size === 0 ? 'sd-pill is-active' : 'sd-pill'}
-              onClick={() => handleApplyDepth(2)}
-            >
-              展开 2 层
-            </button>
-            <button
-              type="button"
-              className={expandDepth === 3 && overrides.size === 0 ? 'sd-pill is-active' : 'sd-pill'}
-              onClick={() => handleApplyDepth(3)}
-            >
-              展开 3 层
-            </button>
-            <button
-              type="button"
-              className={expandDepth === Number.POSITIVE_INFINITY && overrides.size === 0 ? 'sd-pill is-active' : 'sd-pill'}
-              onClick={() => handleApplyDepth(Number.POSITIVE_INFINITY)}
-            >
-              全部展开
-            </button>
-            <button
-              type="button"
-              className={expandDepth === 0 && overrides.size === 0 ? 'sd-pill is-active' : 'sd-pill'}
-              onClick={() => handleApplyDepth(0)}
-            >
-              全部折叠
-            </button>
-          </div>
-
-          <div className="sd-toolbar-group">
-            <input
-              ref={searchInputRef}
-              type="search"
-              className="sd-search"
-              placeholder="搜索 symbol / file / doc / paramKey (/)"
-              value={searchQuery}
-              onChange={(ev) => setSearchQuery(ev.target.value)}
-            />
-          </div>
-        </section>
-      )}
-
-      {activeTab === 'boot' && (
-        <section className="sd-substrip">
-          <div className="sd-branch-group">
-            <span className="sd-banner-reason">Rust 壳 spawn_backend 双分支：</span>
-            <span className={observedBootMode === 'Binary' ? 'sd-branch-chip is-active' : 'sd-branch-chip'}>
-              Binary：jimubots-server serve --data &lt;dir&gt; --port &lt;port&gt;
-            </span>
-            <span className={observedBootMode === 'DevBun' ? 'sd-branch-chip is-active' : 'sd-branch-chip'}>
-              DevBun：bun src/Main.ts serve --data &lt;dir&gt; --port &lt;port&gt;
-            </span>
-          </div>
-          <span className="sd-kbd-hint">快捷键：j/k 移动 · ←/→ 折叠展开 · / 搜索 · e 展开子树</span>
-        </section>
-      )}
-
-      {activeTab === 'turn' && (
-        <section className="sd-substrip">
-          <div className="sd-branch-group">
-            <span className="sd-banner-reason">推理步分段：</span>
-            <button
-              type="button"
-              className={stepFilter === 'all' ? 'sd-pill is-active' : 'sd-pill'}
-              onClick={() => setStepFilter('all')}
-            >
-              全部步骤
-            </button>
-            {stepTags.map((tag) => (
-              <button
-                key={tag}
-                type="button"
-                className={stepFilter === tag ? 'sd-pill is-active sd-mono' : 'sd-pill sd-mono'}
-                onClick={() => setStepFilter(tag)}
-              >
-                {tag}
-              </button>
-            ))}
-            {stepTags.length === 0 && (
-              <span className="sd-banner-reason">（捕获真实对话后自动按 step#0 / step#1 分段展开）</span>
-            )}
-          </div>
-          <span className="sd-kbd-hint">快捷键：j/k 移动 · ←/→ 折叠展开 · / 搜索 · e 展开子树</span>
-        </section>
-      )}
-
-      <main className="sd-main">
+      <main className={inspectorOpen ? 'sd-main has-inspector' : 'sd-main'}>
         {activeTab === 'review' && bundle !== null && (
           <archReviewMod.ArchReviewTab meta={bundle.meta} />
         )}
@@ -626,10 +614,8 @@ export function App(): React.ReactElement {
                 key={row.node.id}
                 row={row}
                 isSelected={selectedNodeId === row.node.id}
-                copiedAnchorId={copiedAnchorId}
                 onSelect={setSelectedNodeId}
                 onToggleExpand={handleToggleExpand}
-                onCopySource={handleCopySource}
               />
             ))}
           </div>
@@ -641,6 +627,17 @@ export function App(): React.ReactElement {
           </div>
         )}
       </main>
+
+      {inspectorOpen && selectedNode !== undefined && (
+        <inspectorMod.VariableInspectorDrawer
+          node={selectedNode}
+          sourceRoot={effectiveSourceRoot}
+          copiedSource={copiedSourceId === selectedNode.id}
+          onCopySource={handleCopySource}
+          onOpenSettings={handleOpenSourceRootSettings}
+          onClose={() => setSelectedNodeId('')}
+        />
+      )}
     </div>
   );
 }

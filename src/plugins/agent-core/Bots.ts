@@ -14,6 +14,7 @@ import * as channelHelpers from '../../utils/ChannelHelpers.ts';
 import * as checks from '../../utils/Checks.ts';
 import type { BotConfig } from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
+import * as paramDiff from '../../utils/ParamDiff.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
 import * as spanContext from '../../utils/SpanContext.ts';
 import type { DbSession } from '../db/index.ts';
@@ -2617,15 +2618,29 @@ export class BotsService extends cordis.Service {
       cleanClientMsgId = input.clientMsgId.trim();
     }
 
+    const isDebug = paramDiff.isStackDocDebugText(cleanText) || input.debug === true;
+    const parsedCmdMatch = /^(?:\/\S+|#\S+)/u.exec(cleanText.trim());
+    const memHistoryCount = this.ctx.sessions.get(targetSessionId)?.messages.length ?? 0;
+    let systemPromptCount = 0;
+    if (bot.systemPrompt.trim().length > 0) {
+      systemPromptCount = 1;
+    }
     const traceParams: Record<string, unknown> = {
       botId: bot.id,
       sessionId: targetSessionId,
       channel: messageChannel,
       workspace: wsInfo.name,
       model: overrideModel ?? bot.model,
+      userTextPreview: paramDiff.buildRedactedTextPreview(cleanText, 120),
+      isDebug,
+      historyCount: memHistoryCount,
       textLength: cleanText.length,
       attachmentCount: normalizedAttachments.length,
       status: 'running',
+      ...(isDebug && {
+        systemPromptCount,
+        ...(parsedCmdMatch !== null && { parsedCommand: parsedCmdMatch[0] }),
+      }),
     };
     return spanContext.traceFn({
       anchorKey: 'turn/src/plugins/agent-core/Bots.ts#BotsService.receiveMessage',
@@ -2651,10 +2666,19 @@ export class BotsService extends cordis.Service {
         });
         traceParams.status = result.status;
         traceParams.replyLength = result.reply.length;
+        traceParams.replyPreview = paramDiff.buildRedactedTextPreview(result.reply, 120);
         traceParams.steps = result.steps;
         traceParams.toolCount = result.toolRecords.length;
         if (result.routedTo !== undefined && result.routedTo.length > 0) {
           traceParams.routedTo = result.routedTo;
+          traceParams.routeTarget = result.routedTo;
+        }
+        if (isDebug) {
+          traceParams.toolNames = result.toolRecords.map((item) => item.name);
+          traceParams.answerPreview = paramDiff.buildRedactedTextPreview(result.reply, 160);
+          if (result.routedTo !== undefined && result.routedTo.length > 0) {
+            traceParams.matchedRouteRule = `bot:${result.routedTo}`;
+          }
         }
         return result;
       },

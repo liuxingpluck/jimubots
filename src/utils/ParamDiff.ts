@@ -195,6 +195,35 @@ export function redactParamString(raw: string, maxLen: number = DEFAULT_MAX_STRI
   return { text: cleaned, truncated: false };
 }
 
+/** 匹配用户消息中显式触发全链路深度调试采集的 `#调试` 或 `#debug` 标记。 */
+const STACK_DOC_DEBUG_TAG_RE = /#(?:调试|debug(?![A-Za-z0-9_]))/iu;
+
+/**
+ * 判断用户消息正文是否包含 `#调试` 或 `#debug` 深度采集触发标记。
+ * @param text 用户原始消息文本。
+ * @returns 命中调试标记返回 true。
+ */
+export function isStackDocDebugText(text: string): boolean {
+  if (text.trim().length === 0) return false;
+
+  return STACK_DOC_DEBUG_TAG_RE.test(text);
+}
+
+/**
+ * 为用户消息或回复生成经 SEC-02 强脱敏的单行安全预览（默认上限 80 字，绝不泄露明文密钥）。
+ * @param rawText 原始文本。
+ * @param maxLen 最大保留字符数（默认 80）。
+ * @returns 脱敏且折叠空白后的短预览文本。
+ */
+export function buildRedactedTextPreview(rawText: string, maxLen = 80): string {
+  const safeLimit = Math.max(8, Math.floor(maxLen));
+  const scrubbed = redactParamString(rawText, Math.max(safeLimit * 3, 256)).text;
+  const singleLine = scrubbed.replace(/\s+/gu, ' ').trim();
+  if (singleLine.length <= safeLimit) return singleLine;
+
+  return `${singleLine.slice(0, safeLimit)}…`;
+}
+
 /**
  * 规范化截断限额配置。
  * @param limits 可选外部覆盖限额。
