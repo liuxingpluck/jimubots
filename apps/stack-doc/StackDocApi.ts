@@ -45,6 +45,16 @@ export function isFileProtocol(): boolean {
 }
 
 /**
+ * 判断当前页面是否运行于本机回环地址（`127.0.0.1` / `localhost` / `::1`）。
+ * @returns 处于本机回环地址返回 true。
+ */
+export function isLoopbackHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.trim().toLowerCase();
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+}
+
+/**
  * 从 HTML 内联 `<script type="application/json" id="stack-doc-static">` 中读取构建期静态 AST 快照。
  * @returns 解析成功的静态 `StackDocBundle`；缺失或损坏返回 null。
  */
@@ -109,6 +119,7 @@ export async function fetchLiveStackDoc(input: {
   readonly sessionId: string;            /** 可选会话 ID */
   readonly turnId?: string;              /** 可选单轮消息 ID */
   readonly authToken: string;            /** 可选 Bearer 令牌 */
+  readonly revealSecrets?: boolean;      /** 仅本机回环可请求返回明文以支持前端一键灰化开关 */
 }): Promise<FetchLiveStackDocResult> {
   if (isFileProtocol()) {
     return { ok: false, offlineOrReason: 'file_offline', statusCode: 0 };
@@ -121,6 +132,9 @@ export async function fetchLiveStackDoc(input: {
     params.set('turnId', cleanTurnId);
   } else if (input.sessionId.trim().length > 0) {
     params.set('sessionId', input.sessionId.trim());
+  }
+  if (input.revealSecrets === true) {
+    params.set('revealSecrets', '1');
   }
 
   try {

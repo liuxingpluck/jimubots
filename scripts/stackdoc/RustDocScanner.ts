@@ -17,6 +17,7 @@ export interface RustFunctionItem {
   readonly endLine: number;        /** 函数体闭合花括号行号（1 基） */
   readonly signature: string;      /** 裁剪至 200 字符的函数签名 */
   readonly docSummary: string;     /** 紧邻 fn 上方的 /// 文档首段；缺失为空串 */
+  readonly docFull: string;        /** 紧邻 fn 上方的完整 /// 文档；缺失为空串 */
 }
 
 /** `scanRustSource` 单对象入参（遵循 `#783`）。 */
@@ -38,6 +39,7 @@ interface PendingFnFrame {
   readonly startLine: number;      /** fn 声明行号 */
   readonly signature: string;      /** 函数头签名 */
   readonly docSummary: string;     /** 提取的文档首段 */
+  readonly docFull: string;        /** 提取的完整文档 */
   openBraceDepth: number;          /** 函数体 `{` 后的花括号深度；尚未遇到 `{` 时为 -1 */
 }
 
@@ -305,6 +307,7 @@ export function scanRustSource(input: ScanRustSourceInput): RustFunctionItem[] {
           currentImpl = topImpl.targetName;
         }
         const docSummary = formatRustDocSummary(pendingDocLines);
+        const docFull = pendingDocLines.map((line) => line.trim()).join('\n').trim();
         pendingDocLines = [];
         pendingFns.push({
           name: fnMatch[1] ?? '',
@@ -312,6 +315,7 @@ export function scanRustSource(input: ScanRustSourceInput): RustFunctionItem[] {
           startLine: lineNo,
           signature: extractRustSignature(lines, lineIdx),
           docSummary,
+          docFull,
           openBraceDepth: -1,
         });
       }
@@ -364,6 +368,7 @@ export function scanRustSource(input: ScanRustSourceInput): RustFunctionItem[] {
               endLine: lineNo,
               signature: fnFrame.signature,
               docSummary: fnFrame.docSummary,
+              docFull: fnFrame.docFull,
             });
             pendingFns.splice(idx, 1);
             break;
@@ -392,6 +397,7 @@ export function scanRustSource(input: ScanRustSourceInput): RustFunctionItem[] {
               endLine: lineNo,
               signature: fnFrame.signature,
               docSummary: fnFrame.docSummary,
+              docFull: fnFrame.docFull,
             });
             pendingFns.splice(idx, 1);
           }

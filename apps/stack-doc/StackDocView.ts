@@ -482,6 +482,216 @@ export interface InspectorVariableRow {
   readonly truncated: boolean;                               /** 是否发生截断 */
 }
 
+/** 洋葱圈分层架构归属标识（外壳 / 第0~3圈）。 */
+export type OnionLayerId = 'shell' | 'ring0' | 'ring1' | 'ring2' | 'ring3';
+
+/** 洋葱圈分层徽章元数据。 */
+export interface OnionLayerInfo {
+  readonly layerId: OnionLayerId;                            /** 分层枚举标识 */
+  readonly label: string;                                    /** 中文分层徽章文案 */
+  readonly cssClass: string;                                 /** 对应样式类名 */
+}
+
+/** 对话链路 6 大核心检查点元数据。 */
+export interface CoreCheckpointInfo {
+  readonly index: 1 | 2 | 3 | 4 | 5 | 6;                     /** 核心检查点序号（1~6） */
+  readonly label: string;                                    /** 核心检查点中文徽章（如 核心1·提示词组装） */
+}
+
+/** 四件套核心骨架文件集合（第 0 圈）。 */
+const RING0_SKELETON_FILES = new Set<string>([
+  'src/Main.ts',
+  'src/Resources.ts',
+  'src/Sessions.ts',
+  'src/Tools.ts',
+]);
+
+/**
+ * 将任意调用栈节点归类到洋葱圈架构层级（外壳 / 第0圈·骨架 / 第1圈·内核 / 第2圈·HTTP / 第3圈·飞书）。
+ * @param node 目标调用栈节点。
+ * @returns 洋葱圈层级标识、中文标签与样式类名。
+ */
+export function classifyOnionLayer(node: StackDocNode): OnionLayerInfo {
+  const file = node.file.replaceAll('\\', '/').trim();
+  if (file.startsWith('apps/shell/') || node.execKind === 'external_shell') {
+    return { layerId: 'shell', label: '外壳', cssClass: 'sd-onion-shell' };
+  }
+  if (RING0_SKELETON_FILES.has(file)) {
+    return { layerId: 'ring0', label: '第0圈·骨架', cssClass: 'sd-onion-ring0' };
+  }
+  if (
+    file.startsWith('src/plugins/feishu/')
+    || file.startsWith('src/plugins/collab/')
+    || file.startsWith('src/plugins/peer-node/')
+    || file.startsWith('src/plugins/peer-api/')
+  ) {
+    return { layerId: 'ring3', label: '第3圈·飞书', cssClass: 'sd-onion-ring3' };
+  }
+  if (
+    file === 'src/Server.ts'
+    || file.startsWith('src/plugins/web-api/')
+    || file.startsWith('src/plugins/auth/')
+    || file.startsWith('src/plugins/playground/')
+    || file.startsWith('src/plugins/ctlist/')
+  ) {
+    return { layerId: 'ring2', label: '第2圈·HTTP', cssClass: 'sd-onion-ring2' };
+  }
+  return { layerId: 'ring1', label: '第1圈·内核', cssClass: 'sd-onion-ring1' };
+}
+
+/**
+ * 识别对话链路中的 6 大核心检查点（仅做视觉高亮与徽章标注，绝不隐藏任何非核心节点）。
+ * @param node 目标调用栈节点。
+ * @returns 命中核心检查点返回编号与中文标签，否则返回 null。
+ */
+export function getCoreCheckpointInfo(node: StackDocNode): CoreCheckpointInfo | null {
+  if (node.anchorId.startsWith('boot/')) return null;
+
+  const file = node.file.replaceAll('\\', '/');
+  const symLower = node.symbol.toLowerCase();
+  const anchorLower = node.anchorId.toLowerCase();
+
+  //M 核心 3：模型推理（model-pi / callModel / streamModel，优先于 before-model 关口子监听器匹配）
+  if (
+    file.startsWith('src/plugins/model-pi/')
+    || symLower.includes('model-pi')
+    || symLower.includes('modelpi')
+    || symLower.includes('callmodel')
+    || symLower.includes('streammodel')
+    || anchorLower.includes('/model-pi/')
+  ) {
+    return { index: 3, label: '核心3·模型推理' };
+  }
+
+  //M 核心 1：提示词组装（BotsService.receiveMessage / context-fit / assemble）
+  if (
+    node.symbol === 'BotsService.receiveMessage'
+    || node.anchorId === 'turn/src/plugins/agent-core/Bots.ts#BotsService.receiveMessage'
+    || symLower.includes('context-fit')
+    || symLower.includes('contextfit')
+    || symLower.includes('assemble')
+    || file.includes('ContextFit.ts')
+  ) {
+    return { index: 1, label: '核心1·提示词组装' };
+  }
+
+  //M 核心 2：模型前关口（session/before-model）
+  if (
+    (node.execKind === 'gate' && node.eventName === 'session/before-model')
+    || node.anchorId === 'turn/gate:session/before-model'
+  ) {
+    return { index: 2, label: '核心2·模型前关口' };
+  }
+
+  //M 核心 4：模型后关口（session/after-model）
+  if (
+    (node.execKind === 'gate' && node.eventName === 'session/after-model')
+    || node.anchorId === 'turn/gate:session/after-model'
+  ) {
+    return { index: 4, label: '核心4·模型后关口' };
+  }
+
+  //M 核心 5：工具执行关口（session/before-tool / Tools.execute / session/after-tool）
+  if (
+    (node.execKind === 'gate' && (node.eventName === 'session/before-tool' || node.eventName === 'session/after-tool'))
+    || node.anchorId === 'turn/gate:session/before-tool'
+    || node.anchorId === 'turn/gate:session/after-tool'
+    || node.symbol === 'Tools.execute'
+    || node.anchorId === 'turn/src/Tools.ts#Tools.execute'
+  ) {
+    return { index: 5, label: '核心5·工具执行关口' };
+  }
+
+  //M 核心 6：终态收口（session/change done / replyMessage）
+  if (
+    node.anchorId === 'turn/event:session/change~done'
+    || (node.execKind === 'event' && node.eventName === 'session/change' && symLower.includes('done'))
+    || symLower.includes('replymessage')
+    || anchorLower.includes('replymessage')
+  ) {
+    return { index: 6, label: '核心6·终态收口' };
+  }
+
+  return null;
+}
+
+/** 识别敏感凭据字段名的正则（用于前端「灰化密钥」一键遮罩开关）。 */
+const UI_SENSITIVE_KEY_RE =
+  /(?:^|[./_-])(?:token|workerToken|worker_token|apiKey|api_key|apikey|appSecret|app_secret|secret|password|passwd|passphrase|authorization|cookie|cookies|encryptKey|encrypt_key|privateKey|private_key|verificationToken|verification_token|accessToken|access_token|refreshToken|refresh_token)$/iu;
+
+/** 匹配嵌套 JSON 文本中敏感键对应字符串值的正则（用于一键灰化遮罩）。 */
+const UI_JSON_SENSITIVE_KV_RE = new RegExp(
+  '("[^"]*(?:token|apiKey|api_key|apikey|secret|password|passwd|passphrase|authorization|cookie|privateKey|private_key|encryptKey|encrypt_key)"\\s*:\\s*)"([^"\\r\\n]+)"',
+  'giu',
+);
+
+/** 匹配 CLI 或文本中内联 `--token <val>` / `Bearer <val>` / `sk-*` 的敏感片段（用于一键灰化遮罩）。 */
+const UI_INLINE_SECRET_RE =
+  /\b(?:(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+|sk-[A-Za-z0-9._-]{6,}|jbp_[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/gu;
+
+/**
+ * 判断变量路径名是否属于敏感凭据字段（用于前端一键「灰化密钥」遮罩）。
+ * @param key 变量键名或路径。
+ * @returns 属于敏感凭据键返回 true。
+ */
+export function isSensitiveVariableKey(key: string): boolean {
+  const clean = key.trim();
+  if (clean.length === 0) return false;
+  if (/^has[A-Z]/u.test(clean)) return false;
+
+  return UI_SENSITIVE_KEY_RE.test(clean);
+}
+
+/**
+ * 对展示文本中的敏感字段值执行前端视觉遮罩（一键「灰化密钥」供录屏/截图使用）。
+ * @param key 变量键名。
+ * @param text 原始展示文本。
+ * @returns 遮罩后的安全文本及是否命中敏感遮罩。
+ */
+export function maskSensitiveVariableDisplay(
+  key: string,
+  text: string,
+): { readonly text: string; readonly masked: boolean } {
+  if (text === '—' || text === 'null' || text === '""' || text.length === 0) {
+    return { text, masked: false };
+  }
+  if (isSensitiveVariableKey(key)) {
+    return { text: '•••••••• (已灰化遮罩)', masked: true };
+  }
+  let masked = false;
+  let out = text.replace(UI_JSON_SENSITIVE_KV_RE, (_m, prefix: string, val: string) => {
+    if (val === '***REDACTED***') return `${prefix}"${val}"`;
+    masked = true;
+    return `${prefix}"••••••••"`;
+  });
+  out = out.replace(UI_INLINE_SECRET_RE, () => {
+    masked = true;
+    return '••••••••';
+  });
+  out = out.replace(/(--?(?:token|worker-token|secret|password|api-key)\s+)(\S+)/giu, (_m, flag: string) => {
+    masked = true;
+    return `${flag}••••••••`;
+  });
+  return { text: out, masked };
+}
+
+/**
+ * 将脱敏 JSON 值完整格式化为可读文本（严禁前端二次截断，对象/数组自动 2 空格缩进美化）。
+ * @param val 脱敏 JSON 值。
+ * @returns 完整未截断的可读字符串。
+ */
+export function formatFullParamValue(val: RedactedJson): string {
+  if (val === null) return 'null';
+  if (typeof val === 'string') {
+    if (val.length === 0) return '""';
+
+    return val;
+  }
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+
+  return JSON.stringify(val, null, 2);
+}
+
 /** 构造 `vscode://file/...` 跳转链接的单对象入参。 */
 export interface BuildVsCodeFileUrlInput {
   readonly sourceRoot: string;                               /** 本机源码根路径（POSIX 或 Windows 格式） */
@@ -507,7 +717,7 @@ export function buildVsCodeFileUrl(input: BuildVsCodeFileUrlInput): string {
 }
 
 /**
- * 为右侧浮动变量检视面板提取节点的全部运行态变量对照行（变化项置顶，辅以全部未变快照键）。
+ * 为右侧浮动变量检视面板提取节点的全部运行态变量对照行（变化项置顶，辅以全部未变快照键，完整展示不裁剪）。
  * @param node 目标调用栈节点。
  * @returns 结构化变量对照行数组。
  */
@@ -535,8 +745,8 @@ export function extractInspectorVariableRows(node: StackDocNode): InspectorVaria
     rows.push({
       key: cleanKey,
       kind: entry.kind,
-      before: entry.kind === 'added' ? '—' : formatCompactParamValue(entry.before, 140),
-      after: entry.kind === 'removed' ? '—' : formatCompactParamValue(entry.after, 140),
+      before: entry.kind === 'added' ? '—' : formatFullParamValue(entry.before),
+      after: entry.kind === 'removed' ? '—' : formatFullParamValue(entry.after),
       isRedacted: false,
       truncated: entry.truncated,
     });
@@ -567,8 +777,8 @@ export function extractInspectorVariableRows(node: StackDocNode): InspectorVaria
     rows.push({
       key,
       kind: isRedacted ? 'redacted' : 'unchanged',
-      before: bVal === undefined ? '—' : formatCompactParamValue(bVal, 140),
-      after: aVal === undefined ? '—' : formatCompactParamValue(aVal, 140),
+      before: bVal === undefined ? '—' : formatFullParamValue(bVal),
+      after: aVal === undefined ? '—' : formatFullParamValue(aVal),
       isRedacted,
       truncated: false,
     });

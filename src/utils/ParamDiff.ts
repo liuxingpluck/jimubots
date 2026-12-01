@@ -28,6 +28,14 @@ export const DEFAULT_MAX_STRING_LEN = 256;
 /** 默认数组最大保留元素数。 */
 export const DEFAULT_MAX_ARRAY_ITEMS = 20;
 
+/** Stack-Doc 实时采集全量参数限额（保留完整路径/长工具清单/安全正文，严守 SEC-02 脱敏与防爆兜底）。 */
+export const STACK_DOC_FULL_LIMITS: SnapshotRedactLimits = {
+  maxDepth: 8,
+  maxKeys: 128,
+  maxStringLen: 8192,
+  maxArrayItems: 128,
+};
+
 /** 显式敏感键名词表（SEC-02）。 */
 const SENSITIVE_EXACT_KEYS = new Set<string>([
   'password_scrypt',
@@ -86,10 +94,11 @@ const INLINE_KV_RE = new RegExp(
 
 /** 参数快照脱敏配置选项。 */
 export interface SnapshotRedactLimits {
-  readonly maxDepth?: number;         /** 最大递归深度（默认 4） */
-  readonly maxKeys?: number;          /** 单对象最大保留键数（默认 64） */
-  readonly maxStringLen?: number;     /** 单字符串最大保留长度（默认 256） */
-  readonly maxArrayItems?: number;    /** 数组最大保留元素数（默认 20） */
+  readonly maxDepth?: number;          /** 最大递归深度（默认 4） */
+  readonly maxKeys?: number;           /** 单对象最大保留键数（默认 64） */
+  readonly maxStringLen?: number;      /** 单字符串最大保留长度（默认 256） */
+  readonly maxArrayItems?: number;     /** 数组最大保留元素数（默认 20） */
+  readonly revealSecrets?: boolean;    /** 仅允许本机回环管理员显式置 true 跳过脱敏（默认 false） */
 }
 
 /** 内部规范化后的限额结构。 */
@@ -98,6 +107,7 @@ interface ResolvedLimits {
   readonly maxKeys: number;           /** 单对象最大键数 */
   readonly maxStringLen: number;      /** 单字符串最大长度 */
   readonly maxArrayItems: number;     /** 数组最大元素数 */
+  readonly revealSecrets: boolean;    /** 是否跳过敏感字段脱敏（仅本机回环管理员显式开启） */
 }
 
 /** 脱敏快照执行结果。 */
@@ -246,7 +256,8 @@ function resolveLimits(limits?: SnapshotRedactLimits): ResolvedLimits {
   if (limits?.maxArrayItems !== undefined && Number.isFinite(limits.maxArrayItems) && limits.maxArrayItems >= 1) {
     maxArrayItems = Math.floor(limits.maxArrayItems);
   }
-  return { maxDepth, maxKeys, maxStringLen, maxArrayItems };
+  const revealSecrets = limits?.revealSecrets === true;
+  return { maxDepth, maxKeys, maxStringLen, maxArrayItems, revealSecrets };
 }
 
 /**
@@ -276,6 +287,13 @@ function redactInner(
   if (typeof value === 'bigint') return String(value);
 
   if (typeof value === 'string') {
+    if (limits.revealSecrets) {
+      if (value.length > limits.maxStringLen) {
+        stats.truncated = true;
+        return `${value.slice(0, limits.maxStringLen)}***TRUNCATED(${String(value.length - limits.maxStringLen)})***`;
+      }
+      return value;
+    }
     const res = redactParamString(value, limits.maxStringLen);
     if (res.truncated) {
       stats.truncated = true;
@@ -337,7 +355,7 @@ function redactInner(
         break;
       }
       keptKeys += 1;
-      if (isParamSensitiveKey(key)) {
+      if (!limits.revealSecrets && isParamSensitiveKey(key)) {
         stats.redactedCount += 1;
         outObj[key] = STACK_DOC_REDACTED;
         continue;
@@ -436,10 +454,11 @@ function diffRedactedValues(
   afterVal: RedactedJson,
   depth: number,
   maxDepth: number,
+  revealSecrets: boolean,
   entries: ParamDiffEntry[],
   counters: MutableDiffCounters,
 ): void {
-  if (beforeVal === STACK_DOC_REDACTED || afterVal === STACK_DOC_REDACTED) {
+  if (!revealSecrets && (beforeVal === STACK_DOC_REDACTED || afterVal === STACK_DOC_REDACTED)) {
     counters.redacted += 1;
     entries.push({
       path: pointer || '/',
@@ -463,7 +482,7 @@ function diffRedactedValues(
       const childPath = `${pointer}/${escapePointerSegment(key)}`;
       const inBefore = Object.hasOwn(beforeVal, key);
       const inAfter = Object.hasOwn(afterVal, key);
-      if (isParamSensitiveKey(key)) {
+      if (!revealSecrets && isParamSensitiveKey(key)) {
         counters.redacted += 1;
         entries.push({
           path: childPath,
@@ -500,7 +519,7 @@ function diffRedactedValues(
       }
       const leftVal: RedactedJson = beforeVal[key] ?? null;
       const rightVal: RedactedJson = afterVal[key] ?? null;
-      diffRedactedValues(childPath, leftVal, rightVal, depth + 1, maxDepth, entries, counters);
+      diffRedactedValues(childPath, leftVal, rightVal, depth + 1, maxDepth, revealSecrets, entries, counters);
     }
     return;
   }
@@ -535,7 +554,7 @@ function diffRedactedValues(
       }
       const leftItem: RedactedJson = beforeVal[idx] ?? null;
       const rightItem: RedactedJson = afterVal[idx] ?? null;
-      diffRedactedValues(childPath, leftItem, rightItem, depth + 1, maxDepth, entries, counters);
+      diffRedactedValues(childPath, leftItem, rightItem, depth + 1, maxDepth, revealSecrets, entries, counters);
     }
     return;
   }
@@ -578,7 +597,7 @@ export function computeParamDiff(input: ComputeParamDiffInput): ComputeParamDiff
     };
   }
 
-  diffRedactedValues('', beforeSafe, afterSafe, 0, resolved.maxDepth, entries, counters);
+  diffRedactedValues('', beforeSafe, afterSafe, 0, resolved.maxDepth, resolved.revealSecrets, entries, counters);
   return {
     before: beforeSafe,
     after: afterSafe,

@@ -59,11 +59,13 @@ function readStoredSourceRoot(): string {
 export function App(): React.ReactElement {
   const staticInitial = React.useMemo(() => stackDocApi.readEmbeddedStaticBundle(), []);
   const isOfflineFile = React.useMemo(() => stackDocApi.isFileProtocol(), []);
+  const isLoopback = React.useMemo(() => stackDocApi.isLoopbackHost(), []);
   const [bundle, setBundle] = React.useState<StackDocBundle | null>(staticInitial);
   const [activeTab, setActiveTab] = React.useState<ActiveTabId>('boot');
   const [theme, setTheme] = React.useState<'dark' | 'light'>('dark');
   const [authToken, setAuthToken] = React.useState<string>('');
   const [loadingLive, setLoadingLive] = React.useState<boolean>(false);
+  const [maskSecrets, setMaskSecrets] = React.useState<boolean>(false);
 
   //M 本机源码路径（服务端自动探测 + 本地手动配置覆盖）
   const [serverSourceRoot, setServerSourceRoot] = React.useState<string>(staticInitial?.sourceRoot ?? '');
@@ -154,6 +156,7 @@ export function App(): React.ReactElement {
         sessionId: '',
         turnId: targetTab === 'turn' ? effectiveTurnId : '',
         authToken,
+        revealSecrets: isLoopback,
       });
       setLoadingLive(false);
 
@@ -167,7 +170,7 @@ export function App(): React.ReactElement {
         }
       }
     },
-    [authToken, isOfflineFile, selectedTurnId],
+    [authToken, isLoopback, isOfflineFile, selectedTurnId],
   );
 
   React.useEffect(() => {
@@ -413,7 +416,7 @@ export function App(): React.ReactElement {
     <div className="sd-shell">
       <header className="sd-topbar" aria-label="调用栈顶部工具栏">
         <div className="sd-topbar-left">
-          <span className="sd-logo" title={`JimuBots 调用栈文档 · ${versionText}`}>JB</span>
+          <span className="sd-logo" title={`JimuBots 调用栈文档 · ${versionText}`}>积木</span>
 
           <select
             className="sd-select sd-select-chain"
@@ -495,6 +498,17 @@ export function App(): React.ReactElement {
               onClick={() => void refreshLive(activeTab)}
             >
               {loadingLive ? '同步中…' : '⟳ 刷新'}
+            </button>
+          )}
+
+          {activeTab !== 'review' && (
+            <button
+              type="button"
+              className={maskSecrets ? 'sd-btn sd-btn-mask is-active' : 'sd-btn sd-btn-mask'}
+              title={maskSecrets ? '当前已灰化密钥，点击恢复本机明文显示' : '一键灰化所有敏感密钥（适合截图或录屏演示）'}
+              onClick={() => setMaskSecrets((cur) => !cur)}
+            >
+              {maskSecrets ? '👁 显示明文' : '🙈 灰化密钥'}
             </button>
           )}
 
@@ -633,6 +647,8 @@ export function App(): React.ReactElement {
           node={selectedNode}
           sourceRoot={effectiveSourceRoot}
           copiedSource={copiedSourceId === selectedNode.id}
+          maskSecrets={maskSecrets}
+          onToggleMaskSecrets={() => setMaskSecrets((cur) => !cur)}
           onCopySource={handleCopySource}
           onOpenSettings={handleOpenSourceRootSettings}
           onClose={() => setSelectedNodeId('')}

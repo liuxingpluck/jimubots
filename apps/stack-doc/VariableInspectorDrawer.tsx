@@ -1,11 +1,12 @@
 /**
- * JimuBots #351 右侧浮动变量检视面板（apps/stack-doc/VariableInspectorDrawer.tsx）：
- * 1. 点击任意启动链路或对话链路卡片即刻浮现，支持 Esc 与 × 关闭；
+ * JimuBots #351 / #354 右侧宽幅浮动变量检视面板（apps/stack-doc/VariableInspectorDrawer.tsx）：
+ * 1. 点击任意启动链路或对话链路卡片即刻浮现，520px 宽幅垂直滚动，支持 Esc 与 × 关闭；
  * 2. 提供一键「在 VS Code 打开」按钮（直达 `vscode://file/<sourceRoot>/<file>:<startLine>`）；
- * 3. 结构化展示真实运行态变量表（进入前 Before → 离开后 After，高亮新增/变更/删除/脱敏）与可折叠原始 JSON 快照。
+ * 3. 采用全宽堆叠变量卡片（彻底告别窄列截断），完整展示真实路径/长工具数组/安全文本，并提供单项与原始 JSON 一键复制。
  */
 import * as React from 'react';
 import type { StackDocExecKind, StackDocNode } from '../../src/types/StackDoc.ts';
+import type { InspectorVariableRow } from './StackDocView.ts';
 import * as stackDocView from './StackDocView.ts';
 
 /** 右侧浮动检视面板属性。 */
@@ -13,6 +14,8 @@ export interface VariableInspectorDrawerProps {
   readonly node: StackDocNode;                           /** 当前选中的调用栈节点 */
   readonly sourceRoot: string;                           /** 本机源码根目录（来自服务端或本地配置） */
   readonly copiedSource: boolean;                        /** 是否刚复制完源码位置 */
+  readonly maskSecrets: boolean;                         /** 是否启用前端「灰化密钥」一键遮罩 */
+  readonly onToggleMaskSecrets: () => void;              /** 切换「灰化密钥 / 显示明文」回调 */
   readonly onCopySource: (node: StackDocNode) => void;   /** 复制源码路径回调 */
   readonly onOpenSettings: () => void;                   /** 引导打开设置弹层配置本地源码路径 */
   readonly onClose: () => void;                          /** 关闭浮动面板回调 */
@@ -49,19 +52,50 @@ function getStatusLabel(status: string): string {
 }
 
 /**
- * 渲染右侧固定浮动变量检视面板。
+ * 将变量差异状态映射为清晰中文药丸文案与样式类。
+ * @param kind 差异类型。
+ * @returns 标签文案与样式类。
+ */
+function getVarKindBadge(kind: InspectorVariableRow['kind']): {
+  readonly label: string;
+  readonly cssClass: string;
+} {
+  if (kind === 'added') return { label: '新增', cssClass: 'is-add' };
+  if (kind === 'changed') return { label: '已变更', cssClass: 'is-chg' };
+  if (kind === 'removed') return { label: '已移除', cssClass: 'is-rem' };
+  if (kind === 'redacted') return { label: '已脱敏', cssClass: 'is-red' };
+
+  return { label: '未变', cssClass: 'is-unchanged' };
+}
+
+/**
+ * 渲染右侧宽幅固定浮动变量检视面板。
  * @param props 面板属性。
  * @returns React 元素。
  */
 export function VariableInspectorDrawer(props: VariableInspectorDrawerProps): React.ReactElement {
   const { node, sourceRoot, copiedSource } = props;
   const [rawJsonOpen, setRawJsonOpen] = React.useState<boolean>(false);
+  const [copiedKey, setCopiedKey] = React.useState<string>('');
 
   React.useEffect(() => {
     setRawJsonOpen(false);
+    setCopiedKey('');
   }, [node.id]);
 
+  const handleCopyText = React.useCallback((key: string, text: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
+      void navigator.clipboard.writeText(text).catch(() => undefined);
+    }
+    setCopiedKey(key);
+    window.setTimeout(() => {
+      setCopiedKey((cur) => (cur === key ? '' : cur));
+    }, 1400);
+  }, []);
+
   const hasCaptured = stackDocView.isCapturedNode(node);
+  const onionLayer = stackDocView.classifyOnionLayer(node);
+  const coreCheckpoint = stackDocView.getCoreCheckpointInfo(node);
   const variableRows = React.useMemo(
     () => (hasCaptured ? stackDocView.extractInspectorVariableRows(node) : []),
     [hasCaptured, node],
@@ -87,6 +121,12 @@ export function VariableInspectorDrawer(props: VariableInspectorDrawerProps): Re
       <div className="sd-inspector-head">
         <div className="sd-inspector-title-wrap">
           <div className="sd-inspector-badges">
+            <span className={`sd-onion-badge ${onionLayer.cssClass}`}>
+              {onionLayer.label}
+            </span>
+            {coreCheckpoint !== null && (
+              <span className="sd-core-badge">{coreCheckpoint.label}</span>
+            )}
             <span className={`sd-exec-badge sd-exec-${node.execKind}`}>
               {getExecKindChinese(node.execKind)}
             </span>
@@ -168,44 +208,158 @@ export function VariableInspectorDrawer(props: VariableInspectorDrawerProps): Re
 
         <section className="sd-inspector-section">
           <div className="sd-inspector-section-head">
-            <span>真实运行态变量</span>
+            <span>真实运行态变量（完整值）</span>
             {hasCaptured && (node.paramsBefore !== null || node.paramsAfter !== null) && (
-              <button
-                type="button"
-                className="sd-link-btn"
-                onClick={() => setRawJsonOpen((cur) => !cur)}
-              >
-                {rawJsonOpen ? '收起原始 JSON' : '查看原始 JSON'}
-              </button>
+              <div className="sd-inspector-head-actions">
+                <button
+                  type="button"
+                  className="sd-link-btn"
+                  title={props.maskSecrets ? '当前已灰化密钥，点击恢复本机明文显示' : '一键灰化所有敏感密钥以便截图或录屏'}
+                  onClick={props.onToggleMaskSecrets}
+                >
+                  {props.maskSecrets ? '👁 显示明文' : '🙈 灰化密钥'}
+                </button>
+                <button
+                  type="button"
+                  className="sd-link-btn"
+                  onClick={() => {
+                    const rawText = JSON.stringify(
+                      { paramsBefore: node.paramsBefore, paramsAfter: node.paramsAfter },
+                      null,
+                      2,
+                    );
+                    const safeCopy = props.maskSecrets
+                      ? stackDocView.maskSensitiveVariableDisplay('', rawText).text
+                      : rawText;
+                    handleCopyText('__raw_json__', safeCopy);
+                  }}
+                >
+                  {copiedKey === '__raw_json__' ? '✓ 已复制 JSON' : '复制 JSON'}
+                </button>
+                <button
+                  type="button"
+                  className="sd-link-btn"
+                  onClick={() => setRawJsonOpen((cur) => !cur)}
+                >
+                  {rawJsonOpen ? '收起原始 JSON' : '查看原始 JSON'}
+                </button>
+              </div>
             )}
           </div>
 
+          {rawJsonOpen && hasCaptured && (
+            <div className="sd-raw-json-stack">
+              <div className="sd-raw-label">进入前 (paramsBefore)</div>
+              <pre className={`sd-raw-pre sd-mono${props.maskSecrets ? ' is-masked-secret' : ''}`}>
+                {props.maskSecrets
+                  ? stackDocView.maskSensitiveVariableDisplay('', JSON.stringify(node.paramsBefore, null, 2)).text
+                  : JSON.stringify(node.paramsBefore, null, 2)}
+              </pre>
+              <div className="sd-raw-label">离开后 (paramsAfter)</div>
+              <pre className={`sd-raw-pre sd-mono${props.maskSecrets ? ' is-masked-secret' : ''}`}>
+                {props.maskSecrets
+                  ? stackDocView.maskSensitiveVariableDisplay('', JSON.stringify(node.paramsAfter, null, 2)).text
+                  : JSON.stringify(node.paramsAfter, null, 2)}
+              </pre>
+            </div>
+          )}
+
           {hasCaptured && variableRows.length > 0 && (
-            <div className="sd-var-table-wrap">
-              <table className="sd-var-table">
-                <thead>
-                  <tr>
-                    <th>变量名</th>
-                    <th>进入前 (Before)</th>
-                    <th>离开后 (After)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {variableRows.map((row) => (
-                    <tr key={`${node.id}-insp-${row.key}`} className={`is-kind-${row.kind}`}>
-                      <td className="sd-var-col-key sd-mono">
-                        <span>{row.key}</span>
-                        {row.kind === 'added' && <span className="sd-tag-mini is-add">+</span>}
-                        {row.kind === 'changed' && <span className="sd-tag-mini is-chg">~</span>}
-                        {row.kind === 'removed' && <span className="sd-tag-mini is-rem">-</span>}
-                        {row.isRedacted && <span className="sd-tag-mini is-red">🔒</span>}
-                      </td>
-                      <td className="sd-var-col-before sd-mono">{row.before}</td>
-                      <td className="sd-var-col-after sd-mono">{row.after}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="sd-var-cards">
+              {variableRows.map((row) => {
+                const badge = getVarKindBadge(row.kind);
+                const beforeDisplay = props.maskSecrets
+                  ? stackDocView.maskSensitiveVariableDisplay(row.key, row.before)
+                  : { text: row.before, masked: false };
+                const afterDisplay = props.maskSecrets
+                  ? stackDocView.maskSensitiveVariableDisplay(row.key, row.after)
+                  : { text: row.after, masked: false };
+                const singleVal = row.after !== '—' ? afterDisplay : beforeDisplay;
+                const copyPayload = row.kind === 'removed'
+                  ? beforeDisplay.text
+                  : row.kind === 'changed'
+                    ? `Before:\n${beforeDisplay.text}\n\nAfter:\n${afterDisplay.text}`
+                    : singleVal.text;
+                const copyId = `var:${row.key}`;
+                const isKeySensitive = stackDocView.isSensitiveVariableKey(row.key);
+
+                return (
+                  <div key={`${node.id}-insp-${row.key}`} className={`sd-var-card is-kind-${row.kind}`}>
+                    <div className="sd-var-card-head">
+                      <div className="sd-var-card-title">
+                        <span className="sd-var-name sd-mono">{row.key}</span>
+                        <span className={`sd-var-status-pill ${badge.cssClass}`}>
+                          {row.isRedacted || isKeySensitive ? `🔒 ${badge.label}` : badge.label}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="sd-var-copy-btn"
+                        title={`复制变量 ${row.key} 的值`}
+                        onClick={() => handleCopyText(copyId, copyPayload)}
+                      >
+                        {copiedKey === copyId ? '✓ 已复制' : '复制'}
+                      </button>
+                    </div>
+
+                    <div className="sd-var-card-body">
+                      {row.kind === 'changed' && (
+                        <div className="sd-var-diff-stack">
+                          <div className="sd-var-diff-part">
+                            <span className="sd-var-sublabel is-before">进入前 (Before)</span>
+                            <pre
+                              className={`sd-val-block is-before sd-mono${
+                                beforeDisplay.masked ? ' is-masked-secret' : ''
+                              }`}
+                            >
+                              {beforeDisplay.text}
+                            </pre>
+                          </div>
+                          <div className="sd-var-diff-part">
+                            <span className="sd-var-sublabel is-after">离开后 (After)</span>
+                            <pre
+                              className={`sd-val-block is-after sd-mono${
+                                afterDisplay.masked ? ' is-masked-secret' : ''
+                              }`}
+                            >
+                              {afterDisplay.text}
+                            </pre>
+                          </div>
+                        </div>
+                      )}
+
+                      {row.kind === 'removed' && (
+                        <div className="sd-var-diff-part">
+                          <span className="sd-var-sublabel is-before">进入前 (已移除)</span>
+                          <pre
+                            className={`sd-val-block is-before sd-mono${
+                              beforeDisplay.masked ? ' is-masked-secret' : ''
+                            }`}
+                          >
+                            {beforeDisplay.text}
+                          </pre>
+                        </div>
+                      )}
+
+                      {row.kind !== 'changed' && row.kind !== 'removed' && (
+                        <pre
+                          className={`sd-val-block sd-mono${
+                            singleVal.masked
+                              ? ' is-masked-secret'
+                              : row.kind === 'added'
+                                ? ' is-after'
+                                : row.kind === 'redacted'
+                                  ? ' is-redacted'
+                                  : ''
+                          }`}
+                        >
+                          {singleVal.text}
+                        </pre>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -214,24 +368,15 @@ export function VariableInspectorDrawer(props: VariableInspectorDrawerProps): Re
               本次运行未经过该函数或尚未采集变量，发一条带 #调试 的消息可触发全链路采集
             </div>
           )}
-
-          {rawJsonOpen && hasCaptured && (
-            <div className="sd-raw-json-stack">
-              <div className="sd-raw-label">进入前 (paramsBefore)</div>
-              <pre className="sd-raw-pre sd-mono">{JSON.stringify(node.paramsBefore, null, 2)}</pre>
-              <div className="sd-raw-label">离开后 (paramsAfter)</div>
-              <pre className="sd-raw-pre sd-mono">{JSON.stringify(node.paramsAfter, null, 2)}</pre>
-            </div>
-          )}
         </section>
 
-        {(node.docSummary.length > 0 || node.signature.length > 0) && (
+        {((node.docFull ?? node.docSummary).length > 0 || node.signature.length > 0) && (
           <section className="sd-inspector-section">
             <div className="sd-inspector-section-head">
               <span>函数说明与签名</span>
             </div>
-            {node.docSummary.length > 0 && (
-              <p className="sd-inspector-doc">{node.docSummary}</p>
+            {(node.docFull ?? node.docSummary).length > 0 && (
+              <p className="sd-inspector-doc">{node.docFull ?? node.docSummary}</p>
             )}
             {node.signature.length > 0 && (
               <pre className="sd-inspector-sig sd-mono">{node.signature}</pre>

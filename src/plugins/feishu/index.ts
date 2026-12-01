@@ -2061,6 +2061,7 @@ export class FeishuService extends cordis.Service {
       channel: 'feishu',
       chatType: event.message?.chat_type ?? '',
       rawMessageType: event.message?.message_type ?? '',
+      userText: paramDiff.redactParamString(rawPreviewText, 2000).text,
       userTextPreview: paramDiff.buildRedactedTextPreview(rawPreviewText, 120),
       isDebug,
       status: 'received',
@@ -2079,7 +2080,13 @@ export class FeishuService extends cordis.Service {
         traceParams.replySent = res.replySent ?? false;
         if (res.botResult !== undefined) {
           traceParams.replyLength = res.botResult.reply.length;
+          traceParams.replyText = paramDiff.redactParamString(res.botResult.reply, 4000).text;
           traceParams.replyPreview = paramDiff.buildRedactedTextPreview(res.botResult.reply, 120);
+          let routeDecision = `local:${res.botId ?? ''}`;
+          if (res.botResult.routedTo !== undefined && res.botResult.routedTo.length > 0) {
+            routeDecision = `route:${res.botResult.routedTo}`;
+          }
+          traceParams.routeDecision = routeDecision;
           if (res.botResult.routedTo !== undefined && res.botResult.routedTo.length > 0) {
             traceParams.routeTarget = res.botResult.routedTo;
           }
@@ -2613,6 +2620,7 @@ export class FeishuService extends cordis.Service {
         sessionId,
         chatType: normalizedChatType,
         isOwner,
+        userText: paramDiff.redactParamString(effectiveText, 2000).text,
         userTextPreview: paramDiff.buildRedactedTextPreview(effectiveText, 120),
         isDebug,
         attachmentCount: params.parsedBody.mediaRefs.length,
@@ -2646,13 +2654,19 @@ export class FeishuService extends cordis.Service {
           traceParams.replySent = outcome.replySent ?? false;
           if (outcome.botResult !== undefined) {
             traceParams.replyLength = outcome.botResult.reply.length;
+            traceParams.replyText = paramDiff.redactParamString(outcome.botResult.reply, 4000).text;
             traceParams.replyPreview = paramDiff.buildRedactedTextPreview(outcome.botResult.reply, 120);
             traceParams.steps = outcome.botResult.steps;
+            traceParams.toolNames = outcome.botResult.toolRecords.map((item) => item.name);
+            let routeDecision = `local:${params.targetBotId}`;
+            if (outcome.botResult.routedTo !== undefined && outcome.botResult.routedTo.length > 0) {
+              routeDecision = `route:${outcome.botResult.routedTo}`;
+            }
+            traceParams.routeDecision = routeDecision;
             if (outcome.botResult.routedTo !== undefined && outcome.botResult.routedTo.length > 0) {
               traceParams.routeTarget = outcome.botResult.routedTo;
             }
             if (isDebug) {
-              traceParams.toolNames = outcome.botResult.toolRecords.map((item) => item.name);
               traceParams.answerPreview = paramDiff.buildRedactedTextPreview(outcome.botResult.reply, 160);
             }
           }

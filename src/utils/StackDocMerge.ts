@@ -25,6 +25,7 @@ export interface MergeStackDocChainInput {
   readonly bootArgv?: readonly string[];                     /** 运行时脱敏 CLI argv（佐证 spawn_backend） */
   readonly sessionId?: string;                               /** 本次合流选中的会话 ID（turn 链用） */
   readonly turnId?: string;                                  /** 可选单轮用户消息 ID（严格过滤单轮全链路跨度） */
+  readonly revealSecrets?: boolean;                          /** 仅允许本机回环管理员显式置 true 保留明文对比 */
   readonly maxSteps?: number;                                /** 可选最大展开步数上限 */
 }
 
@@ -48,6 +49,7 @@ interface WorkingNode {
   symbol: string;                                 /** 符号名 */
   signature: string;                              /** 签名 */
   docSummary: string;                             /** 文档首段 */
+  docFull?: string;                               /** 完整文档说明 */
   repeat: StackDocNode['repeat'];                 /** 循环或动态列表描述 */
   evidenceSource: StackDocEvidenceSource;         /** 证据来源 */
   paramsBefore: RedactedJson;                     /** 进入前快照 */
@@ -189,6 +191,7 @@ function cloneTemplateAsWorkingNode(
     symbol: template.symbol,
     signature: template.signature,
     docSummary: template.docSummary,
+    ...(template.docFull !== undefined && { docFull: template.docFull }),
     repeat: template.repeat,
     evidenceSource: template.evidenceSource,
     paramsBefore: template.paramsBefore,
@@ -210,6 +213,7 @@ function bindEvidenceToNode(
   node: WorkingNode,
   span: RuntimeSpanEvidence,
   paramsBySpanId: ReadonlyMap<string, StackDocNodeParams>,
+  revealSecrets: boolean,
 ): void {
   node.runtimeEvidence = span;
   if (node.evidenceSource === 'static_ast') {
@@ -217,10 +221,15 @@ function bindEvidenceToNode(
   }
   const pair = paramsBySpanId.get(span.spanId);
   if (pair !== undefined) {
+    let limits = paramDiff.STACK_DOC_FULL_LIMITS;
+    if (revealSecrets) {
+      limits = { ...paramDiff.STACK_DOC_FULL_LIMITS, revealSecrets: true };
+    }
     const diffRes = paramDiff.computeParamDiff({
       before: pair.paramsBefore,
       after: pair.paramsAfter,
       alreadyRedacted: true,
+      limits,
     });
     node.paramsBefore = diffRes.before;
     node.paramsAfter = diffRes.after;
@@ -302,6 +311,7 @@ export function mergeStackDocChain(input: MergeStackDocChainInput): StackDocChai
   const spanIdToNodeId = new Map<string, string>();
   const observedSteps = collectObservedStepIndices(sortedSpans, input.maxSteps);
   const observedPluginOrder = input.pluginOrder ?? [];
+  const revealSecrets = input.revealSecrets === true;
 
   /**
    * 递归展开静态模板节点并绑定匹配的运行时跨度证据。
@@ -347,7 +357,7 @@ export function mergeStackDocChain(input: MergeStackDocChainInput): StackDocChai
           if (matchedSpan !== undefined) {
             consumedSpanIds.add(matchedSpan.spanId);
             spanIdToNodeId.set(matchedSpan.spanId, instNode.id);
-            bindEvidenceToNode(instNode, matchedSpan, paramsBySpanId);
+            bindEvidenceToNode(instNode, matchedSpan, paramsBySpanId, revealSecrets);
           }
           workingNodes.set(instNode.id, instNode);
           let childOrd = 0;
@@ -376,7 +386,7 @@ export function mergeStackDocChain(input: MergeStackDocChainInput): StackDocChai
       if (containerSpan !== undefined) {
         consumedSpanIds.add(containerSpan.spanId);
         spanIdToNodeId.set(containerSpan.spanId, containerNode.id);
-        bindEvidenceToNode(containerNode, containerSpan, paramsBySpanId);
+        bindEvidenceToNode(containerNode, containerSpan, paramsBySpanId, revealSecrets);
       }
       workingNodes.set(containerNode.id, containerNode);
 
@@ -488,6 +498,7 @@ export function mergeStackDocChain(input: MergeStackDocChainInput): StackDocChai
           symbol: `${itemName}.apply`,
           signature: `apply(ctx: Context, config?: unknown): void | Promise<void>`,
           docSummary: `按依赖拓扑挂载内置插件 ${itemName}`,
+          docFull: `按依赖拓扑挂载内置插件 ${itemName}（src/plugins/${itemName}/index.ts）`,
           repeat: null,
           evidenceSource: itemEvidenceSource,
           paramsBefore: null,
@@ -500,7 +511,7 @@ export function mergeStackDocChain(input: MergeStackDocChainInput): StackDocChai
         if (matchedSpan !== undefined) {
           consumedSpanIds.add(matchedSpan.spanId);
           spanIdToNodeId.set(matchedSpan.spanId, itemNode.id);
-          bindEvidenceToNode(itemNode, matchedSpan, paramsBySpanId);
+          bindEvidenceToNode(itemNode, matchedSpan, paramsBySpanId, revealSecrets);
         }
         workingNodes.set(itemNode.id, itemNode);
         containerNode.childIds.push(itemNode.id);
@@ -514,7 +525,7 @@ export function mergeStackDocChain(input: MergeStackDocChainInput): StackDocChai
     if (matchedSpan !== undefined) {
       consumedSpanIds.add(matchedSpan.spanId);
       spanIdToNodeId.set(matchedSpan.spanId, node.id);
-      bindEvidenceToNode(node, matchedSpan, paramsBySpanId);
+      bindEvidenceToNode(node, matchedSpan, paramsBySpanId, revealSecrets);
     }
 
     //M Boot 链 spawn_backend 节点若有运行时 process.argv，用脱敏 argv 佐证并计算参数视图。
@@ -529,14 +540,18 @@ export function mergeStackDocChain(input: MergeStackDocChainInput): StackDocChai
       if (input.bootArgv.some((arg) => arg.endsWith('Main.ts'))) {
         launchMode = 'DevBun';
       }
-      const argvSnapshot = paramDiff.redactParamSnapshot({
-        argv: input.bootArgv,
-        mode: launchMode,
-      }).value;
+      const argvSnapshot = paramDiff.redactParamSnapshot(
+        {
+          argv: input.bootArgv,
+          mode: launchMode,
+        },
+        paramDiff.STACK_DOC_FULL_LIMITS,
+      ).value;
       const diffRes = paramDiff.computeParamDiff({
         before: node.paramsBefore,
         after: argvSnapshot,
         alreadyRedacted: true,
+        limits: paramDiff.STACK_DOC_FULL_LIMITS,
       });
       node.evidenceSource = 'hybrid_merged';
       node.paramsAfter = diffRes.after;
@@ -637,7 +652,7 @@ export function mergeStackDocChain(input: MergeStackDocChainInput): StackDocChai
       runtimeEvidence: span,
       unanchored: true,
     };
-    bindEvidenceToNode(orphanNode, span, paramsBySpanId);
+    bindEvidenceToNode(orphanNode, span, paramsBySpanId, revealSecrets);
     orphanNode.evidenceSource = 'runtime_captured';
     workingNodes.set(orphanId, orphanNode);
     spanIdToNodeId.set(span.spanId, orphanId);
@@ -713,6 +728,7 @@ export function mergeStackDocChain(input: MergeStackDocChainInput): StackDocChai
       symbol: node.symbol,
       signature: node.signature,
       docSummary: node.docSummary,
+      ...(node.docFull !== undefined && { docFull: node.docFull }),
       repeat: node.repeat,
       evidenceSource: node.evidenceSource,
       paramsBefore: node.paramsBefore,

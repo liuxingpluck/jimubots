@@ -513,11 +513,16 @@ export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void
     if (auth.isLocal) {
       localSourceRoot = resolveLocalSourceRoot(ctx, configuredSourceRoot);
     }
+    const revealSecrets =
+      isBossAdmin
+      && auth.isLocal
+      && (query.revealSecrets === '1' || query.revealSecrets === 'true');
 
     const collectReq: StackDocCollectRequest = {
       chainId,
       sessionId,
       ...(turnId.length > 0 && { turnId }),
+      ...(revealSecrets && { revealSecrets: true }),
       maxSpans: 1024,
       spans: [],
       nodeParams: [],
@@ -569,6 +574,7 @@ export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void
         bootArgv: collectReq.bootArgv,
         sessionId: resolvedSessionId,
         ...(resolvedTurnId.length > 0 && { turnId: resolvedTurnId }),
+        ...(revealSecrets && { revealSecrets: true }),
         maxSteps,
       });
     });
@@ -580,6 +586,7 @@ export function registerStackDocRoutes(input: RegisterStackDocRoutesInput): void
       downgradeReason: '',
       ...(localSourceRoot.length > 0 && { sourceRoot: localSourceRoot }),
       ...(collectReq.bootSummary !== undefined && { bootSummary: collectReq.bootSummary }),
+      ...(revealSecrets && { secretsRevealed: true }),
     });
     await reply.code(200).send({ ok: true, bundle: mergedBundle });
   });

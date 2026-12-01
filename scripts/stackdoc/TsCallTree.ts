@@ -18,6 +18,7 @@ export interface TsSymbolRecord {
   readonly endLine: number;       /** 声明结束行号（1 基） */
   readonly signature: string;     /** 签名字符串（上限 200 字符） */
   readonly docSummary: string;    /** JSDoc 首段；缺失为空串 */
+  readonly docFull: string;       /** JSDoc 完整说明；缺失为空串 */
 }
 
 /** 单个从 `src/plugins/**` AST 扫描得到的 Cordis 事件监听器记录。 */
@@ -29,7 +30,8 @@ export interface TsEventListenerRecord {
   readonly startLine: number;      /** 监听注册或回调起始行号（1 基） */
   readonly endLine: number;        /** 监听注册或回调结束行号（1 基） */
   readonly signature: string;      /** 回调签名 */
-  readonly docSummary: string;     /** 回调或所在方法的 JSDoc 首段 */
+  readonly docSummary: string;     /** 回调、前导注释或所在方法的首段说明 */
+  readonly docFull: string;        /** 回调、前导注释或所在方法的完整说明 */
   readonly prepend: boolean;       /** 是否声明 prepend: true */
 }
 
@@ -103,12 +105,15 @@ function compactSignature(raw: string): string {
 }
 
 /**
- * 从 TypeScript AST 节点直接提取紧邻上方的 JSDoc 首段说明（无 JSDoc 返回空串，绝不手写）。
+ * 从 TypeScript AST 节点直接提取紧邻上方的完整 JSDoc 文本与首段摘要（无 JSDoc 返回空串）。
  * @param node 目标声明节点。
  * @param checker TypeScript 类型检查器。
- * @returns JSDoc 首段文本。
+ * @returns 首段摘要与完整文档说明。
  */
-function extractJsDocSummary(node: ts.Node, checker: ts.TypeChecker): string {
+function extractJsDocInfo(node: ts.Node, checker: ts.TypeChecker): {
+  readonly summary: string;
+  readonly full: string;
+} {
   const symNode = node as { name?: ts.Node; symbol?: ts.Symbol };
   let docText = '';
   if (symNode.name !== undefined) {
@@ -129,10 +134,74 @@ function extractJsDocSummary(node: ts.Node, checker: ts.TypeChecker): string {
       }
     }
   }
-  if (docText.length === 0) return '';
+  if (docText.length === 0) return { summary: '', full: '' };
 
-  const firstParagraph = docText.split(/\r?\n\s*\r?\n/u)[0] ?? docText;
-  return firstParagraph.replace(/\r?\n/gu, ' ').replace(/\s+/gu, ' ').trim();
+  const full = docText.replace(/\r\n/gu, '\n').trim();
+  const firstParagraph = full.split(/\n\s*\n/u)[0] ?? full;
+  const summary = firstParagraph.replace(/\r?\n/gu, ' ').replace(/\s+/gu, ' ').trim();
+  return { summary, full };
+}
+
+/**
+ * 提取紧邻语句上方的前导单行注释（如 `//M ...` / `//G ...` / `// ...`），供事件监听注册点补充准确说明。
+ * @param sf 源文件对象。
+ * @param node 目标 AST 节点。
+ * @returns 清理后的注释文本；无前导注释返回空串。
+ */
+function extractLeadingLineComment(sf: ts.SourceFile, node: ts.Node): string {
+  const fullText = sf.getFullText();
+  let stmtNode: ts.Node = node;
+  if (node.parent !== undefined && ts.isExpressionStatement(node.parent)) {
+    stmtNode = node.parent;
+  }
+  const ranges = ts.getLeadingCommentRanges(fullText, stmtNode.getFullStart());
+  if (ranges === undefined || ranges.length === 0) return '';
+
+  const lines: string[] = [];
+  for (const r of ranges) {
+    const raw = fullText.slice(r.pos, r.end).trim();
+    if (raw.startsWith('//')) {
+      const cleaned = raw.replace(/^\/\/[MGBD]?\s*/u, '').trim();
+      if (cleaned.length > 0 && !cleaned.startsWith('====')) {
+        lines.push(cleaned);
+      }
+    }
+  }
+  return lines.join(' ').trim();
+}
+
+/**
+ * 为事件监听注册点提取最贴近的真实文档说明：优先调用点自身 JSDoc -> 前导 `//M` 注释 -> 外层方法/构造器/类 JSDoc。
+ * @param sf 源文件对象。
+ * @param node `ctx.on(...)` 调用节点。
+ * @param checker TypeScript 类型检查器。
+ * @returns 首段摘要与完整文档说明。
+ */
+function extractListenerDocInfo(
+  sf: ts.SourceFile,
+  node: ts.Node,
+  checker: ts.TypeChecker,
+): { readonly summary: string; readonly full: string } {
+  const own = extractJsDocInfo(node, checker);
+  if (own.summary.length > 0) return own;
+
+  const leading = extractLeadingLineComment(sf, node);
+  if (leading.length > 0) return { summary: leading, full: leading };
+
+  let cursor: ts.Node | undefined = node.parent;
+  while (cursor !== undefined) {
+    if (
+      ts.isMethodDeclaration(cursor)
+      || ts.isConstructorDeclaration(cursor)
+      || ts.isFunctionDeclaration(cursor)
+      || ts.isClassDeclaration(cursor)
+    ) {
+      const enclosingDoc = extractJsDocInfo(cursor, checker);
+      if (enclosingDoc.summary.length > 0) return enclosingDoc;
+    }
+    cursor = cursor.parent;
+  }
+  return { summary: '', full: '' };
 }
 
 /**
@@ -461,13 +530,15 @@ function scanSingleSourceFile(
     if (ts.isFunctionDeclaration(node) && node.name !== undefined) {
       const symName = node.name.text;
       const range = getNodeLineRange(sf, node);
+      const doc = extractJsDocInfo(node, checker);
       registerSymbol({
         file: relPath,
         symbol: symName,
         startLine: range.startLine,
         endLine: range.endLine,
         signature: getFunctionSignature(node, checker, sf),
-        docSummary: extractJsDocSummary(node, checker),
+        docSummary: doc.summary,
+        docFull: doc.full,
       });
     }
 
@@ -475,36 +546,42 @@ function scanSingleSourceFile(
     if (ts.isClassDeclaration(node) && node.name !== undefined) {
       const className = node.name.text;
       const classRange = getNodeLineRange(sf, node);
+      const classDoc = extractJsDocInfo(node, checker);
       symbolMap.set(`${relPath}#${className}`, {
         file: relPath,
         symbol: className,
         startLine: classRange.startLine,
         endLine: classRange.endLine,
         signature: `class ${className}`,
-        docSummary: extractJsDocSummary(node, checker),
+        docSummary: classDoc.summary,
+        docFull: classDoc.full,
       });
 
       for (const member of node.members) {
         if (ts.isConstructorDeclaration(member)) {
           const range = getNodeLineRange(sf, member);
+          const doc = extractJsDocInfo(member, checker);
           registerSymbol({
             file: relPath,
             symbol: `${className}.constructor`,
             startLine: range.startLine,
             endLine: range.endLine,
             signature: getFunctionSignature(member, checker, sf),
-            docSummary: extractJsDocSummary(member, checker),
+            docSummary: doc.summary || classDoc.summary,
+            docFull: doc.full || classDoc.full,
           });
         }
         if (ts.isMethodDeclaration(member) && ts.isIdentifier(member.name)) {
           const range = getNodeLineRange(sf, member);
+          const doc = extractJsDocInfo(member, checker);
           registerSymbol({
             file: relPath,
             symbol: `${className}.${member.name.text}`,
             startLine: range.startLine,
             endLine: range.endLine,
             signature: getFunctionSignature(member, checker, sf),
-            docSummary: extractJsDocSummary(member, checker),
+            docSummary: doc.summary,
+            docFull: doc.full,
           });
         }
         if (
@@ -514,13 +591,15 @@ function scanSingleSourceFile(
           && (ts.isArrowFunction(member.initializer) || ts.isFunctionExpression(member.initializer))
         ) {
           const range = getNodeLineRange(sf, member);
+          const doc = extractJsDocInfo(member, checker);
           registerSymbol({
             file: relPath,
             symbol: `${className}.${member.name.text}`,
             startLine: range.startLine,
             endLine: range.endLine,
             signature: getFunctionSignature(member.initializer, checker, sf),
-            docSummary: extractJsDocSummary(member, checker),
+            docSummary: doc.summary,
+            docFull: doc.full,
           });
         }
       }
@@ -537,24 +616,28 @@ function scanSingleSourceFile(
         }
         if (decl.name.text === 'isMainEntry' && relPath === 'src/Main.ts') {
           const range = getNodeLineRange(sf, node);
+          const doc = extractJsDocInfo(node, checker);
           symbolMap.set(`${relPath}#isMainEntry`, {
             file: relPath,
             symbol: 'isMainEntry',
             startLine: range.startLine,
             endLine: range.endLine,
             signature: 'const isMainEntry: boolean = import.meta.main',
-            docSummary: extractJsDocSummary(node, checker),
+            docSummary: doc.summary,
+            docFull: doc.full,
           });
         }
         if (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer)) {
           const range = getNodeLineRange(sf, node);
+          const doc = extractJsDocInfo(node, checker);
           registerSymbol({
             file: relPath,
             symbol: decl.name.text,
             startLine: range.startLine,
             endLine: range.endLine,
             signature: getFunctionSignature(decl.initializer, checker, sf),
-            docSummary: extractJsDocSummary(node, checker),
+            docSummary: doc.summary,
+            docFull: doc.full,
           });
         }
       }
@@ -589,6 +672,7 @@ function scanSingleSourceFile(
             if (enclosing.length > 0) {
               listenerSymbol = `${pluginName}::${enclosing}`;
             }
+            const listenerDoc = extractListenerDocInfo(sf, node, checker);
             const list = listenersByEvent.get(eventLit) ?? [];
             list.push({
               eventName: eventLit,
@@ -598,7 +682,8 @@ function scanSingleSourceFile(
               startLine: range.startLine,
               endLine: range.endLine,
               signature: handlerSig,
-              docSummary: extractJsDocSummary(node, checker),
+              docSummary: listenerDoc.summary,
+              docFull: listenerDoc.full,
               prepend: parsePrependFlag(node.arguments[2]),
             });
             listenersByEvent.set(eventLit, list);

@@ -121,6 +121,7 @@ export interface StackDocNode {
   readonly symbol: string;                                 /** 符号限定名，如 Session.runOneStep */
   readonly signature: string;                              /** 编译器提取的函数签名，上限 200 字符 */
   readonly docSummary: string;                             /** JSDoc 或 /// 首段；缺失为空串 */
+  readonly docFull?: string;                               /** 完整 JSDoc 或 /// 说明文本（供右侧检视面板展示） */
   readonly repeat: StackDocRepeat | null;                  /** 循环/动态列表模板描述 */
   readonly evidenceSource: StackDocEvidenceSource;         /** 证据来源徽章 */
   readonly paramsBefore: RedactedJson;                     /** 进入前脱敏参数快照；无则为 null */
@@ -181,6 +182,7 @@ export interface StackDocBundle {
   readonly downgradeReason: string;                                        /** 降级原因编码（无降级为空串） */
   readonly sourceRoot?: string;                                            /** 仅本机回环管理员可见的源码根路径（用于 VS Code 跳转） */
   readonly bootSummary?: StackDocBootSummary;                              /** 本次启动摘要（用于启动链下拉展示） */
+  readonly secretsRevealed?: boolean;                                      /** 仅本机回环管理员显式请求明文检视时为 true */
 }
 
 /** 与某个运行时跨度绑定的脱敏参数快照对。 */
@@ -206,6 +208,7 @@ export interface StackDocCollectRequest {
   readonly maxSpans: number;                    /** 允许返回的最大跨度数 */
   readonly listSessionsOnly?: boolean;          /** 为 true 时仅填充 recentSessions / recentTurns */
   readonly sessionLimit?: number;               /** 列出最近会话与单轮记录时的条数上限 */
+  readonly revealSecrets?: boolean;             /** 仅允许本机回环管理员置 true 返回内存中明文快照 */
   spans: RuntimeSpanEvidence[];                 /** 由 trace 填充的运行时跨度列表 */
   nodeParams: StackDocNodeParams[];             /** 由 trace 填充的脱敏前后参数快照 */
   pluginOrder: string[];                        /** 由 trace 从 ctx.resources.pluginStatus 填充的插件顺序 */

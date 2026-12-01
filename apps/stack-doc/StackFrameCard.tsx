@@ -61,6 +61,8 @@ export function StackFrameCard(props: StackFrameCardProps): React.ReactElement {
 
   const isNotObserved = node.runtimeEvidence?.status === 'not_observed';
   const hasLiveCapture = stackDocView.isCapturedNode(node);
+  const onionLayer = stackDocView.classifyOnionLayer(node);
+  const coreCheckpoint = stackDocView.getCoreCheckpointInfo(node);
   const durationLabel = stackDocView.formatDurationCompact(node.runtimeEvidence?.durationMs);
   const varCount = hasLiveCapture ? stackDocView.countCapturedVariables(node) : 0;
 
@@ -87,6 +89,9 @@ export function StackFrameCard(props: StackFrameCardProps): React.ReactElement {
   }
 
   const cardClasses: string[] = ['sd-card'];
+  if (coreCheckpoint !== null) {
+    cardClasses.push('is-core-checkpoint');
+  }
   if (isSelected) {
     cardClasses.push('is-selected');
   }
@@ -151,6 +156,14 @@ export function StackFrameCard(props: StackFrameCardProps): React.ReactElement {
             >
               {chevronText}
             </button>
+
+            <span className={`sd-onion-badge ${onionLayer.cssClass}`}>
+              {onionLayer.label}
+            </span>
+
+            {coreCheckpoint !== null && (
+              <span className="sd-core-badge">{coreCheckpoint.label}</span>
+            )}
 
             <span className={`sd-exec-badge sd-exec-${node.execKind} sd-mono`}>
               {getCompactExecLabel(node.execKind)}

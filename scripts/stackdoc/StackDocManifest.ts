@@ -34,7 +34,8 @@ interface DraftNode {
   readonly endLine: number;                      /** 声明结束行 */
   readonly symbol: string;                       /** 符号限定名 */
   readonly signature: string;                    /** 签名 */
-  readonly docSummary: string;                   /** 抽取的文档首段 */
+  readonly docSummary: string;                   /** 抽取或补充的 1 行中文用途说明 */
+  readonly docFull: string;                      /** 完整中文函数说明（供右侧检视面板展示） */
   readonly repeat: StackDocRepeat | null;        /** 循环或动态列表模板 */
 }
 
@@ -62,10 +63,61 @@ interface AddNodeSpec {
   readonly rustLookup?: boolean;                 /** 为 true 时从 Rust 符号表查找 */
   readonly repeat?: StackDocRepeat | null;       /** 循环/动态列表模板 */
   readonly overrideSignature?: string;           /** 仅用于虚拟容器节点的签名展示 */
+  readonly fallbackDoc?: string;                 /** 仅当源码 AST 未提供注释时的精准中文用途兜底 */
 }
 
 /** Rust 壳层监督器源码相对路径。 */
 export const RUST_SUPERVISOR_REL_PATH = 'apps/shell/src-tauri/src/supervisor.rs';
+
+/** 针对无注释源码锚点与合成关口容器的精准中文说明兜底表（严禁任何节点出现空白说明）。 */
+const FALLBACK_DOC_BY_ANCHOR: Readonly<Record<string, string>> = {
+  'boot/supervisor.rs#parse_cli_args': '校验并解析 Rust 桌面壳启动 CLI 参数（--data / --port / --tray 等）',
+  'boot/supervisor.rs#BackendSupervisor::watch_loop': 'Rust 桌面壳后台监督主循环：探测端口、拉起后端并监控健康与自动重启',
+  'boot/supervisor.rs#BackendSupervisor::build_trial_command': '构造后端候选版本的预检试跑命令（隔离试跑端口验证新版本可用性）',
+  'boot/supervisor.rs#BackendSupervisor::spawn_backend': '拉起 JimuBots 后端子进程（传入 serve、--data 与 --port 启动参数）',
+  'boot/src/Main.ts#isMainEntry': '判断当前文件是否作为 CLI 主进程直接运行，若是则触发 runMain 启动入口',
+  'boot/src/Main.ts#plugin-mount-loop': '按拓扑依赖顺序逐个挂载已启用的内置插件，并记录 pluginStatus 挂载结果',
+  'boot/gate:http/register': '串行触发 http/register 关口，让各插件在监听端口前向 Fastify 注册 HTTP/SSE 路由',
+  'boot/event:ready': '广播 ready 开工事件，通知飞书、巡检、协作与追踪等插件启动后台长连接与就绪采集',
+  'turn/event:session/new-message~user': '广播用户消息入历史通知（session/new-message: user），触发落库与轨迹采集',
+  'turn/event:session/change~running': '广播会话进入运行态通知（session/change: running），开启本轮推理状态追踪',
+  'turn/gate:session/before-model': '关口一（串行）：调模型前注入提示词、排序工具、裁剪上下文并调用模型插件产出回答',
+  'turn/gate:session/after-model': '关口二（串行）：模型返回回答后执行审查、脱敏、改写或安全拦停检查',
+  'turn/event:session/new-message~assistant': '广播助手回复入历史通知（session/new-message: assistant），同步持久化与推流',
+  'turn/gate:session/before-tool': '关口三（串行）：工具执行前执行安全审批与权限闸门校验（允许 deny 或 stop）',
+  'turn/gate:session/after-tool': '关口四（串行）：工具执行完成后审查、裁剪或改写输出文本，再写入消息历史',
+  'turn/event:session/new-message~toolResult': '广播工具输出入历史通知（session/new-message: toolResult），触发落库与轨迹记录',
+  'turn/event:session/change~done': '广播会话收敛终态通知（session/change: done/failed/stopped），完成本轮收口与清理',
+};
+
+/** 事件监听器在缺少显式注释时的精准中文用途兜底模板。 */
+function buildListenerFallbackDoc(listener: TsEventListenerRecord): string {
+  const ev = listener.eventName;
+  if (ev === 'http/register') {
+    return `${listener.pluginName} 插件在 http/register 关口向 Fastify 服务注册专属 HTTP 路由与中间件`;
+  }
+  if (ev === 'ready') return `${listener.pluginName} 插件响应 ready 开工广播，初始化后台运行态与外部连接`;
+
+  if (ev === 'session/before-model') {
+    return `${listener.pluginName} 插件监听关口一（session/before-model），在模型调用前处理提示词、上下文或推理请求`;
+  }
+  if (ev === 'session/after-model') {
+    return `${listener.pluginName} 插件监听关口二（session/after-model），在模型返回后执行结果检查与后处理`;
+  }
+  if (ev === 'session/before-tool') {
+    return `${listener.pluginName} 插件监听关口三（session/before-tool），在工具调用前执行安全审批与拦截判定`;
+  }
+  if (ev === 'session/after-tool') {
+    return `${listener.pluginName} 插件监听关口四（session/after-tool），在工具返回后审查或加工输出结果`;
+  }
+  if (ev === 'session/new-message') {
+    return `${listener.pluginName} 插件旁听 session/new-message 消息广播，执行持久化、推流或观测记录`;
+  }
+  if (ev === 'session/change') {
+    return `${listener.pluginName} 插件旁听 session/change 状态切换广播，同步会话运行态与终态收口`;
+  }
+  return `${listener.pluginName} 插件在 ${listener.symbol} 监听并处理 ${ev} 事件`;
+}
 
 /**
  * 向链构建器中添加单个节点，并从真实 TS/Rust AST 索引中解析精确行号、签名与文档首段。
@@ -78,6 +130,7 @@ function addManifestNode(b: ChainBuilderContext, spec: AddNodeSpec): string {
   let endLine = 0;
   let signature = spec.overrideSignature ?? '';
   let docSummary = '';
+  let docFull = '';
 
   if (spec.rustLookup === true) {
     const rustItem = b.rustBySymbol.get(spec.symbol);
@@ -86,6 +139,7 @@ function addManifestNode(b: ChainBuilderContext, spec: AddNodeSpec): string {
       endLine = rustItem.endLine;
       signature = rustItem.signature;
       docSummary = rustItem.docSummary;
+      docFull = rustItem.docFull;
     }
     if (rustItem === undefined) {
       b.missingAnchors.push(`${spec.file}#${spec.symbol}`);
@@ -99,10 +153,22 @@ function addManifestNode(b: ChainBuilderContext, spec: AddNodeSpec): string {
       endLine = tsSym.endLine;
       signature = tsSym.signature;
       docSummary = tsSym.docSummary;
+      docFull = tsSym.docFull;
     }
     if (tsSym === undefined && spec.overrideSignature === undefined) {
       b.missingAnchors.push(`${spec.file}#${spec.symbol}`);
     }
+  }
+
+  const fallbackText = spec.fallbackDoc ?? FALLBACK_DOC_BY_ANCHOR[spec.anchorId] ?? '';
+  if (docSummary.trim().length === 0 && fallbackText.length > 0) {
+    docSummary = fallbackText;
+  }
+  if (docSummary.trim().length === 0) {
+    docSummary = `执行 ${spec.symbol}（位于 ${spec.file}）`;
+  }
+  if (docFull.trim().length === 0) {
+    docFull = docSummary;
   }
 
   let order = b.rootIds.length;
@@ -133,6 +199,7 @@ function addManifestNode(b: ChainBuilderContext, spec: AddNodeSpec): string {
     symbol: spec.symbol,
     signature,
     docSummary,
+    docFull,
     repeat: spec.repeat ?? null,
   };
   b.nodeMap.set(spec.anchorId, draft);
@@ -179,6 +246,16 @@ function appendEventListeners(
     const order = parent.childIds.length;
     parent.childIds.push(anchorId);
 
+    const fallbackDoc = buildListenerFallbackDoc(listener);
+    let resolvedSummary = fallbackDoc;
+    if (listener.docSummary.trim().length > 0) {
+      resolvedSummary = listener.docSummary.trim();
+    }
+    let resolvedFull = resolvedSummary;
+    if (listener.docFull.trim().length > 0) {
+      resolvedFull = listener.docFull.trim();
+    }
+
     b.nodeMap.set(anchorId, {
       id: anchorId,
       anchorId,
@@ -195,7 +272,8 @@ function appendEventListeners(
       endLine: listener.endLine,
       symbol: listener.symbol,
       signature: listener.signature,
-      docSummary: listener.docSummary,
+      docSummary: resolvedSummary,
+      docFull: resolvedFull,
       repeat: null,
     });
   }
@@ -237,6 +315,7 @@ function finalizeChain(b: ChainBuilderContext): StackDocChain {
       symbol: draft.symbol,
       signature: draft.signature,
       docSummary: draft.docSummary,
+      docFull: draft.docFull,
       repeat: draft.repeat,
       evidenceSource: 'static_ast',
       paramsBefore: null,

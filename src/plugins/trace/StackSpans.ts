@@ -23,7 +23,6 @@ import type {
 } from '../../types/StackDoc.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as paramDiff from '../../utils/ParamDiff.ts';
-import * as pluginContractRegistry from '../../utils/PluginContractRegistry.ts';
 import * as sessionHelpers from '../../utils/SessionHelpers.ts';
 import * as spanContext from '../../utils/SpanContext.ts';
 import * as versionMod from '../../utils/Version.ts';
@@ -50,12 +49,27 @@ const TURN_ENTRY_ANCHORS = new Set<string>([
   'turn/src/plugins/collab/Relay.ts#RelayService.enqueueInbound',
 ]);
 
-/** 内部单条完整跨度存储记录。 */
+/** 内部单条完整跨度存储记录（默认字段严守 SEC-02 脱敏；raw 仅存内存供本机回环管理员显式明文检视）。 */
 interface StoredSpanRecord {
   readonly evidence: RuntimeSpanEvidence;        /** 结构化运行时跨度证据 */
-  readonly paramsBefore: RedactedJson;           /** 进入前脱敏投影快照 */
-  readonly paramsAfter: RedactedJson;            /** 离开后脱敏投影快照 */
+  readonly paramsBefore: RedactedJson;           /** 进入前 SEC-02 脱敏快照 */
+  readonly paramsAfter: RedactedJson;            /** 离开后 SEC-02 脱敏快照 */
+  readonly rawBefore?: RedactedJson;             /** 进入前仅内存明文快照（永不落盘，仅本机回环管理员可用） */
+  readonly rawAfter?: RedactedJson;              /** 离开后仅内存明文快照（永不落盘，仅本机回环管理员可用） */
 }
+
+/** 单个会话从 `context-fit` 轨迹采集到的最新上下文压缩/缓存指标。 */
+interface SessionContextFitMetrics {
+  tokensBefore?: number;                         /** 裁剪前估算 Token 数 */
+  tokensAfter?: number;                          /** 裁剪后估算 Token 数 */
+  cacheHitRatio?: number;                        /** 前缀/尾部 MD5 缓存命中比例 */
+}
+
+/** 内存中保留给本机回环管理员显式明文检视的限额（绝不落盘、绝不向远端返回）。 */
+const RAW_IN_MEMORY_LIMITS: paramDiff.SnapshotRedactLimits = {
+  ...paramDiff.STACK_DOC_FULL_LIMITS,
+  revealSecrets: true,
+};
 
 /** 内部进行中的关口夹击上下文。 */
 interface OpenGateBracket {
@@ -69,6 +83,7 @@ interface OpenGateBracket {
   readonly stepIndex: number;                    /** 步序号 */
   readonly toolIndex: number;                    /** 工具调用序号 */
   readonly paramsBefore: RedactedJson;           /** 进入前脱敏投影 */
+  readonly rawBefore: RedactedJson;              /** 进入前仅内存明文投影 */
 }
 
 /** 内部进行中的 `traceFn` 跨度上下文。 */
@@ -83,6 +98,7 @@ interface OpenAlsSpan {
   readonly isTurnRoot: boolean;                  /** 是否为该轮次的根入口跨度 */
   readonly stepIndex: number;                    /** 关联步序号 */
   readonly paramsBefore: RedactedJson;           /** 进入前脱敏快照 */
+  readonly rawBefore: RedactedJson;              /** 进入前仅内存明文快照 */
 }
 
 /** 单个会话的运行态计数器与步数游标。 */
@@ -121,18 +137,23 @@ function digestTextList(items: readonly string[]): string {
 }
 
 /**
- * 为 `ChatRequest` / `AnsweredRequest` 构造零敏感泄漏的 SEC-02 投影快照（`isDebug` 开启时额外附带脱敏回复预览）。
+ * 为 `ChatRequest` / `AnsweredRequest` 构造零截断运行态投影快照（同时产出 SEC-02 脱敏版与仅内存本机明文版）。
  * @param rawReq 模型关口请求对象。
  * @param isDebug 当前轮次是否处于 `#调试`/`#debug` 深度采集模式。
- * @returns 脱敏投影纯 JSON 值。
+ * @param fitMetrics 可选的 `context-fit` 上下文压缩与缓存命中指标。
+ * @returns 脱敏投影与仅内存明文投影。
  */
-function projectChatRequest(rawReq: ChatRequest | AnsweredRequest, isDebug: boolean): RedactedJson {
+function projectChatRequest(
+  rawReq: ChatRequest | AnsweredRequest,
+  isDebug: boolean,
+  fitMetrics?: SessionContextFitMetrics,
+): { readonly redacted: RedactedJson; readonly raw: RedactedJson } {
   const reqRecord = rawReq as unknown as Record<string, unknown>;
   let messages: ChatRequest['messages'] = [];
   if (Array.isArray(rawReq.messages)) {
     messages = rawReq.messages;
   }
-  const lastRoles = messages.slice(-4).map((msg) => msg.role);
+  const lastRoles = messages.slice(-6).map((msg) => msg.role);
   let tools: ChatRequest['tools'] = [];
   if (Array.isArray(rawReq.tools)) {
     tools = rawReq.tools;
@@ -149,6 +170,7 @@ function projectChatRequest(rawReq: ChatRequest | AnsweredRequest, isDebug: bool
     toolCallNames: [],
   };
   let answerPreview = '';
+  let answerFullText = '';
   if (checks.isRecord(reqRecord.answer)) {
     const ans = reqRecord.answer;
     let textLength = 0;
@@ -156,6 +178,7 @@ function projectChatRequest(rawReq: ChatRequest | AnsweredRequest, isDebug: bool
       textLength = ans.text.length;
       if (isDebug && ans.text.trim().length > 0) {
         answerPreview = paramDiff.buildRedactedTextPreview(ans.text, 160);
+        answerFullText = ans.text;
       }
     }
     let toolCallNames: string[] = [];
@@ -183,26 +206,52 @@ function projectChatRequest(rawReq: ChatRequest | AnsweredRequest, isDebug: bool
     toolCount: tools.length,
     toolNames,
     messageCount: messages.length,
+    historyCount: messages.length,
     lastRoles,
     answer: answerSummary,
     stop: stopReason,
   };
+  if (fitMetrics?.tokensBefore !== undefined) {
+    payload.tokensBefore = fitMetrics.tokensBefore;
+  }
+  if (fitMetrics?.tokensAfter !== undefined) {
+    payload.tokensAfter = fitMetrics.tokensAfter;
+  }
+  if (fitMetrics?.cacheHitRatio !== undefined) {
+    payload.cacheHitRatio = fitMetrics.cacheHitRatio;
+  }
   if (isDebug) {
     payload.systemPromptCount = systemArr.length;
+    for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
+      const m = messages[idx];
+      if (m !== undefined && m.role === 'user' && m.text.trim().length > 0) {
+        payload.userText = m.text.slice(0, 2000);
+        break;
+      }
+    }
+    if (answerFullText.length > 0) {
+      payload.replyText = answerFullText.slice(0, 4000);
+    }
     if (answerPreview.length > 0) {
       payload.answerPreview = answerPreview;
     }
   }
-  return paramDiff.redactParamSnapshot(payload).value;
+  return {
+    redacted: paramDiff.redactParamSnapshot(payload, paramDiff.STACK_DOC_FULL_LIMITS).value,
+    raw: paramDiff.redactParamSnapshot(payload, RAW_IN_MEMORY_LIMITS).value,
+  };
 }
 
 /**
- * 为 `ToolGate` 构造安全脱敏参数投影（`isDebug` 开启时额外附带脱敏参数摘要）。
+ * 为 `ToolGate` 构造完整参数投影（同时产出 SEC-02 脱敏版与仅内存本机明文版）。
  * @param gate 工具执行前关口载荷。
  * @param isDebug 当前轮次是否处于 `#调试`/`#debug` 深度采集模式。
- * @returns 脱敏投影纯 JSON 值。
+ * @returns 脱敏投影与仅内存明文投影。
  */
-function projectToolGate(gate: ToolGate, isDebug: boolean): RedactedJson {
+function projectToolGate(
+  gate: ToolGate,
+  isDebug: boolean,
+): { readonly redacted: RedactedJson; readonly raw: RedactedJson } {
   let denyReason: string | null = null;
   if (typeof gate.deny === 'string') {
     denyReason = gate.deny;
@@ -211,46 +260,68 @@ function projectToolGate(gate: ToolGate, isDebug: boolean): RedactedJson {
   if (typeof gate.stop === 'string') {
     stopReason = gate.stop;
   }
+  const safeArgs = paramDiff.redactParamSnapshot(gate.call.arguments, paramDiff.STACK_DOC_FULL_LIMITS).value;
+  const rawArgs = paramDiff.redactParamSnapshot(gate.call.arguments, RAW_IN_MEMORY_LIMITS).value;
   const payload: Record<string, unknown> = {
     toolName: gate.call.name,
-    callId: gate.call.id,
+    toolCallId: gate.call.id,
     args: gate.call.arguments,
+    toolArgs: JSON.stringify(safeArgs).slice(0, 2000),
     approved: denyReason === null && stopReason === null,
     deny: denyReason,
     stop: stopReason,
   };
   if (isDebug) {
-    const safeArgs = paramDiff.redactParamSnapshot(gate.call.arguments).value;
     payload.toolArgsPreview = paramDiff.buildRedactedTextPreview(JSON.stringify(safeArgs), 160);
   }
-  return paramDiff.redactParamSnapshot(payload).value;
+  const rawPayload: Record<string, unknown> = {
+    ...payload,
+    toolArgs: JSON.stringify(rawArgs).slice(0, 2000),
+  };
+  return {
+    redacted: paramDiff.redactParamSnapshot(payload, paramDiff.STACK_DOC_FULL_LIMITS).value,
+    raw: paramDiff.redactParamSnapshot(rawPayload, RAW_IN_MEMORY_LIMITS).value,
+  };
 }
 
 /**
- * 为 `ToolDone` 构造安全脱敏参数投影（`isDebug` 开启时附带脱敏结果预览）。
+ * 为 `ToolDone` 构造完整参数投影（同时产出 SEC-02 脱敏版与仅内存本机明文版）。
  * @param done 工具执行后关口载荷。
  * @param isDebug 当前轮次是否处于 `#调试`/`#debug` 深度采集模式。
- * @returns 脱敏投影纯 JSON 值。
+ * @returns 脱敏投影与仅内存明文投影。
  */
-function projectToolDone(done: ToolDone, isDebug: boolean): RedactedJson {
+function projectToolDone(
+  done: ToolDone,
+  isDebug: boolean,
+): { readonly redacted: RedactedJson; readonly raw: RedactedJson } {
   let stopReason: string | null = null;
   if (typeof done.stop === 'string') {
     stopReason = done.stop;
   }
+  const safeArgs = paramDiff.redactParamSnapshot(done.call.arguments, paramDiff.STACK_DOC_FULL_LIMITS).value;
+  const rawArgs = paramDiff.redactParamSnapshot(done.call.arguments, RAW_IN_MEMORY_LIMITS).value;
   const payload: Record<string, unknown> = {
     toolName: done.call.name,
-    callId: done.call.id,
+    toolCallId: done.call.id,
     args: done.call.arguments,
+    toolArgs: JSON.stringify(safeArgs).slice(0, 2000),
     outcomeIsError: done.outcome.isError,
     outcomeLength: done.outcome.text.length,
+    toolOutput: done.outcome.text.slice(0, 4000),
     stop: stopReason,
   };
   if (isDebug) {
-    const safeArgs = paramDiff.redactParamSnapshot(done.call.arguments).value;
     payload.toolArgsPreview = paramDiff.buildRedactedTextPreview(JSON.stringify(safeArgs), 160);
     payload.outcomePreview = paramDiff.buildRedactedTextPreview(done.outcome.text, 160);
   }
-  return paramDiff.redactParamSnapshot(payload).value;
+  const rawPayload: Record<string, unknown> = {
+    ...payload,
+    toolArgs: JSON.stringify(rawArgs).slice(0, 2000),
+  };
+  return {
+    redacted: paramDiff.redactParamSnapshot(payload, paramDiff.STACK_DOC_FULL_LIMITS).value,
+    raw: paramDiff.redactParamSnapshot(rawPayload, RAW_IN_MEMORY_LIMITS).value,
+  };
 }
 
 /**
@@ -286,28 +357,103 @@ function getOptionalService(ctx: cordis.Context, serviceName: string): unknown {
   }
 }
 
+/** 单条飞书应用安全摘要（零密钥，用于默认 SEC-02 视图）。 */
+interface SafeFeishuAppSummary {
+  readonly botId: string;         /** 绑定机器人 ID */
+  readonly enabled: boolean;      /** 是否启用 */
+  readonly connected: boolean;    /** 长连接是否在线 */
+}
+
+/** 飞书运行态安全摘要返回结构。 */
+interface FeishuRuntimeSummary {
+  readonly enabled: boolean;                               /** 是否启用飞书通道 */
+  readonly appCount: number;                               /** 已配置飞书应用数 */
+  readonly connectedCount: number;                         /** 长连接在线数 */
+  readonly apps: readonly SafeFeishuAppSummary[];          /** 零密钥飞书应用摘要列表 */
+  readonly rawApps: readonly Record<string, unknown>[];    /** 仅内存本机回环明文对照列表 */
+}
+
 /**
- * 探测当前运行态飞书通道数量与已连接应用数（零跨插件导入，仅安全读取可选服务状态）。
+ * 探测当前运行态飞书通道数量、在线连接数与应用列表（零跨插件导入）。
  * @param ctx Cordis 上下文句柄。
  * @param mountedPlugins 已成功挂载插件名列表。
- * @returns 飞书启用状态、应用数与在线连接数。
+ * @returns 飞书启用状态、应用数、在线连接数与应用摘要。
  */
 function inspectFeishuRuntimeSummary(
   ctx: cordis.Context,
   mountedPlugins: readonly string[],
-): { readonly enabled: boolean; readonly appCount: number; readonly connectedCount: number } {
+): FeishuRuntimeSummary {
+  const cfg = ctx.resources.config;
+  const rawConfigApps: Record<string, unknown>[] = [];
+  const feishuPluginEntry = cfg.plugins.find((entry) => entry.name === 'feishu');
+  let rawFeishuNode: unknown = feishuPluginEntry?.config;
+  if (rawFeishuNode === undefined && checks.isRecord(cfg.raw)) {
+    let rawChannels: Record<string, unknown> | undefined;
+    if (checks.isRecord(cfg.raw.channels)) {
+      rawChannels = cfg.raw.channels;
+    }
+    rawFeishuNode = rawChannels?.feishu ?? cfg.raw.feishu;
+  }
+  if (Array.isArray(rawFeishuNode)) {
+    for (const item of rawFeishuNode) {
+      if (checks.isRecord(item)) {
+        rawConfigApps.push(item);
+      }
+    }
+  }
+  if (!Array.isArray(rawFeishuNode) && checks.isRecord(rawFeishuNode)) {
+    if (Array.isArray(rawFeishuNode.apps)) {
+      for (const item of rawFeishuNode.apps) {
+        if (checks.isRecord(item)) {
+          rawConfigApps.push(item);
+        }
+      }
+    }
+    if (!Array.isArray(rawFeishuNode.apps) && rawFeishuNode.enabled !== false) {
+      rawConfigApps.push(rawFeishuNode);
+    }
+  }
+
   const feishuSvc = getOptionalService(ctx, 'feishu');
   if (checks.isRecord(feishuSvc) && typeof feishuSvc.getStatus === 'function') {
     try {
       const statusObj = (feishuSvc.getStatus as () => unknown)();
       if (checks.isRecord(statusObj)) {
+        const apps: SafeFeishuAppSummary[] = [];
+        const rawApps: Record<string, unknown>[] = [];
         let appCount = 0;
         let connectedCount = 0;
         if (Array.isArray(statusObj.apps)) {
           appCount = statusObj.apps.length;
-          connectedCount = statusObj.apps.filter(
-            (item) => checks.isRecord(item) && (item.connected === true || item.state === 'connected'),
-          ).length;
+          for (let idx = 0; idx < statusObj.apps.length; idx += 1) {
+            const item: unknown = statusObj.apps[idx];
+            if (!checks.isRecord(item)) {
+              continue;
+            }
+            const connected = item.connected === true || item.state === 'connected';
+            if (connected) {
+              connectedCount += 1;
+            }
+            let botId = '';
+            if (typeof item.botId === 'string') {
+              botId = item.botId;
+            }
+            const enabled = item.enabled !== false;
+            apps.push({ botId, enabled, connected });
+            const matchedCfg = rawConfigApps[idx];
+            rawApps.push({
+              botId,
+              enabled,
+              connected,
+              ...(typeof item.appId === 'string' && { appId: item.appId }),
+              ...(matchedCfg !== undefined && typeof matchedCfg.app_secret === 'string' && {
+                appSecret: matchedCfg.app_secret,
+              }),
+              ...(matchedCfg !== undefined && typeof matchedCfg.appSecret === 'string' && {
+                appSecret: matchedCfg.appSecret,
+              }),
+            });
+          }
         }
         if (!Array.isArray(statusObj.apps) && typeof statusObj.appCount === 'number') {
           appCount = statusObj.appCount;
@@ -319,6 +465,8 @@ function inspectFeishuRuntimeSummary(
           enabled: statusObj.enabled === true || appCount > 0,
           appCount,
           connectedCount,
+          apps,
+          rawApps,
         };
       }
     } catch {
@@ -326,28 +474,35 @@ function inspectFeishuRuntimeSummary(
     }
   }
 
-  const cfg = ctx.resources.config;
-  let rawChannels: Record<string, unknown> | undefined;
-  if (checks.isRecord(cfg.raw.channels)) {
-    rawChannels = cfg.raw.channels;
-  }
-  const rawFeishu = rawChannels?.feishu ?? cfg.raw.feishu;
-  let appCount = 0;
-  if (Array.isArray(rawFeishu)) {
-    appCount = rawFeishu.filter((item) => checks.isRecord(item) && item.enabled !== false).length;
-  }
-  if (!Array.isArray(rawFeishu) && checks.isRecord(rawFeishu)) {
-    if (Array.isArray(rawFeishu.apps)) {
-      appCount = rawFeishu.apps.filter((item) => checks.isRecord(item) && item.enabled !== false).length;
+  const enabledCfgApps = rawConfigApps.filter((item) => item.enabled !== false);
+  const apps: SafeFeishuAppSummary[] = [];
+  const rawApps: Record<string, unknown>[] = [];
+  for (const item of enabledCfgApps) {
+    let botId = '';
+    if (typeof item.botId === 'string') {
+      botId = item.botId;
     }
-    if (!Array.isArray(rawFeishu.apps) && rawFeishu.enabled === true) {
-      appCount = 1;
+    if (botId.length === 0 && typeof item.bot_id === 'string') {
+      botId = item.bot_id;
     }
+    const enabled = item.enabled !== false;
+    apps.push({ botId, enabled, connected: false });
+    rawApps.push({
+      botId,
+      enabled,
+      connected: false,
+      ...(typeof item.app_id === 'string' && { appId: item.app_id }),
+      ...(typeof item.appId === 'string' && { appId: item.appId }),
+      ...(typeof item.app_secret === 'string' && { appSecret: item.app_secret }),
+      ...(typeof item.appSecret === 'string' && { appSecret: item.appSecret }),
+    });
   }
   return {
-    enabled: mountedPlugins.includes('feishu') && appCount > 0,
-    appCount,
+    enabled: mountedPlugins.includes('feishu') && apps.length > 0,
+    appCount: apps.length,
     connectedCount: 0,
+    apps,
+    rawApps,
   };
 }
 
@@ -399,29 +554,31 @@ function normalizeTurnChannel(rawChannel: string): string {
  * 运行时调用栈跨度采集器（由 `TraceService` 持有，全量异常吞咽、零阻塞业务）。
  */
 export class StackSpanCollector {
-  private readonly ctx: cordis.Context;                                     /** Cordis 上下文句柄 */
-  private readonly bootSpans: StoredSpanRecord[] = [];                      /** boot 链跨度列表 */
-  private readonly sessionSpans = new Map<string, StoredSpanRecord[]>();    /** sessionId -> LRU 跨度队列 */
-  private readonly turnSpans = new Map<string, StoredSpanRecord[]>();       /** turnId -> 单轮跨度队列 */
-  private readonly turns = new Map<string, TurnRecordState>();              /** turnId -> 单轮摘要记录（LRU） */
-  private readonly activeTurnIdBySession = new Map<string, string>();       /** sessionId -> 当前活跃 turnId */
-  private readonly spanIdToTurnId = new Map<string, string>();              /** spanId -> 归属 turnId */
-  private readonly sessionCursors = new Map<string, SessionCursorState>();  /** sessionId -> 步/工具游标 */
-  private readonly openGates = new Map<string, OpenGateBracket>();          /** `${sessionId}:${eventName}` -> 夹击中关口 */
-  private readonly openAlsSpans = new Map<string, OpenAlsSpan>();           /** spanId -> 活动 traceFn 跨度 */
-  private readonly activeGateBySession = new Map<string, string>();         /** sessionId -> 最近打开的关口 spanId */
-  private globalSpanCount = 0;                                              /** 当前缓存跨度总数 */
-  private localSpanCounter = 0;                                             /** 进程内夹击跨度序号 */
-  private turnCounter = 0;                                                  /** 进程内单轮对话单调序号 */
-  private nextSpanSeq = 1;                                                  /** 独立于 trace_events 的单调跨度序号 */
-  private bracketsRegistered = false;                                       /** 是否已在 ready 后挂载四关口夹击 */
-  private bootDetailedRecorded = false;                                     /** 是否已记录完整启动跨度集合 */
-  private disposed = false;                                                 /** 是否已卸载 */
-  private bootArgv: string[] = [];                                          /** 脱敏后的启动 CLI argv */
-  private bootSummary: StackDocBootSummary | undefined;                     /** 本次启动摘要 */
-  private readonly collectorCreatedAtMs = performance.now();                /** 采集器构造时刻（用于估算启动耗时） */
-  private readyRecordedAtMs = -1;                                           /** ready 事件触发时刻 */
-  private httpRegisterStartedAtMs = -1;                                     /** http/register 捕获起始时刻 */
+  private readonly ctx: cordis.Context;                                              /** Cordis 上下文句柄 */
+  private readonly bootSpans: StoredSpanRecord[] = [];                               /** boot 链跨度列表 */
+  private readonly sessionSpans = new Map<string, StoredSpanRecord[]>();             /** sessionId -> LRU 跨度队列 */
+  private readonly turnSpans = new Map<string, StoredSpanRecord[]>();                /** turnId -> 单轮跨度队列 */
+  private readonly turns = new Map<string, TurnRecordState>();                       /** turnId -> 单轮摘要记录（LRU） */
+  private readonly activeTurnIdBySession = new Map<string, string>();                /** sessionId -> 当前活跃 turnId */
+  private readonly spanIdToTurnId = new Map<string, string>();                       /** spanId -> 归属 turnId */
+  private readonly sessionCursors = new Map<string, SessionCursorState>();           /** sessionId -> 步/工具游标 */
+  private readonly openGates = new Map<string, OpenGateBracket>();                   /** 夹击中关口 */
+  private readonly openAlsSpans = new Map<string, OpenAlsSpan>();                    /** spanId -> 活动 traceFn 跨度 */
+  private readonly activeGateBySession = new Map<string, string>();                  /** sessionId -> 最近打开的关口 spanId */
+  private readonly sessionFitMetrics = new Map<string, SessionContextFitMetrics>();  /** 会话上下文压缩指标 */
+  private globalSpanCount = 0;                                                       /** 当前缓存跨度总数 */
+  private localSpanCounter = 0;                                                      /** 进程内夹击跨度序号 */
+  private turnCounter = 0;                                                           /** 进程内单轮对话单调序号 */
+  private nextSpanSeq = 1;                                                           /** 独立于 trace_events 的单调跨度序号 */
+  private bracketsRegistered = false;                                                /** 是否已在 ready 后挂载四关口夹击 */
+  private bootDetailedRecorded = false;                                              /** 是否已记录完整启动跨度集合 */
+  private disposed = false;                                                          /** 是否已卸载 */
+  private bootArgv: string[] = [];                                                   /** 脱敏后的启动 CLI argv */
+  private bootSummary: StackDocBootSummary | undefined;                              /** 本次启动摘要 */
+  private readonly collectorCreatedAtMs = performance.now();                         /** 采集器构造时刻（用于估算启动耗时） */
+  private readyRecordedAtMs = -1;                                                    /** ready 事件触发时刻 */
+  private httpRegisterStartedAtMs = -1;                                              /** http/register 捕获起始时刻 */
+  private httpRegistered = false;                                                    /** 是否观测到 http/register 关口 */
 
   /**
    * 构造跨度采集器，挂载 `stackdoc/collect` 事件桥与 `SpanContext` 接收器。
@@ -429,7 +586,7 @@ export class StackSpanCollector {
    */
   constructor(ctx: cordis.Context) {
     this.ctx = ctx;
-    this.bootArgv = archSnapshot.redactCliArgv(process.argv.slice(2));
+    this.bootArgv = archSnapshot.redactCliArgv(process.argv.slice(1));
     this.attachCoreHooks();
   }
 
@@ -558,6 +715,7 @@ export class StackSpanCollector {
       () => {
         if (this.disposed) return;
 
+        this.httpRegistered = true;
         this.httpRegisterStartedAtMs = performance.now();
       },
       { prepend: true },
@@ -565,10 +723,22 @@ export class StackSpanCollector {
     this.ctx.on('http/register', () => {
       if (this.disposed) return;
 
+      this.httpRegistered = true;
       let durationMs: number | null = null;
       if (this.httpRegisterStartedAtMs >= 0) {
         durationMs = Math.max(0, performance.now() - this.httpRegisterStartedAtMs);
       }
+      const afterObj = {
+        partialObservation: true,
+        'ctx.resources.pluginStatus': this.ctx.resources.pluginStatus.map((item) => ({
+          name: item.name,
+          state: item.state,
+        })),
+      };
+      const beforeSnap = paramDiff.redactParamSnapshot(
+        { partialObservation: true },
+        paramDiff.STACK_DOC_FULL_LIMITS,
+      ).value;
       this.pushBootSpan({
         evidence: {
           spanId: this.nextSpanId('gate'),
@@ -584,13 +754,40 @@ export class StackSpanCollector {
           blobHash: '',
           changedKeys: [],
         },
-        paramsBefore: paramDiff.redactParamSnapshot({ partialObservation: true }).value,
-        paramsAfter: paramDiff.redactParamSnapshot({
-          partialObservation: true,
-          pluginCount: this.ctx.resources.pluginStatus.length,
-        }).value,
+        paramsBefore: beforeSnap,
+        paramsAfter: paramDiff.redactParamSnapshot(afterObj, paramDiff.STACK_DOC_FULL_LIMITS).value,
       });
     });
+
+    //M 1b. 旁听 context-fit 通过 `trace/record` 发射的 tokensBefore/tokensAfter/cacheHitRatio 指标。
+    this.ctx.on('trace/record' as never, ((rawPayload: unknown) => {
+      if (this.disposed) return;
+
+      spanContext.runSuppressed(() => {
+        if (!checks.isRecord(rawPayload)) return;
+
+        let sid = '';
+        if (typeof rawPayload.sessionId === 'string') {
+          sid = rawPayload.sessionId.trim();
+        }
+        if (sid.length === 0) return;
+
+        if (!checks.isRecord(rawPayload.facts)) return;
+
+        const facts = rawPayload.facts;
+        const existing = this.sessionFitMetrics.get(sid) ?? {};
+        if (typeof facts.tokensBefore === 'number' && Number.isFinite(facts.tokensBefore)) {
+          existing.tokensBefore = facts.tokensBefore;
+        }
+        if (typeof facts.tokensAfter === 'number' && Number.isFinite(facts.tokensAfter)) {
+          existing.tokensAfter = facts.tokensAfter;
+        }
+        if (typeof facts.cacheHitRatio === 'number' && Number.isFinite(facts.cacheHitRatio)) {
+          existing.cacheHitRatio = facts.cacheHitRatio;
+        }
+        this.sessionFitMetrics.set(sid, existing);
+      });
+    }) as never);
 
     //M 2. 在 ready 时记录完整启动链实测跨度并挂载四关口夹击监听器。
     this.ctx.on('ready', (argv: string[]) => {
@@ -618,7 +815,8 @@ export class StackSpanCollector {
         if (parentSpanId.length === 0 && startInput.sessionId.length > 0) {
           parentSpanId = this.activeGateBySession.get(startInput.sessionId) ?? '';
         }
-        const paramsBefore = paramDiff.redactParamSnapshot(startInput.params).value;
+        const paramsBefore = paramDiff.redactParamSnapshot(startInput.params, paramDiff.STACK_DOC_FULL_LIMITS).value;
+        const rawBefore = paramDiff.redactParamSnapshot(startInput.params, RAW_IN_MEMORY_LIMITS).value;
 
         //M 归属或开启单轮用户消息记录：优先继承父跨度的 turnId，避免同一句消息拆成多轮。
         let turnId = '';
@@ -694,6 +892,7 @@ export class StackSpanCollector {
           isTurnRoot,
           stepIndex: cursor?.stepIndex ?? -1,
           paramsBefore,
+          rawBefore,
         });
       },
       onEnd: (endInput) => {
@@ -703,7 +902,8 @@ export class StackSpanCollector {
         if (open === undefined) return;
 
         this.openAlsSpans.delete(endInput.frame.spanId);
-        const paramsAfter = paramDiff.redactParamSnapshot(endInput.params).value;
+        const paramsAfter = paramDiff.redactParamSnapshot(endInput.params, paramDiff.STACK_DOC_FULL_LIMITS).value;
+        const rawAfter = paramDiff.redactParamSnapshot(endInput.params, RAW_IN_MEMORY_LIMITS).value;
         let resolvedSessionId = open.sessionId.trim();
         if (
           resolvedSessionId.length === 0
@@ -726,6 +926,7 @@ export class StackSpanCollector {
           before: open.paramsBefore,
           after: paramsAfter,
           alreadyRedacted: true,
+          limits: paramDiff.STACK_DOC_FULL_LIMITS,
         });
         const record: StoredSpanRecord = {
           evidence: {
@@ -745,6 +946,8 @@ export class StackSpanCollector {
           },
           paramsBefore: diffRes.before,
           paramsAfter: diffRes.after,
+          rawBefore: open.rawBefore,
+          rawAfter,
         };
         if (resolvedTurnId.length > 0) {
           const turn = this.turns.get(resolvedTurnId);
@@ -776,7 +979,7 @@ export class StackSpanCollector {
   }
 
   /**
-   * 写入一条结构化启动链实测跨度（自动计算 SEC-02 脱敏差分）。
+   * 写入一条结构化启动链实测跨度（自动计算 SEC-02 脱敏差分，并仅在内存保留一份本机回环明文对照）。
    * @param spec 锚点键、采集来源、耗时及前后变量对象。
    */
   private recordDetailedBootSpan(spec: {
@@ -786,11 +989,16 @@ export class StackSpanCollector {
     readonly durationMs: number;                       /** 实测耗时（ms） */
     readonly before: Record<string, unknown>;          /** 进入前原始变量 */
     readonly after: Record<string, unknown>;           /** 离开后原始变量 */
+    readonly rawBefore?: Record<string, unknown>;      /** 可选仅内存明文进入前变量 */
+    readonly rawAfter?: Record<string, unknown>;       /** 可选仅内存明文离开后变量 */
   }): void {
     const diffRes = paramDiff.computeParamDiff({
       before: spec.before,
       after: spec.after,
+      limits: paramDiff.STACK_DOC_FULL_LIMITS,
     });
+    const rawBeforeSnap = paramDiff.redactParamSnapshot(spec.rawBefore ?? spec.before, RAW_IN_MEMORY_LIMITS).value;
+    const rawAfterSnap = paramDiff.redactParamSnapshot(spec.rawAfter ?? spec.after, RAW_IN_MEMORY_LIMITS).value;
     this.pushBootSpan({
       evidence: {
         spanId: this.nextSpanId('boot'),
@@ -808,11 +1016,13 @@ export class StackSpanCollector {
       },
       paramsBefore: diffRes.before,
       paramsAfter: diffRes.after,
+      rawBefore: rawBeforeSnap,
+      rawAfter: rawAfterSnap,
     });
   }
 
   /**
-   * 处理 `ready` 事件：采集全量真实的启动链运行态变量（零修改四件套骨架），并幂等挂接四关口夹击监听器。
+   * 处理 `ready` 事件：按真实源码变量名 1:1 采集完整未截断的启动链运行态变量（零修改四件套骨架），并幂等挂接四关口夹击监听器。
    * @param argv `ready` 广播的命令行参数切片。
    */
   onReady(argv: readonly string[]): void {
@@ -827,27 +1037,85 @@ export class StackSpanCollector {
       const cfg = this.ctx.resources.config;
       const pluginStatuses = this.ctx.resources.pluginStatus;
       const mountedPlugins = pluginStatuses.filter((item) => item.state === 'ok').map((item) => item.name);
-      const failedPlugins = pluginStatuses.filter((item) => item.state === 'failed').map((item) => item.name);
-      const contractCount = pluginContractRegistry
-        .listPluginContractEntries()
-        .filter((entry) => entry.contract !== undefined).length;
+      const rawPluginNames = cfg.plugins.map((entry) => entry.name);
+      const orderedPluginNames = pluginStatuses.map((item) => item.name);
+      const fullPluginStatusList = pluginStatuses.map((item) => ({
+        name: item.name,
+        state: item.state,
+        ...(item.error.length > 0 && { error: item.error }),
+      }));
+      const pluginConfigMapKeys = cfg.plugins
+        .filter((entry) => Object.keys(entry.config).length > 0)
+        .map((entry) => entry.name);
       const toolNames = collectRegisteredToolNames(this.ctx);
       const activeSessions = this.ctx.get('sessions')?.list() ?? [];
       const feishuSummary = inspectFeishuRuntimeSummary(this.ctx, mountedPlugins);
       const peerSummary = inspectPeerNodeRuntimeSummary(this.ctx, mountedPlugins);
       const memoryReady = getOptionalService(this.ctx, 'memory') !== undefined
         || mountedPlugins.includes('memory');
+      const rawExecPath = process.execPath;
+      const rawCwd = process.cwd();
+      const rawArgvFull = [...process.argv];
+      const rawCliArgs = process.argv.slice(1);
+      const safeExecPath = archSnapshot.redactArchString(rawExecPath);
+      const safeCwd = archSnapshot.redactArchString(rawCwd);
+      const safeRawArgv = archSnapshot.redactCliArgv(rawArgvFull);
+      const safeCliArgs = archSnapshot.redactCliArgv(rawCliArgs);
+      const safeFullCommandLine = [safeExecPath, ...safeCliArgs].join(' ');
+      const rawFullCommandLine = [rawExecPath, ...rawCliArgs].join(' ');
+
       let launchMode = 'Binary';
-      if (this.bootArgv.some((arg) => arg.endsWith('Main.ts'))) {
+      if (rawArgvFull.some((arg) => arg.endsWith('Main.ts') || arg.endsWith('.ts'))) {
         launchMode = 'DevBun';
       }
       let runtimeLabel = process.version;
       if (typeof Bun !== 'undefined') {
         runtimeLabel = `bun/${Bun.version}`;
       }
-      const nodeEnv = process.env.NODE_ENV ?? 'production';
       const listenUrl = `http://${cfg.server.host}:${String(cfg.server.port)}`;
       const baseTs = Math.max(0, this.collectorCreatedAtMs);
+      const hasToken = cfg.server.token.length > 0;
+      const hasWorkerToken = cfg.server.workerToken.length > 0;
+      const configPathExists = fs.existsSync(this.ctx.resources.configPath);
+
+      const safeProviderSummary: Record<string, unknown> = {};
+      const rawProviderSummary: Record<string, unknown> = {};
+      for (const [providerName, providerCfg] of Object.entries(cfg.providers)) {
+        safeProviderSummary[providerName] = {
+          api: providerCfg.api,
+          baseUrl: providerCfg.baseUrl,
+          modelCount: providerCfg.models.length,
+          proxy: providerCfg.proxy ?? 'inherit',
+        };
+        rawProviderSummary[providerName] = {
+          api: providerCfg.api,
+          baseUrl: providerCfg.baseUrl,
+          apiKey: providerCfg.apiKey,
+          modelCount: providerCfg.models.length,
+          proxy: providerCfg.proxy ?? 'inherit',
+        };
+      }
+
+      const botSummaries = cfg.bots.map((bot) => ({
+        id: bot.id,
+        name: bot.name,
+        model: bot.model,
+        workspace: bot.workspace,
+      }));
+
+      const runMainArgv = safeRawArgv.slice(2);
+      const cliCommand = runMainArgv[0] ?? 'serve';
+      let serveArgsAfterCmd = [...this.bootArgv];
+      if (cliCommand === 'serve') {
+        serveArgsAfterCmd = runMainArgv.slice(1);
+      }
+      let rawServeArgsAfterCmd = rawArgvFull.slice(2);
+      if (rawArgvFull[2] === 'serve') {
+        rawServeArgsAfterCmd = rawArgvFull.slice(3);
+      }
+      const registeredRouteGroups = mountedPlugins.filter((p) =>
+        ['web-api', 'auth', 'playground', 'feishu', 'collab', 'peer-node', 'ctlist', 'programs'].includes(p),
+      );
 
       this.bootSummary = {
         startedAtMs: Date.now(),
@@ -856,76 +1124,220 @@ export class StackSpanCollector {
         bootDurationMs,
       };
 
-      //M 1. Rust 壳层拉起后端模式与脱敏 CLI 参数
+      //M 1. Rust 壳层拉起后端进程（supervisor.rs::BackendSupervisor::spawn_backend）
       this.recordDetailedBootSpan({
         anchorKey: 'boot/supervisor.rs#BackendSupervisor::spawn_backend',
         source: 'process_argv',
         startedAtMs: baseTs,
         durationMs: 0.4,
-        before: { mode: 'detecting' },
+        before: { port: cfg.server.port, mode: 'detecting' },
         after: {
+          execPath: safeExecPath,
+          cwd: safeCwd,
+          rawArgv: safeRawArgv,
+          cliArgs: safeCliArgs,
+          fullCommandLine: safeFullCommandLine,
+          port: cfg.server.port,
           mode: launchMode,
-          argv: this.bootArgv,
           pid: process.pid,
+          ppid: process.ppid,
+          platform: process.platform,
+          arch: process.arch,
+          runtime: runtimeLabel,
+          version: versionMod.APP_VERSION,
+        },
+        rawAfter: {
+          execPath: rawExecPath,
+          cwd: rawCwd,
+          rawArgv: rawArgvFull,
+          cliArgs: rawCliArgs,
+          fullCommandLine: rawFullCommandLine,
+          port: cfg.server.port,
+          mode: launchMode,
+          pid: process.pid,
+          ppid: process.ppid,
+          platform: process.platform,
+          arch: process.arch,
           runtime: runtimeLabel,
           version: versionMod.APP_VERSION,
         },
       });
 
-      //M 2. parseServeArgs / checkServeOptions 启动参数校验
+      //M 2. src/Main.ts::runMain（与源码参数名 argv / cliCommand / cliServeInput / listenHost / listenPort 1:1 对应）
+      this.recordDetailedBootSpan({
+        anchorKey: 'boot/src/Main.ts#runMain',
+        source: 'process_argv',
+        startedAtMs: baseTs + 0.4,
+        durationMs: 0.2,
+        before: { argv: runMainArgv },
+        after: {
+          argv: runMainArgv,
+          cliCommand,
+          cliServeInput: {
+            host: cfg.server.host,
+            port: cfg.server.port,
+            dataDir: this.ctx.resources.root,
+            hasToken,
+            hasWorkerToken,
+          },
+          listenHost: cfg.server.host,
+          listenPort: cfg.server.port,
+          dataDirName: cfg.dataDirName,
+        },
+        rawBefore: { argv: rawArgvFull.slice(2) },
+        rawAfter: {
+          argv: rawArgvFull.slice(2),
+          cliCommand,
+          cliServeInput: {
+            host: cfg.server.host,
+            port: cfg.server.port,
+            dataDir: this.ctx.resources.root,
+            token: cfg.server.token,
+            workerToken: cfg.server.workerToken,
+            hasToken,
+            hasWorkerToken,
+          },
+          listenHost: cfg.server.host,
+          listenPort: cfg.server.port,
+          dataDirName: cfg.dataDirName,
+        },
+      });
+
+      //M 3. src/utils/Checks.ts::parseServeArgs（入参 args -> 返回 parsedArgs）
       this.recordDetailedBootSpan({
         anchorKey: 'boot/src/utils/Checks.ts#parseServeArgs',
         source: 'process_argv',
         startedAtMs: baseTs + 0.5,
         durationMs: 0.2,
-        before: { rawArgvCount: this.bootArgv.length },
+        before: { args: serveArgsAfterCmd },
         after: {
-          host: cfg.server.host,
-          port: cfg.server.port,
-          dataDirName: cfg.dataDirName,
-          nodeEnv,
-          pid: process.pid,
-          runtime: runtimeLabel,
-          version: versionMod.APP_VERSION,
+          args: serveArgsAfterCmd,
+          execPath: safeExecPath,
+          cwd: safeCwd,
+          rawArgv: safeRawArgv,
+          returnValue: {
+            dataDir: this.ctx.resources.root,
+            port: cfg.server.port,
+            host: cfg.server.host,
+            hasToken,
+            hasWorkerToken,
+          },
+        },
+        rawBefore: { args: rawServeArgsAfterCmd },
+        rawAfter: {
+          args: rawServeArgsAfterCmd,
+          execPath: rawExecPath,
+          cwd: rawCwd,
+          rawArgv: rawArgvFull,
+          returnValue: {
+            dataDir: this.ctx.resources.root,
+            port: cfg.server.port,
+            host: cfg.server.host,
+            token: cfg.server.token,
+            workerToken: cfg.server.workerToken,
+            hasToken,
+            hasWorkerToken,
+          },
         },
       });
 
+      //M 4. src/utils/Checks.ts::checkServeOptions（入参 input -> 返回 ServeOptions）
       this.recordDetailedBootSpan({
         anchorKey: 'boot/src/utils/Checks.ts#checkServeOptions',
         source: 'process_argv',
         startedAtMs: baseTs + 0.7,
         durationMs: 0.2,
-        before: { validated: false },
+        before: {
+          input: {
+            host: cfg.server.host,
+            port: cfg.server.port,
+            dataDir: this.ctx.resources.root,
+            hasToken,
+            hasWorkerToken,
+          },
+        },
         after: {
-          validated: true,
-          host: cfg.server.host,
-          port: cfg.server.port,
-          dataDirName: cfg.dataDirName,
-          hasServerToken: cfg.server.token.length > 0,
-          hasWorkerToken: cfg.server.workerToken.length > 0,
-          nodeEnv,
-          pid: process.pid,
-          runtime: runtimeLabel,
-          version: versionMod.APP_VERSION,
+          returnValue: {
+            host: cfg.server.host,
+            port: cfg.server.port,
+            dataDir: this.ctx.resources.root,
+            dataDirName: cfg.dataDirName,
+            token: cfg.server.token,
+            workerToken: cfg.server.workerToken,
+            hasToken,
+            hasWorkerToken,
+          },
+          configPath: this.ctx.resources.configPath,
         },
       });
 
-      //M 3. 四件套基础骨架初始化实测变量
+      //M 5. 四件套基础骨架初始化（严格使用源码真实属性名）
       this.recordDetailedBootSpan({
         anchorKey: 'boot/src/Resources.ts#Resources.constructor',
         source: 'arch_snapshot',
         startedAtMs: baseTs + 1.0,
         durationMs: 0.6,
-        before: { dataDirName: cfg.dataDirName, configLoaded: false },
+        before: {
+          resourcesOptions: {
+            dir: this.ctx.resources.root,
+            hasConfigYaml: !configPathExists,
+          },
+        },
         after: {
-          configLoaded: true,
-          configPathExists: fs.existsSync(this.ctx.resources.configPath),
-          dbDialect: cfg.db.dialect,
-          dbFile: cfg.db.file,
-          workspaceNames: Object.keys(cfg.workspaces),
-          providerNames: Object.keys(cfg.providers),
-          botCount: cfg.bots.length,
-          botIds: cfg.bots.map((bot) => bot.id),
+          resourcesOptions: {
+            dir: this.ctx.resources.root,
+            hasConfigYaml: !configPathExists,
+          },
+          'this.root': this.ctx.resources.root,
+          'this.configPath': this.ctx.resources.configPath,
+          configPathExists,
+          'this.config': {
+            server: {
+              host: cfg.server.host,
+              port: cfg.server.port,
+              token: cfg.server.token,
+              workerToken: cfg.server.workerToken,
+              hasToken,
+              hasWorkerToken,
+            },
+            dataDirName: cfg.dataDirName,
+            db: { dialect: cfg.db.dialect, file: cfg.db.file },
+            workspaces: { ...cfg.workspaces },
+            botCount: cfg.bots.length,
+            bots: botSummaries,
+            providerNames: Object.keys(cfg.providers),
+            providerSummary: safeProviderSummary,
+            pluginNames: rawPluginNames,
+          },
+          'this.pluginStatus': fullPluginStatusList,
+        },
+        rawAfter: {
+          resourcesOptions: {
+            dir: this.ctx.resources.root,
+            hasConfigYaml: !configPathExists,
+          },
+          'this.root': this.ctx.resources.root,
+          'this.configPath': this.ctx.resources.configPath,
+          configPathExists,
+          'this.config': {
+            server: {
+              host: cfg.server.host,
+              port: cfg.server.port,
+              token: cfg.server.token,
+              workerToken: cfg.server.workerToken,
+              hasToken,
+              hasWorkerToken,
+            },
+            dataDirName: cfg.dataDirName,
+            db: { dialect: cfg.db.dialect, file: cfg.db.file },
+            workspaces: { ...cfg.workspaces },
+            botCount: cfg.bots.length,
+            bots: botSummaries,
+            providerNames: Object.keys(cfg.providers),
+            providerSummary: rawProviderSummary,
+            pluginNames: rawPluginNames,
+          },
+          'this.pluginStatus': fullPluginStatusList,
         },
       });
 
@@ -934,7 +1346,7 @@ export class StackSpanCollector {
         source: 'arch_snapshot',
         startedAtMs: baseTs + 1.6,
         durationMs: 0.3,
-        before: { registeredToolCount: 0 },
+        before: { 'this.toolSpecs.size': 0 },
         after: {
           registeredToolCount: toolNames.length,
           toolNames,
@@ -946,81 +1358,168 @@ export class StackSpanCollector {
         source: 'arch_snapshot',
         startedAtMs: baseTs + 1.9,
         durationMs: 0.2,
-        before: { activeSessions: 0 },
+        before: { 'this.sessionRecords.size': 0 },
         after: {
           maxSessions: sessionHelpers.DEFAULT_MAX_CACHED_SESSIONS,
-          activeSessions: activeSessions.length,
-          runningSessions: activeSessions.filter((item) => item.state === 'running').length,
+          activeSessionCount: activeSessions.length,
+          sessionIds: activeSessions.map((item) => item.id),
         },
       });
 
-      //M 4. 拓扑排序与 createApp 总装
+      //M 6. src/plugins/Index.ts::sortPluginsByDependencies（入参 rawPluginNames -> 返回 orderedPluginNames）
       this.recordDetailedBootSpan({
         anchorKey: 'boot/src/plugins/Index.ts#sortPluginsByDependencies',
         source: 'plugin_status',
         startedAtMs: baseTs + 2.1,
         durationMs: 0.4,
-        before: { declaredPluginCount: cfg.plugins.length },
+        before: { rawPluginNames },
         after: {
-          pluginCount: mountedPlugins.length,
-          mountedPlugins,
-          failedPlugins,
-          contractCount,
+          rawPluginNames,
+          orderedPluginNames,
         },
       });
 
+      //M 7. src/Main.ts::createApp（严格对齐源码真实变量名 appOptions / orderedPluginNames / pluginStatus）
+      const createAppBefore = {
+        appOptions: {
+          dataDir: this.ctx.resources.root,
+          host: cfg.server.host,
+          port: cfg.server.port,
+          startHttp: this.httpRegistered,
+          argv: safeCliArgs,
+          hasConfigYaml: !configPathExists,
+          hasToken,
+          hasWorkerToken,
+        },
+      };
       this.recordDetailedBootSpan({
         anchorKey: 'boot/src/Main.ts#createApp',
         source: 'arch_snapshot',
         startedAtMs: baseTs,
         durationMs: bootDurationMs,
-        before: { phase: 'initializing', host: cfg.server.host, port: cfg.server.port },
+        before: createAppBefore,
         after: {
-          phase: 'ready',
-          pluginCount: mountedPlugins.length,
-          mountedPlugins,
-          failedPlugins,
-          contractCount,
-          botCount: cfg.bots.length,
-          bootDurationMs,
+          ...createAppBefore,
+          rawPluginNames,
+          orderedPluginNames,
+          pluginConfigMapKeys,
+          'ctx.resources.pluginStatus': fullPluginStatusList,
+          serveOptions: {
+            host: cfg.server.host,
+            port: cfg.server.port,
+            dataDir: this.ctx.resources.root,
+            dataDirName: cfg.dataDirName,
+            token: cfg.server.token,
+            workerToken: cfg.server.workerToken,
+            hasToken,
+            hasWorkerToken,
+          },
+          httpServer: {
+            host: cfg.server.host,
+            port: cfg.server.port,
+            listening: this.httpRegistered,
+            listenUrl,
+          },
+          feishuEnabled: feishuSummary.enabled,
+          feishuApps: feishuSummary.apps,
+          peerNodeEnabled: peerSummary.enabled,
+          peerNodeCount: peerSummary.nodeCount,
+          returnValue: {
+            hasCtx: true,
+            hasServer: this.httpRegistered,
+            serverPort: cfg.server.port,
+          },
+        },
+        rawAfter: {
+          appOptions: {
+            ...createAppBefore.appOptions,
+            argv: rawCliArgs,
+          },
+          rawPluginNames,
+          orderedPluginNames,
+          pluginConfigMapKeys,
+          'ctx.resources.pluginStatus': fullPluginStatusList,
+          serveOptions: {
+            host: cfg.server.host,
+            port: cfg.server.port,
+            dataDir: this.ctx.resources.root,
+            dataDirName: cfg.dataDirName,
+            token: cfg.server.token,
+            workerToken: cfg.server.workerToken,
+            hasToken,
+            hasWorkerToken,
+          },
+          httpServer: {
+            host: cfg.server.host,
+            port: cfg.server.port,
+            listening: this.httpRegistered,
+            listenUrl,
+          },
+          feishuEnabled: feishuSummary.enabled,
+          feishuApps: feishuSummary.rawApps,
+          peerNodeEnabled: peerSummary.enabled,
+          peerNodeCount: peerSummary.nodeCount,
+          returnValue: {
+            hasCtx: true,
+            hasServer: this.httpRegistered,
+            serverPort: cfg.server.port,
+          },
         },
       });
 
-      //M 5. HTTP 服务监听启动
+      //M 8. src/Server.ts::JimuHttpServer.start（严格对齐 this.host / this.port / this.isListening）
       this.recordDetailedBootSpan({
         anchorKey: 'boot/src/Server.ts#JimuHttpServer.start',
         source: 'arch_snapshot',
         startedAtMs: Math.max(baseTs + 2.5, this.readyRecordedAtMs - 0.8),
         durationMs: 0.8,
-        before: { listening: false, host: cfg.server.host, port: cfg.server.port },
+        before: {
+          'this.host': cfg.server.host,
+          'this.port': cfg.server.port,
+          'this.isListening': false,
+        },
         after: {
-          listening: true,
+          'this.host': cfg.server.host,
+          'this.port': cfg.server.port,
+          'this.isListening': true,
           listenUrl,
-          host: cfg.server.host,
-          port: cfg.server.port,
-          bootDurationMs,
+          registeredRouteGroups,
         },
       });
 
-      //M 6. ready 广播开工通知（汇总全系统在线通道与能力状态）
+      //M 9. ready 广播开工通知（汇总全系统在线通道与能力状态）
       this.recordDetailedBootSpan({
         anchorKey: 'event:ready',
         source: 'dispatch_event',
         startedAtMs: this.readyRecordedAtMs,
         durationMs: bootDurationMs,
-        before: { phase: 'pre_ready' },
+        before: { argv: safeCliArgs },
         after: {
-          phase: 'ready',
+          argv: safeCliArgs,
+          fullCommandLine: safeFullCommandLine,
           listenUrl,
           feishuEnabled: feishuSummary.enabled,
           feishuAppCount: feishuSummary.appCount,
           feishuConnectedCount: feishuSummary.connectedCount,
+          feishuApps: feishuSummary.apps,
           peerNodeEnabled: peerSummary.enabled,
           peerNodeCount: peerSummary.nodeCount,
           memoryReady,
-          pluginCount: mountedPlugins.length,
-          bootDurationMs,
-          argv: this.bootArgv,
+          orderedPluginNames,
+        },
+        rawBefore: { argv: rawCliArgs },
+        rawAfter: {
+          argv: rawCliArgs,
+          fullCommandLine: rawFullCommandLine,
+          listenUrl,
+          feishuEnabled: feishuSummary.enabled,
+          feishuAppCount: feishuSummary.appCount,
+          feishuConnectedCount: feishuSummary.connectedCount,
+          feishuApps: feishuSummary.rawApps,
+          peerNodeEnabled: peerSummary.enabled,
+          peerNodeCount: peerSummary.nodeCount,
+          memoryReady,
+          orderedPluginNames,
         },
       });
     }
@@ -1067,6 +1566,16 @@ export class StackSpanCollector {
               turn.replyPreview = paramDiff.buildRedactedTextPreview(session.row.reply, 80);
             }
           }
+          const isDebug = turn?.isDebug === true;
+          const changeBeforeObj: Record<string, unknown> = { state: prevState, steps: session.row.steps };
+          const changeAfterObj: Record<string, unknown> = {
+            state: session.row.state,
+            steps: session.row.steps,
+            replyLength: session.row.reply.length,
+            ...(isDebug && !isRunning && session.row.reply.length > 0 && {
+              replyText: session.row.reply.slice(0, 4000),
+            }),
+          };
           const record: StoredSpanRecord = {
             evidence: {
               spanId: this.nextSpanId('evt'),
@@ -1083,12 +1592,10 @@ export class StackSpanCollector {
               blobHash: '',
               changedKeys: ['/state'],
             },
-            paramsBefore: paramDiff.redactParamSnapshot({ state: prevState, steps: session.row.steps }).value,
-            paramsAfter: paramDiff.redactParamSnapshot({
-              state: session.row.state,
-              steps: session.row.steps,
-              replyLength: session.row.reply.length,
-            }).value,
+            paramsBefore: paramDiff.redactParamSnapshot(changeBeforeObj, paramDiff.STACK_DOC_FULL_LIMITS).value,
+            paramsAfter: paramDiff.redactParamSnapshot(changeAfterObj, paramDiff.STACK_DOC_FULL_LIMITS).value,
+            rawBefore: paramDiff.redactParamSnapshot(changeBeforeObj, RAW_IN_MEMORY_LIMITS).value,
+            rawAfter: paramDiff.redactParamSnapshot(changeAfterObj, RAW_IN_MEMORY_LIMITS).value,
           };
           if (activeTurnId.length > 0) {
             this.pushTurnSpan(activeTurnId, record);
@@ -1162,6 +1669,20 @@ export class StackSpanCollector {
             stepIdx = cursor?.stepIndex ?? 0;
             toolIdx = cursor?.toolIndex ?? 0;
           }
+          const isTurnDebug = this.isSessionDebugActive(sid);
+          const msgBeforeObj: Record<string, unknown> = {
+            messageCount: Math.max(0, session.messages.length - 1),
+          };
+          const msgAfterObj: Record<string, unknown> = {
+            messageCount: session.messages.length,
+            role: message.role,
+            textLength: message.text.length,
+            toolCallCount: message.toolCalls?.length ?? 0,
+            ...(message.toolCallId !== undefined && { toolCallId: message.toolCallId }),
+            ...(isTurnDebug && message.role === 'user' && { userText: message.text.slice(0, 2000) }),
+            ...(isTurnDebug && message.role === 'assistant' && { replyText: message.text.slice(0, 4000) }),
+            ...(isTurnDebug && message.role === 'toolResult' && { toolOutput: message.text.slice(0, 4000) }),
+          };
           const record: StoredSpanRecord = {
             evidence: {
               spanId: this.nextSpanId('msg'),
@@ -1179,15 +1700,10 @@ export class StackSpanCollector {
               blobHash: '',
               changedKeys: ['/messageCount'],
             },
-            paramsBefore: paramDiff.redactParamSnapshot({
-              messageCount: Math.max(0, session.messages.length - 1),
-            }).value,
-            paramsAfter: paramDiff.redactParamSnapshot({
-              messageCount: session.messages.length,
-              role: message.role,
-              textLength: message.text.length,
-              toolCallCount: message.toolCalls?.length ?? 0,
-            }).value,
+            paramsBefore: paramDiff.redactParamSnapshot(msgBeforeObj, paramDiff.STACK_DOC_FULL_LIMITS).value,
+            paramsAfter: paramDiff.redactParamSnapshot(msgAfterObj, paramDiff.STACK_DOC_FULL_LIMITS).value,
+            rawBefore: paramDiff.redactParamSnapshot(msgBeforeObj, RAW_IN_MEMORY_LIMITS).value,
+            rawAfter: paramDiff.redactParamSnapshot(msgAfterObj, RAW_IN_MEMORY_LIMITS).value,
           };
           if (activeTurnId.length > 0) {
             this.pushTurnSpan(activeTurnId, record);
@@ -1221,7 +1737,8 @@ export class StackSpanCollector {
               stepIndex = cursor.stepIndex;
             }
             const isDebug = this.isSessionDebugActive(sid);
-            this.openGate(sid, 'session/before-model', stepIndex, -1, projectChatRequest(req, isDebug));
+            const projected = projectChatRequest(req, isDebug, this.sessionFitMetrics.get(sid));
+            this.openGate(sid, 'session/before-model', stepIndex, -1, projected.redacted, projected.raw);
           } catch {
             //G 绝不抛错。
           }
@@ -1236,7 +1753,8 @@ export class StackSpanCollector {
         try {
           const sid = req.session.row.id;
           const isDebug = this.isSessionDebugActive(sid);
-          this.closeGate(sid, 'session/before-model', projectChatRequest(req, isDebug), 'ok');
+          const projected = projectChatRequest(req, isDebug, this.sessionFitMetrics.get(sid));
+          this.closeGate(sid, 'session/before-model', projected.redacted, projected.raw, 'ok');
         } catch {
           //G 绝不抛错。
         }
@@ -1255,7 +1773,15 @@ export class StackSpanCollector {
             this.flushBailedGatesForSession(sid);
             const cursor = this.getOrCreateCursor(sid);
             const isDebug = this.isSessionDebugActive(sid);
-            this.openGate(sid, 'session/after-model', cursor?.stepIndex ?? 0, -1, projectChatRequest(req, isDebug));
+            const projected = projectChatRequest(req, isDebug, this.sessionFitMetrics.get(sid));
+            this.openGate(
+              sid,
+              'session/after-model',
+              cursor?.stepIndex ?? 0,
+              -1,
+              projected.redacted,
+              projected.raw,
+            );
           } catch {
             //G 绝不抛错。
           }
@@ -1270,7 +1796,8 @@ export class StackSpanCollector {
         try {
           const sid = req.session.row.id;
           const isDebug = this.isSessionDebugActive(sid);
-          this.closeGate(sid, 'session/after-model', projectChatRequest(req, isDebug), 'ok');
+          const projected = projectChatRequest(req, isDebug, this.sessionFitMetrics.get(sid));
+          this.closeGate(sid, 'session/after-model', projected.redacted, projected.raw, 'ok');
         } catch {
           //G 绝不抛错。
         }
@@ -1300,7 +1827,8 @@ export class StackSpanCollector {
               toolIndex = cursor.toolIndex;
             }
             const isDebug = this.isSessionDebugActive(sid);
-            this.openGate(sid, 'session/before-tool', stepIndex, toolIndex, projectToolGate(gate, isDebug));
+            const projected = projectToolGate(gate, isDebug);
+            this.openGate(sid, 'session/before-tool', stepIndex, toolIndex, projected.redacted, projected.raw);
           } catch {
             //G 绝不抛错。
           }
@@ -1319,7 +1847,8 @@ export class StackSpanCollector {
           }
           const sid = gate.session.row.id;
           const isDebug = this.isSessionDebugActive(sid);
-          this.closeGate(sid, 'session/before-tool', projectToolGate(gate, isDebug), status);
+          const projected = projectToolGate(gate, isDebug);
+          this.closeGate(sid, 'session/before-tool', projected.redacted, projected.raw, status);
         } catch {
           //G 绝不抛错。
         }
@@ -1338,12 +1867,14 @@ export class StackSpanCollector {
             this.flushBailedGatesForSession(sid);
             const cursor = this.getOrCreateCursor(sid);
             const isDebug = this.isSessionDebugActive(sid);
+            const projected = projectToolDone(done, isDebug);
             this.openGate(
               sid,
               'session/after-tool',
               cursor?.stepIndex ?? 0,
               Math.max(0, cursor?.toolIndex ?? 0),
-              projectToolDone(done, isDebug),
+              projected.redacted,
+              projected.raw,
             );
           } catch {
             //G 绝不抛错。
@@ -1363,7 +1894,8 @@ export class StackSpanCollector {
           }
           const sid = done.session.row.id;
           const isDebug = this.isSessionDebugActive(sid);
-          this.closeGate(sid, 'session/after-tool', projectToolDone(done, isDebug), status);
+          const projected = projectToolDone(done, isDebug);
+          this.closeGate(sid, 'session/after-tool', projected.redacted, projected.raw, status);
         } catch {
           //G 绝不抛错。
         }
@@ -1412,6 +1944,7 @@ export class StackSpanCollector {
    * @param stepIndex 当前步序号。
    * @param toolIndex 当前工具序号。
    * @param paramsBefore 进入前脱敏投影。
+   * @param rawBefore 进入前仅内存明文投影。
    */
   private openGate(
     sessionId: string,
@@ -1419,6 +1952,7 @@ export class StackSpanCollector {
     stepIndex: number,
     toolIndex: number,
     paramsBefore: RedactedJson,
+    rawBefore: RedactedJson,
   ): void {
     const spanId = this.nextSpanId('gate');
     const activeParent = spanContext.getActiveSpan()?.spanId ?? '';
@@ -1444,6 +1978,7 @@ export class StackSpanCollector {
       stepIndex,
       toolIndex,
       paramsBefore,
+      rawBefore,
     });
     this.activeGateBySession.set(sessionId, spanId);
   }
@@ -1453,12 +1988,14 @@ export class StackSpanCollector {
    * @param sessionId 会话 ID。
    * @param eventName 关口事件名。
    * @param paramsAfter 离开后脱敏投影。
+   * @param rawAfter 离开后仅内存明文投影。
    * @param status 结束状态。
    */
   private closeGate(
     sessionId: string,
     eventName: string,
     paramsAfter: RedactedJson,
+    rawAfter: RedactedJson,
     status: RuntimeSpanStatus,
   ): void {
     const key = `${sessionId}:${eventName}`;
@@ -1475,6 +2012,7 @@ export class StackSpanCollector {
       before: open.paramsBefore,
       after: paramsAfter,
       alreadyRedacted: true,
+      limits: paramDiff.STACK_DOC_FULL_LIMITS,
     });
     const record: StoredSpanRecord = {
       evidence: {
@@ -1495,6 +2033,8 @@ export class StackSpanCollector {
       },
       paramsBefore: diffRes.before,
       paramsAfter: diffRes.after,
+      rawBefore: open.rawBefore,
+      rawAfter,
     };
     if (open.turnId.length > 0) {
       this.pushTurnSpan(open.turnId, record);
@@ -1750,14 +2290,21 @@ export class StackSpanCollector {
       }
     }
 
+    const useRaw = request.revealSecrets === true;
     const spans: RuntimeSpanEvidence[] = [];
     const nodeParams: StackDocNodeParams[] = [];
     for (const rec of selectedRecords) {
       spans.push(rec.evidence);
+      let outBefore = rec.paramsBefore;
+      let outAfter = rec.paramsAfter;
+      if (useRaw) {
+        outBefore = rec.rawBefore ?? rec.paramsBefore;
+        outAfter = rec.rawAfter ?? rec.paramsAfter;
+      }
       nodeParams.push({
         spanId: rec.evidence.spanId,
-        paramsBefore: rec.paramsBefore,
-        paramsAfter: rec.paramsAfter,
+        paramsBefore: outBefore,
+        paramsAfter: outAfter,
       });
     }
     request.spans = spans;

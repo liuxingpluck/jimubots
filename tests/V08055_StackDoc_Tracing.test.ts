@@ -906,7 +906,11 @@ testMod.describe('#351 Rich Boot 跨度、按句单轮追踪、#调试深度采�
         const bootChain = bootLocalBody.bundle.chains.find((c) => c.chainId === 'boot');
         testMod.expect(bootChain).toBeDefined();
         for (const anchorId of [
+          'boot/supervisor.rs#BackendSupervisor::spawn_backend',
+          'boot/src/Main.ts#runMain',
           'boot/src/utils/Checks.ts#parseServeArgs',
+          'boot/src/utils/Checks.ts#checkServeOptions',
+          'boot/src/Main.ts#createApp',
           'boot/src/Resources.ts#Resources.constructor',
           'boot/src/Tools.ts#Tools.constructor',
           'boot/src/Sessions.ts#Sessions.constructor',
@@ -921,6 +925,94 @@ testMod.describe('#351 Rich Boot 跨度、按句单轮追踪、#调试深度采�
             const rows = stackDocView.extractInspectorVariableRows(matchedNode);
             testMod.expect(rows.length).toBeGreaterThan(0);
           }
+        }
+
+        //M 1b. #354~#357 专项断言：spawn_backend 完整路径/命令 + createApp 真实变量 + 0 空白 docSummary + loopback reveal
+        const spawnNode = bootChain?.nodes.find(
+          (n) => n.anchorId === 'boot/supervisor.rs#BackendSupervisor::spawn_backend',
+        );
+        const spawnAfter = spawnNode?.paramsAfter as Record<string, unknown> | null;
+        testMod.expect(typeof spawnAfter?.execPath).toBe('string');
+        testMod.expect(String(spawnAfter?.execPath).length).toBeGreaterThan(0);
+        testMod.expect(typeof spawnAfter?.cwd).toBe('string');
+        testMod.expect(Array.isArray(spawnAfter?.rawArgv)).toBe(true);
+        testMod.expect(typeof spawnAfter?.fullCommandLine).toBe('string');
+
+        const createAppNode = bootChain?.nodes.find((n) => n.anchorId === 'boot/src/Main.ts#createApp');
+        const createAppAfter = createAppNode?.paramsAfter as Record<string, unknown> | null;
+        testMod.expect(createAppAfter?.phase).toBeUndefined();
+        testMod.expect(createAppAfter?.appOptions).toBeDefined();
+        testMod.expect(Array.isArray(createAppAfter?.orderedPluginNames)).toBe(true);
+        testMod.expect(Array.isArray(createAppAfter?.['ctx.resources.pluginStatus'])).toBe(true);
+
+        const resNode = bootChain?.nodes.find((n) => n.anchorId === 'boot/src/Resources.ts#Resources.constructor');
+        const resAfter = resNode?.paramsAfter as Record<string, unknown> | null;
+        testMod.expect(resAfter?.['this.root']).toBeDefined();
+        testMod.expect(resAfter?.['this.configPath']).toBeDefined();
+        testMod.expect(resAfter?.['this.config']).toBeDefined();
+        //M 默认未传 revealSecrets=1 时，严格执行 SEC-02 脱敏，不泄露 server.token。
+        testMod.expect(JSON.stringify(resAfter)).not.toContain('boss-351-token');
+
+        //M 本机回环 boss_admin 显式请求 ?revealSecrets=1 可查看内存明文；远端请求必须忽略仍严格脱敏！
+        const bootRevealLocal = await fastify.inject({
+          method: 'GET',
+          url: '/api/playground/stack-doc?chain=boot&revealSecrets=1',
+          remoteAddress: '127.0.0.1',
+        });
+        testMod.expect(bootRevealLocal.statusCode).toBe(200);
+        const revealLocalBundle = bootRevealLocal.json<{ readonly bundle: StackDocBundle }>().bundle;
+        testMod.expect(revealLocalBundle.secretsRevealed).toBe(true);
+        const revealResNode = revealLocalBundle.chains
+          .find((c) => c.chainId === 'boot')
+          ?.nodes.find((n) => n.anchorId === 'boot/src/Resources.ts#Resources.constructor');
+        testMod.expect(JSON.stringify(revealResNode?.paramsAfter)).toContain('boss-351-token');
+
+        const bootRevealRemote = await fastify.inject({
+          method: 'GET',
+          url: '/api/playground/stack-doc?chain=boot&revealSecrets=1',
+          remoteAddress: '10.0.0.9',
+          headers: { authorization: 'Bearer boss-351-token' },
+        });
+        testMod.expect(bootRevealRemote.statusCode).toBe(200);
+        const revealRemoteBundle = bootRevealRemote.json<{ readonly bundle: StackDocBundle }>().bundle;
+        testMod.expect(revealRemoteBundle.secretsRevealed).toBeUndefined();
+        testMod.expect(JSON.stringify(revealRemoteBundle)).not.toContain('boss-351-token');
+
+        //M 校验 boot 与 turn 双链 100% 节点具备非空中文 docSummary，并验证洋葱圈分层与 6 大核心检查点分类纯函数。
+        for (const ch of bootLocalBody.bundle.chains) {
+          const emptyDocNodes = ch.nodes.filter((n) => n.docSummary.trim().length === 0);
+          testMod.expect(emptyDocNodes.length).toBe(0);
+        }
+        const turnStaticChain = bootLocalBody.bundle.chains.find((c) => c.chainId === 'turn');
+        testMod.expect(turnStaticChain).toBeDefined();
+        if (turnStaticChain !== undefined) {
+          const botsNode = turnStaticChain.nodes.find(
+            (n) => n.anchorId === 'turn/src/plugins/agent-core/Bots.ts#BotsService.receiveMessage',
+          );
+          const beforeModelGate = turnStaticChain.nodes.find((n) => n.anchorId === 'turn/gate:session/before-model');
+          const afterModelGate = turnStaticChain.nodes.find((n) => n.anchorId === 'turn/gate:session/after-model');
+          const beforeToolGate = turnStaticChain.nodes.find((n) => n.anchorId === 'turn/gate:session/before-tool');
+          const doneEvtNode = turnStaticChain.nodes.find((n) => n.anchorId === 'turn/event:session/change~done');
+          const feishuNode = turnStaticChain.nodes.find(
+            (n) => n.anchorId === 'turn/src/plugins/feishu/index.ts#FeishuService',
+          );
+          const webApiNode = turnStaticChain.nodes.find(
+            (n) => n.anchorId === 'turn/src/plugins/web-api/index.ts#WebApiService',
+          );
+          testMod.expect(botsNode !== undefined && stackDocView.getCoreCheckpointInfo(botsNode)?.index).toBe(1);
+          const cp2 = beforeModelGate !== undefined && stackDocView.getCoreCheckpointInfo(beforeModelGate)?.index;
+          const cp4 = afterModelGate !== undefined && stackDocView.getCoreCheckpointInfo(afterModelGate)?.index;
+          const cp5 = beforeToolGate !== undefined && stackDocView.getCoreCheckpointInfo(beforeToolGate)?.index;
+          testMod.expect(cp2).toBe(2);
+          testMod.expect(cp4).toBe(4);
+          testMod.expect(cp5).toBe(5);
+          testMod.expect(doneEvtNode !== undefined && stackDocView.getCoreCheckpointInfo(doneEvtNode)?.index).toBe(6);
+          testMod.expect(botsNode !== undefined && stackDocView.classifyOnionLayer(botsNode).layerId).toBe('ring1');
+          const gateLayer = beforeModelGate !== undefined && stackDocView.classifyOnionLayer(beforeModelGate).layerId;
+          testMod.expect(gateLayer).toBe('ring0');
+          testMod.expect(feishuNode !== undefined && stackDocView.classifyOnionLayer(feishuNode).layerId).toBe('ring3');
+          testMod.expect(webApiNode !== undefined && stackDocView.classifyOnionLayer(webApiNode).layerId).toBe('ring2');
+          testMod.expect(spawnNode !== undefined && stackDocView.classifyOnionLayer(spawnNode).layerId).toBe('shell');
         }
 
         const manifestRemoteRes = await fastify.inject({

@@ -2104,6 +2104,7 @@ export class WebApiService extends cordis.Service {
           sessionId: payload.sessionId ?? '',
           workspace: payload.workspace ?? '',
           model: payload.model ?? '',
+          userText: paramDiff.redactParamString(payload.text, 2000).text,
           userTextPreview: paramDiff.buildRedactedTextPreview(payload.text, 120),
           isDebug,
           attachmentCount: payload.attachments?.length ?? 0,
@@ -2197,7 +2198,13 @@ export class WebApiService extends cordis.Service {
             syncTraceParams.sessionId = result.sessionId;
             syncTraceParams.status = result.status;
             syncTraceParams.replyLength = result.reply.length;
+            syncTraceParams.replyText = paramDiff.redactParamString(result.reply, 4000).text;
             syncTraceParams.replyPreview = paramDiff.buildRedactedTextPreview(result.reply, 120);
+            let routeDecision = `local:${result.bot}`;
+            if (result.routedTo !== undefined && result.routedTo.length > 0) {
+              routeDecision = `route:${result.routedTo}`;
+            }
+            syncTraceParams.routeDecision = routeDecision;
             if (result.routedTo !== undefined && result.routedTo.length > 0) {
               syncTraceParams.routeTarget = result.routedTo;
             }
@@ -3838,6 +3845,7 @@ export class WebApiService extends cordis.Service {
         sessionId: runState.sessionId,
         workspace: runState.workspace,
         model: input.model ?? '',
+        userText: paramDiff.redactParamString(input.text, 2000).text,
         userTextPreview: paramDiff.buildRedactedTextPreview(input.text, 120),
         isDebug,
         attachmentCount: input.attachments?.length ?? 0,
@@ -3878,7 +3886,13 @@ export class WebApiService extends cordis.Service {
           }
           asyncTraceParams.status = turnResult.status;
           asyncTraceParams.replyLength = turnResult.reply.length;
+          asyncTraceParams.replyText = paramDiff.redactParamString(turnResult.reply, 4000).text;
           asyncTraceParams.replyPreview = paramDiff.buildRedactedTextPreview(turnResult.reply, 120);
+          let routeDecision = `local:${runState.botId}`;
+          if (turnResult.routedTo !== undefined && turnResult.routedTo.length > 0) {
+            routeDecision = `route:${turnResult.routedTo}`;
+          }
+          asyncTraceParams.routeDecision = routeDecision;
           if (turnResult.routedTo !== undefined && turnResult.routedTo.length > 0) {
             asyncTraceParams.routeTarget = turnResult.routedTo;
           }

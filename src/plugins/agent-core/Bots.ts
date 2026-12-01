@@ -2625,15 +2625,26 @@ export class BotsService extends cordis.Service {
     if (bot.systemPrompt.trim().length > 0) {
       systemPromptCount = 1;
     }
+    const safeUserText = paramDiff.redactParamString(cleanText, 2000).text;
+    const toolsSvc = this.ctx.get('tools');
+    let availableToolNames: string[] = [];
+    if (toolsSvc !== undefined) {
+      availableToolNames = toolsSvc
+        .listForKind(requestedKind ?? 'front')
+        .map((tool) => tool.name)
+        .sort();
+    }
     const traceParams: Record<string, unknown> = {
       botId: bot.id,
       sessionId: targetSessionId,
       channel: messageChannel,
       workspace: wsInfo.name,
       model: overrideModel ?? bot.model,
+      userText: safeUserText,
       userTextPreview: paramDiff.buildRedactedTextPreview(cleanText, 120),
       isDebug,
       historyCount: memHistoryCount,
+      toolNames: availableToolNames,
       textLength: cleanText.length,
       attachmentCount: normalizedAttachments.length,
       status: 'running',
@@ -2666,15 +2677,21 @@ export class BotsService extends cordis.Service {
         });
         traceParams.status = result.status;
         traceParams.replyLength = result.reply.length;
+        traceParams.replyText = paramDiff.redactParamString(result.reply, 4000).text;
         traceParams.replyPreview = paramDiff.buildRedactedTextPreview(result.reply, 120);
         traceParams.steps = result.steps;
         traceParams.toolCount = result.toolRecords.length;
+        traceParams.usedToolNames = result.toolRecords.map((item) => item.name);
+        let routeDecision = `local:${bot.id}`;
+        if (result.routedTo !== undefined && result.routedTo.length > 0) {
+          routeDecision = `route:${result.routedTo}`;
+        }
+        traceParams.routeDecision = routeDecision;
         if (result.routedTo !== undefined && result.routedTo.length > 0) {
           traceParams.routedTo = result.routedTo;
           traceParams.routeTarget = result.routedTo;
         }
         if (isDebug) {
-          traceParams.toolNames = result.toolRecords.map((item) => item.name);
           traceParams.answerPreview = paramDiff.buildRedactedTextPreview(result.reply, 160);
           if (result.routedTo !== undefined && result.routedTo.length > 0) {
             traceParams.matchedRouteRule = `bot:${result.routedTo}`;
