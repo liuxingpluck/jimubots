@@ -74,8 +74,8 @@ export function App(): React.ReactElement {
   const [turns, setTurns] = React.useState<readonly StackDocTurnSummary[]>([]);
   const [selectedTurnId, setSelectedTurnId] = React.useState<string>('');
 
-  //M 树视图展开、搜索与右侧检视状态
-  const [expandDepth, setExpandDepth] = React.useState<number>(3);
+  //M 树视图展开、搜索与右侧检视状态（默认全部展开，点任意带子节点的卡片也可直接展开/收起）
+  const [expandDepth, setExpandDepth] = React.useState<number>(99);
   const [overrides, setOverrides] = React.useState<Map<string, boolean>>(() => new Map());
   const [searchQuery, setSearchQuery] = React.useState<string>('');
   const [selectedNodeId, setSelectedNodeId] = React.useState<string>('');

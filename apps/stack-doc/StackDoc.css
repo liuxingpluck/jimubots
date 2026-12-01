@@ -340,13 +340,12 @@ pre,
   border-top: 1px solid var(--border);
 }
 
-/* 主文档清单容器 */
+/* 主文档清单容器（左对齐铺满视口，避免宽屏左侧留大片空白） */
 .sd-main {
   flex: 1;
-  padding: 14px 18px 40px;
-  max-width: 1440px;
+  padding: 14px 20px 40px;
   width: 100%;
-  margin: 0 auto;
+  margin: 0;
   transition: padding-right 0.16s ease;
 }
 
@@ -437,8 +436,8 @@ pre,
 
 .sd-chevron {
   appearance: none;
-  width: 19px;
-  height: 19px;
+  width: 22px;
+  height: 22px;
   border-radius: 4px;
   border: 1px solid transparent;
   background: transparent;
@@ -447,8 +446,22 @@ pre,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 11px;
+  font-size: 13px;
   flex-shrink: 0;
+}
+
+.sd-chevron.is-collapsed {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.sd-collapsed-hint {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  white-space: nowrap;
 }
 
 .sd-chevron:hover {

@@ -124,13 +124,22 @@ export function StackFrameCard(props: StackFrameCardProps): React.ReactElement {
     >
       <article
         className={cardClasses.join(' ')}
-        onClick={() => props.onSelect(node.id)}
+        onClick={() => {
+          props.onSelect(node.id);
+          if (hasVisibleChildren && (!isExpanded || isSelected)) {
+            props.onToggleExpand(node.id);
+          }
+        }}
       >
         <div className="sd-card-top">
           <div className="sd-card-left">
             <button
               type="button"
-              className={hasVisibleChildren ? 'sd-chevron' : 'sd-chevron is-leaf'}
+              className={
+                hasVisibleChildren
+                  ? `sd-chevron${isExpanded ? '' : ' is-collapsed'}`
+                  : 'sd-chevron is-leaf'
+              }
               disabled={!hasVisibleChildren}
               aria-label={isExpanded ? '折叠子节点' : '展开子节点'}
               onClick={(ev) => {
@@ -152,6 +161,12 @@ export function StackFrameCard(props: StackFrameCardProps): React.ReactElement {
             )}
 
             <span className="sd-symbol sd-mono">{node.symbol}</span>
+
+            {hasVisibleChildren && !isExpanded && (
+              <span className="sd-collapsed-hint sd-mono">
+                点击展开
+              </span>
+            )}
 
             {node.instancePath.length > 0 && (
               <span className="sd-inst-pill sd-mono">@{node.instancePath}</span>
