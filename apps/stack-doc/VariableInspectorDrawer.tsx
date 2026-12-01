@@ -5,13 +5,15 @@
  * 3. 采用全宽堆叠变量卡片（彻底告别窄列截断），完整展示真实路径/长工具数组/安全文本，并提供单项与原始 JSON 一键复制。
  */
 import * as React from 'react';
-import type { StackDocExecKind, StackDocNode } from '../../src/types/StackDoc.ts';
+import type { StackDocNode } from '../../src/types/StackDoc.ts';
+import * as stackDocFilter from './StackDocFilter.ts';
 import type { InspectorVariableRow } from './StackDocView.ts';
 import * as stackDocView from './StackDocView.ts';
 
 /** 右侧浮动检视面板属性。 */
 export interface VariableInspectorDrawerProps {
   readonly node: StackDocNode;                           /** 当前选中的调用栈节点 */
+  readonly hasRuntimeSpans?: boolean;                    /** 当前调用链是否包含运行时跨度 */
   readonly sourceRoot: string;                           /** 本机源码根目录（来自服务端或本地配置） */
   readonly copiedSource: boolean;                        /** 是否刚复制完源码位置 */
   readonly maskSecrets: boolean;                         /** 是否启用前端「灰化密钥」一键遮罩 */
@@ -19,21 +21,6 @@ export interface VariableInspectorDrawerProps {
   readonly onCopySource: (node: StackDocNode) => void;   /** 复制源码路径回调 */
   readonly onOpenSettings: () => void;                   /** 引导打开设置弹层配置本地源码路径 */
   readonly onClose: () => void;                          /** 关闭浮动面板回调 */
-}
-
-/**
- * 将执行语义枚举映射为中文说明。
- * @param kind 执行语义枚举。
- * @returns 可读中文标签。
- */
-function getExecKindChinese(kind: StackDocExecKind): string {
-  if (kind === 'entry') return '入口 entry';
-  if (kind === 'seq') return '顺序 seq';
-  if (kind === 'parallel') return '并发 parallel';
-  if (kind === 'gate') return '串行关口 gate';
-  if (kind === 'event') return '广播事件 event';
-
-  return 'Rust 壳层 shell';
 }
 
 /**
@@ -96,6 +83,10 @@ export function VariableInspectorDrawer(props: VariableInspectorDrawerProps): Re
   const hasCaptured = stackDocView.isCapturedNode(node);
   const onionLayer = stackDocView.classifyOnionLayer(node);
   const coreCheckpoint = stackDocView.getCoreCheckpointInfo(node);
+  const highlightCore = stackDocFilter.shouldHighlightCoreCheckpoint({
+    node,
+    hasRuntimeSpans: props.hasRuntimeSpans ?? false,
+  });
   const variableRows = React.useMemo(
     () => (hasCaptured ? stackDocView.extractInspectorVariableRows(node) : []),
     [hasCaptured, node],
@@ -125,10 +116,12 @@ export function VariableInspectorDrawer(props: VariableInspectorDrawerProps): Re
               {onionLayer.label}
             </span>
             {coreCheckpoint !== null && (
-              <span className="sd-core-badge">{coreCheckpoint.label}</span>
+              <span className={highlightCore ? 'sd-core-badge' : 'sd-core-badge is-muted'}>
+                {coreCheckpoint.label}
+              </span>
             )}
             <span className={`sd-exec-badge sd-exec-${node.execKind}`}>
-              {getExecKindChinese(node.execKind)}
+              {stackDocFilter.formatExecKindLabel(node.execKind, node.dispatchMode)}
             </span>
             {node.gateOrder !== undefined && (
               <span className="sd-gate-num">关口 {node.gateOrder}</span>

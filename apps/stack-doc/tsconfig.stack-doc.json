@@ -28,6 +28,7 @@
     "./SnapshotImportModal.tsx",
     "./ArchReviewTab.tsx",
     "./StackDocView.ts",
+    "./StackDocFilter.ts",
     "./StackDocSnapshot.ts",
     "./StackDocApi.ts",
     "./Build_Stack_Doc.ts"

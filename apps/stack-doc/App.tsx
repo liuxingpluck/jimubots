@@ -16,6 +16,7 @@ import type {
 import * as archReviewMod from './ArchReviewTab.tsx';
 import * as importModalMod from './SnapshotImportModal.tsx';
 import * as stackDocApi from './StackDocApi.ts';
+import * as stackDocFilter from './StackDocFilter.ts';
 import * as snapshotMod from './StackDocSnapshot.ts';
 import type { StackDocActiveTab } from './StackDocTopBar.tsx';
 import * as topBarMod from './StackDocTopBar.tsx';
@@ -79,7 +80,8 @@ export function App(): React.ReactElement {
   const [turns, setTurns] = React.useState<readonly StackDocTurnSummary[]>([]);
   const [selectedTurnId, setSelectedTurnId] = React.useState<string>('');
 
-  //M 树视图展开覆盖、搜索与右侧检视状态（默认全量展开，点卡片/箭头随时展开或折叠）
+  //M 树视图展开覆盖、执行态剪枝、搜索与右侧检视状态（对话链路默认仅看本轮走过的）
+  const [executedOnlyOnTurn, setExecutedOnlyOnTurn] = React.useState<boolean>(true);
   const [overrides, setOverrides] = React.useState<Map<string, boolean>>(() => new Map());
   const [searchQuery, setSearchQuery] = React.useState<string>('');
   const [selectedNodeId, setSelectedNodeId] = React.useState<string>('');
@@ -191,10 +193,15 @@ export function App(): React.ReactElement {
     return findChain(bundle, activeTab);
   }, [bundle, activeTab]);
 
+  const hasActiveChainRuntimeSpans = React.useMemo(
+    () => stackDocFilter.hasChainRuntimeSpans(activeChain),
+    [activeChain],
+  );
+
   const visibleRows = React.useMemo(() => {
     if (activeChain === undefined) return [];
 
-    return stackDocView.computeVisibleRows({
+    return stackDocFilter.computeFilteredVisibleRows({
       chain: activeChain,
       filter: {
         expandDepth: DEFAULT_EXPAND_DEPTH,
@@ -202,8 +209,9 @@ export function App(): React.ReactElement {
         searchQuery,
         stepFilter: 'all',
       },
+      executedOnly: activeTab === 'turn' && executedOnlyOnTurn,
     });
-  }, [activeChain, overrides, searchQuery]);
+  }, [activeChain, activeTab, executedOnlyOnTurn, overrides, searchQuery]);
 
   const selectedNode: StackDocNode | undefined = React.useMemo(() => {
     if (activeChain === undefined || selectedNodeId.length === 0) return undefined;
@@ -421,6 +429,8 @@ export function App(): React.ReactElement {
     <div className="sd-shell">
       <topBarMod.StackDocTopBar
         activeTab={activeTab}
+        hasTurnRuntimeSpans={activeTab === 'turn' && hasActiveChainRuntimeSpans}
+        executedOnlyOnTurn={executedOnlyOnTurn}
         isImported={isImported}
         isOfflineFile={isOfflineFile}
         hasBundle={bundle !== null}
@@ -444,6 +454,7 @@ export function App(): React.ReactElement {
         settingsMenuRef={settingsMenuRef}
         onSelectTab={handleChainChange}
         onSelectTurn={handleTurnSelectChange}
+        onToggleExecutedOnlyOnTurn={() => setExecutedOnlyOnTurn((cur) => !cur)}
         onReturnToLive={handleReturnToLive}
         onChangeSearch={setSearchQuery}
         onRefreshLive={() => void refreshLive(activeTab)}
@@ -482,6 +493,7 @@ export function App(): React.ReactElement {
               <frameCardMod.StackFrameCard
                 key={row.node.id}
                 row={row}
+                hasRuntimeSpans={hasActiveChainRuntimeSpans}
                 isSelected={selectedNodeId === row.node.id}
                 onSelect={setSelectedNodeId}
                 onToggleExpand={handleToggleExpand}
@@ -500,6 +512,7 @@ export function App(): React.ReactElement {
       {inspectorOpen && selectedNode !== undefined && (
         <inspectorMod.VariableInspectorDrawer
           node={selectedNode}
+          hasRuntimeSpans={hasActiveChainRuntimeSpans}
           sourceRoot={effectiveSourceRoot}
           copiedSource={copiedSourceId === selectedNode.id}
           maskSecrets={maskSecrets}

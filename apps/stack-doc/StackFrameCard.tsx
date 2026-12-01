@@ -4,16 +4,15 @@
  * 2. 零卡片内大块 JSON 堆砌：点击任意卡片即高亮选中并打开右侧浮动变量检视面板。
  */
 import * as React from 'react';
-import type {
-  StackDocExecKind,
-  StackDocNode,
-} from '../../src/types/StackDoc.ts';
+import type { StackDocNode } from '../../src/types/StackDoc.ts';
+import * as stackDocFilter from './StackDocFilter.ts';
 import type { VisibleStackRow } from './StackDocView.ts';
 import * as stackDocView from './StackDocView.ts';
 
 /** 栈帧卡片属性。 */
 export interface StackFrameCardProps {
   readonly row: VisibleStackRow;                        /** 当前可见行数据 */
+  readonly hasRuntimeSpans: boolean;                    /** 当前调用链是否包含运行时跨度 */
   readonly isSelected: boolean;                         /** 当前是否被选中（右侧检视面板打开） */
   readonly onSelect: (nodeId: string) => void;          /** 点击选中当前卡片回调 */
   readonly onToggleExpand: (nodeId: string) => void;    /** 展开/折叠子节点回调 */
@@ -22,21 +21,6 @@ export interface StackFrameCardProps {
 /** 单层缩进像素宽度（上限 10 层防窄屏溢出）。 */
 const INDENT_STEP_PX = 18;
 const MAX_INDENT_DEPTH = 10;
-
-/**
- * 将执行语义枚举映射为极简短徽章文本。
- * @param kind 执行语义分类。
- * @returns 简短标签。
- */
-function getCompactExecLabel(kind: StackDocExecKind): string {
-  if (kind === 'entry') return 'entry';
-  if (kind === 'seq') return 'seq';
-  if (kind === 'parallel') return 'parallel';
-  if (kind === 'gate') return 'gate';
-  if (kind === 'event') return 'event';
-
-  return 'shell';
-}
 
 /**
  * 格式化节点源码位置为紧凑 `file:line`。
@@ -56,13 +40,16 @@ function formatSourceBrief(node: StackDocNode): string {
  * @returns React 元素。
  */
 export function StackFrameCard(props: StackFrameCardProps): React.ReactElement {
-  const { row, isSelected } = props;
+  const { row, hasRuntimeSpans, isSelected } = props;
   const { node, isExpanded, hasVisibleChildren, isMatchHighlight } = row;
 
   const isNotObserved = node.runtimeEvidence?.status === 'not_observed';
   const hasLiveCapture = stackDocView.isCapturedNode(node);
+  const isExecuted = stackDocFilter.isExecutedRuntimeNode(node);
   const onionLayer = stackDocView.classifyOnionLayer(node);
   const coreCheckpoint = stackDocView.getCoreCheckpointInfo(node);
+  const highlightCore = stackDocFilter.shouldHighlightCoreCheckpoint({ node, hasRuntimeSpans });
+  const isUnexecutedMuted = hasRuntimeSpans && !isExecuted && !isNotObserved;
   const durationLabel = stackDocView.formatDurationCompact(node.runtimeEvidence?.durationMs);
   const varCount = hasLiveCapture ? stackDocView.countCapturedVariables(node) : 0;
 
@@ -89,7 +76,7 @@ export function StackFrameCard(props: StackFrameCardProps): React.ReactElement {
   }
 
   const cardClasses: string[] = ['sd-card'];
-  if (coreCheckpoint !== null) {
+  if (highlightCore) {
     cardClasses.push('is-core-checkpoint');
   }
   if (isSelected) {
@@ -100,6 +87,9 @@ export function StackFrameCard(props: StackFrameCardProps): React.ReactElement {
   }
   if (isNotObserved) {
     cardClasses.push('is-not-observed');
+  }
+  if (isUnexecutedMuted) {
+    cardClasses.push('is-unexecuted');
   }
   if (hasLiveCapture) {
     cardClasses.push('is-captured');
@@ -162,11 +152,13 @@ export function StackFrameCard(props: StackFrameCardProps): React.ReactElement {
             </span>
 
             {coreCheckpoint !== null && (
-              <span className="sd-core-badge">{coreCheckpoint.label}</span>
+              <span className={highlightCore ? 'sd-core-badge' : 'sd-core-badge is-muted'}>
+                {coreCheckpoint.label}
+              </span>
             )}
 
-            <span className={`sd-exec-badge sd-exec-${node.execKind} sd-mono`}>
-              {getCompactExecLabel(node.execKind)}
+            <span className={`sd-exec-badge sd-exec-${node.execKind}`}>
+              {stackDocFilter.formatExecKindLabel(node.execKind, node.dispatchMode)}
             </span>
 
             {node.gateOrder !== undefined && (

@@ -384,6 +384,21 @@ pre,
   color: var(--accent);
 }
 
+.sd-btn-executed-only {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.sd-btn-executed-only.is-active {
+  border-color: rgba(34, 197, 94, 0.55);
+  background: rgba(34, 197, 94, 0.14);
+  color: var(--ev-runtime);
+}
+
 .sd-btn-more {
   width: 30px;
   padding: 0;
@@ -561,6 +576,13 @@ pre,
   flex-shrink: 0;
 }
 
+.sd-core-badge.is-muted {
+  background: var(--bg-subtle);
+  color: var(--text-dim);
+  border-color: var(--border);
+  font-weight: 600;
+}
+
 .sd-card.is-selected {
   border-color: var(--accent);
   border-left: 3px solid var(--accent);
@@ -575,6 +597,23 @@ pre,
 
 .sd-card.is-not-observed {
   opacity: 0.54;
+}
+
+.sd-card.is-unexecuted {
+  opacity: 0.62;
+  background: var(--bg-subtle);
+  border-color: var(--border);
+  border-left-color: var(--border);
+}
+
+.sd-card.is-unexecuted:hover {
+  opacity: 0.84;
+}
+
+.sd-card.is-unexecuted.is-selected {
+  opacity: 1;
+  border-color: var(--accent);
+  border-left: 3px solid var(--accent);
 }
 
 .sd-card.is-parallel-child {
@@ -654,6 +693,7 @@ pre,
   padding: 1px 6px;
   border-radius: 4px;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .sd-exec-entry {

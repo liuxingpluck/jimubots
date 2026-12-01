@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as cordis from 'cordis';
 import * as buildStackDoc from '../apps/stack-doc/Build_Stack_Doc.ts';
+import * as stackDocFilter from '../apps/stack-doc/StackDocFilter.ts';
 import * as stackDocSnapshot from '../apps/stack-doc/StackDocSnapshot.ts';
 import * as stackDocView from '../apps/stack-doc/StackDocView.ts';
 import * as genStackDoc from '../scripts/Gen_Stack_Doc.ts';
@@ -1206,5 +1207,149 @@ testMod.describe('#366 StackDoc v5 快照导出脱敏与导入回放', () => {
       testMod.expect(imported.bundle.evidenceMode).toBe('imported');
       testMod.expect(stackDocSnapshot.detectImportedPreferredTab(imported.bundle, 'boot')).toBe('turn');
     }
+  });
+});
+
+testMod.describe('#374 StackDoc v6 仅看走过的剪枝、未执行核心暗灰与纯中文派发徽章', () => {
+  testMod.test('HTTP 轮次默认隐藏未执行的飞书/中继分支并保留完整祖先链，切换全部分支可还原', () => {
+    const generated = genStackDoc.generateStackDocSnapshot({ repoRoot: REPO_ROOT });
+    const staticTurn = generated.bundle.chains.find((c) => c.chainId === 'turn') as StackDocChain;
+    testMod.expect(stackDocFilter.hasChainRuntimeSpans(staticTurn)).toBe(false);
+
+    //M 构造一轮纯 HTTP 对话跨度（未经过 FeishuService 与 RelayService）
+    const httpSpans: RuntimeSpanEvidence[] = [
+      {
+        spanId: 'sp_http_bots',
+        parentSpanId: '',
+        anchorKey: 'turn/src/plugins/agent-core/Bots.ts#BotsService.receiveMessage',
+        source: 'als_span',
+        seq: 1,
+        startedAtMs: 10,
+        durationMs: 25,
+        status: 'ok',
+        sessionId: 'ses_onion_min_demo',
+        stepIndex: -1,
+        blobHash: '',
+        changedKeys: ['/status'],
+      },
+      {
+        spanId: 'sp_http_bm',
+        parentSpanId: 'sp_http_bots',
+        anchorKey: 'gate:session/before-model',
+        source: 'gate_bracket',
+        seq: 2,
+        startedAtMs: 15,
+        durationMs: 4,
+        status: 'ok',
+        sessionId: 'ses_onion_min_demo',
+        stepIndex: 0,
+        blobHash: '',
+        changedKeys: ['/systemCount'],
+      },
+      {
+        spanId: 'sp_http_am',
+        parentSpanId: 'sp_http_bots',
+        anchorKey: 'gate:session/after-model',
+        source: 'gate_bracket',
+        seq: 3,
+        startedAtMs: 22,
+        durationMs: 3,
+        status: 'ok',
+        sessionId: 'ses_onion_min_demo',
+        stepIndex: 0,
+        blobHash: '',
+        changedKeys: ['/answer'],
+      },
+    ];
+
+    const mergedHttpTurn = stackDocMerge.mergeStackDocChain({
+      staticChain: staticTurn,
+      spans: httpSpans,
+      nodeParams: [],
+      sessionId: 'ses_onion_min_demo',
+    });
+    testMod.expect(stackDocFilter.hasChainRuntimeSpans(mergedHttpTurn)).toBe(true);
+
+    //M 1. 开启 executedOnly=true：保留已执行节点与全部祖先，彻底剔除未执行的飞书与中继分支
+    const executedOnlyRows = stackDocFilter.computeFilteredVisibleRows({
+      chain: mergedHttpTurn,
+      filter: {
+        expandDepth: 99,
+        overrides: new Map(),
+        searchQuery: '',
+        stepFilter: 'all',
+      },
+      executedOnly: true,
+    });
+    const executedOnlySymbols = new Set(executedOnlyRows.map((row) => row.node.symbol));
+    testMod.expect(executedOnlySymbols.has('WebApiService')).toBe(true);
+    testMod.expect(executedOnlySymbols.has('BotsService')).toBe(true);
+    testMod.expect(executedOnlySymbols.has('BotsService.receiveMessage')).toBe(true);
+    testMod.expect(executedOnlyRows.some((row) => row.node.eventName === 'session/before-model')).toBe(true);
+    testMod.expect(executedOnlyRows.some((row) => row.node.eventName === 'session/after-model')).toBe(true);
+    testMod.expect(executedOnlySymbols.has('FeishuService')).toBe(false);
+    testMod.expect(executedOnlySymbols.has('FeishuService.handleInboundEvent')).toBe(false);
+    testMod.expect(executedOnlySymbols.has('RelayService.enqueueInbound')).toBe(false);
+    testMod.expect(executedOnlySymbols.has('RelayService.replyMessage')).toBe(false);
+
+    //M 2. 切换 executedOnly=false（显示全部分支）：飞书与中继静态分支完整还原
+    const allBranchRows = stackDocFilter.computeFilteredVisibleRows({
+      chain: mergedHttpTurn,
+      filter: {
+        expandDepth: 99,
+        overrides: new Map(),
+        searchQuery: '',
+        stepFilter: 'all',
+      },
+      executedOnly: false,
+    });
+    const allSymbols = new Set(allBranchRows.map((row) => row.node.symbol));
+    testMod.expect(allSymbols.has('FeishuService')).toBe(true);
+    testMod.expect(allSymbols.has('RelayService.enqueueInbound')).toBe(true);
+    testMod.expect(allSymbols.has('RelayService.replyMessage')).toBe(true);
+
+    //M 3. 纯静态链（无运行时跨度）即使 executedOnly=true 也保留完整蓝图树，绝不空屏
+    const staticRows = stackDocFilter.computeFilteredVisibleRows({
+      chain: staticTurn,
+      filter: {
+        expandDepth: 99,
+        overrides: new Map(),
+        searchQuery: '',
+        stepFilter: 'all',
+      },
+      executedOnly: true,
+    });
+    testMod.expect(staticRows.length).toBe(staticTurn.nodes.length);
+
+    //M 4. 核心检查点高亮门控：实测轮次中未执行的 RelayService.replyMessage 严禁亮金色边框
+    const executedBotsNode = mergedHttpTurn.nodes.find(
+      (n) => n.anchorId === 'turn/src/plugins/agent-core/Bots.ts#BotsService.receiveMessage',
+    );
+    const unexecutedRelayReplyNode = mergedHttpTurn.nodes.find(
+      (n) => n.anchorId === 'turn/src/plugins/collab/Relay.ts#RelayService.replyMessage',
+    );
+    testMod.expect(executedBotsNode).toBeDefined();
+    testMod.expect(unexecutedRelayReplyNode).toBeDefined();
+    if (executedBotsNode !== undefined && unexecutedRelayReplyNode !== undefined) {
+      testMod.expect(
+        stackDocFilter.shouldHighlightCoreCheckpoint({ node: executedBotsNode, hasRuntimeSpans: true }),
+      ).toBe(true);
+      testMod.expect(
+        stackDocFilter.shouldHighlightCoreCheckpoint({ node: unexecutedRelayReplyNode, hasRuntimeSpans: true }),
+      ).toBe(false);
+      //M 纯静态视图（零跨度）下仍允许保留核心检查点蓝图高亮
+      testMod.expect(
+        stackDocFilter.shouldHighlightCoreCheckpoint({ node: unexecutedRelayReplyNode, hasRuntimeSpans: false }),
+      ).toBe(true);
+    }
+
+    //M 5. 纯中文派发徽章文案断言
+    testMod.expect(stackDocFilter.formatExecKindLabel('entry')).toBe('入口');
+    testMod.expect(stackDocFilter.formatExecKindLabel('seq')).toBe('直接调用');
+    testMod.expect(stackDocFilter.formatExecKindLabel('event')).toBe('广播通知 emit');
+    testMod.expect(stackDocFilter.formatExecKindLabel('gate')).toBe('顺序关卡 serial');
+    testMod.expect(stackDocFilter.formatExecKindLabel('seq', 'serial')).toBe('顺序关卡 serial');
+    testMod.expect(stackDocFilter.formatExecKindLabel('parallel')).toBe('并行广播');
+    testMod.expect(stackDocFilter.formatExecKindLabel('external_shell')).toBe('桌面外壳');
   });
 });

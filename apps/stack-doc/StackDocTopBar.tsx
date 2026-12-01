@@ -17,6 +17,8 @@ export type StackDocActiveTab = 'boot' | 'turn' | 'review';
 /** 顶部单行工具栏组件属性。 */
 export interface StackDocTopBarProps {
   readonly activeTab: StackDocActiveTab;                                    /** 当前激活标签 */
+  readonly hasTurnRuntimeSpans: boolean;                                    /** 对话链路当前是否包含运行时跨度 */
+  readonly executedOnlyOnTurn: boolean;                                     /** 对话链路是否开启「仅看本轮走过的」过滤 */
   readonly isImported: boolean;                                             /** 当前是否处于导入快照回放态 */
   readonly isOfflineFile: boolean;                                          /** 是否为 file:// 离线协议 */
   readonly hasBundle: boolean;                                              /** 是否已加载调用栈数据包 */
@@ -40,6 +42,7 @@ export interface StackDocTopBarProps {
   readonly settingsMenuRef: React.RefObject<HTMLDivElement | null>;         /** 设置弹层容器引用 */
   readonly onSelectTab: (tab: StackDocActiveTab) => void;                   /** 切换顶层标签回调 */
   readonly onSelectTurn: (turnId: string) => void;                          /** 切换对话轮次回调 */
+  readonly onToggleExecutedOnlyOnTurn: () => void;                          /** 切换对话链路「仅看走过的 / 显示全部分支」回调 */
   readonly onReturnToLive: () => void;                                      /** 退出快照模式返回实时回调 */
   readonly onChangeSearch: (query: string) => void;                         /** 搜索关键词变更回调 */
   readonly onRefreshLive: () => void;                                       /** 刷新实时捕获数据回调 */
@@ -149,6 +152,26 @@ export function StackDocTopBar(props: StackDocTopBarProps): React.ReactElement {
               返回实时
             </button>
           </div>
+        )}
+
+        {activeTab === 'turn' && props.hasTurnRuntimeSpans && (
+          <button
+            type="button"
+            className={
+              props.executedOnlyOnTurn
+                ? 'sd-btn sd-btn-executed-only is-active'
+                : 'sd-btn sd-btn-executed-only'
+            }
+            aria-pressed={props.executedOnlyOnTurn}
+            title={
+              props.executedOnlyOnTurn
+                ? '当前仅展示本轮实际走过的调用分支，点击查看完整静态分支图'
+                : '当前展示全部分支，点击切回仅看本轮走过的'
+            }
+            onClick={props.onToggleExecutedOnlyOnTurn}
+          >
+            {props.executedOnlyOnTurn ? '✓ 仅看走过的' : '显示全部分支'}
+          </button>
         )}
       </div>
 
