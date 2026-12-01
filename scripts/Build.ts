@@ -25,6 +25,74 @@ const FORBIDDEN_SEGMENTS = new Set([
 /** 禁止写入系统 C 盘的路径匹配器（不写盘符斜杠字面量以遵守 JM007）。 */
 const SYSTEM_C_DRIVE_PATTERN = /^c:/iu;
 
+/** `@earendil-works/*` 包顶层导入匹配器（用于绕过 Bun 1.3.14 sideEffects 误剪裁）。 */
+const PI_AI_SCOPE_IMPORT_PATTERN = /^@earendil-works\//u;
+
+/** `@earendil-works/*` 目录路径匹配器（用于识别包内相对导入）。 */
+const PI_AI_SCOPE_DIR_PATTERN = /[\\/]@earendil-works[\\/]/u;
+
+/** 相对路径导入匹配器。 */
+const RELATIVE_IMPORT_PATTERN = /^\./u;
+
+/** `@earendil-works/pi-ai` 遥测模块绝对路径匹配器。 */
+const PI_AI_TELEMETRY_JS_PATTERN = /[\\/]@earendil-works[\\/]pi-ai[\\/]dist[\\/]telemetry\.js$/u;
+
+/**
+ * 构造修复 Bun 1.3.14 打包编译 `@earendil-works/pi-ai` 时触发 `instrumentCache` 未初始化崩溃的构建插件：
+ * 1. 通过 `onResolve` 拦截 `@earendil-works/*` 及其内部相对导入，阻止 Bun 因不完整 `sideEffects` 数组
+ *    跳过 `init_models` / `init_telemetry` / `init_noop` 模块初始化调用；
+ * 2. 通过 `onLoad` 将 `pi-ai/dist/telemetry.js` 顶层 `instrumentCache` 改写为函数内懒初始化的
+ *    `__piAiInstrumentCache`，提供双保险防止未来打包器优化再次剥离。
+ * @returns 可直接传入 `Bun.build({ plugins: [...] })` 的标准 BunPlugin。
+ */
+export function createPiAiTelemetryFixPlugin(): Bun.BunPlugin {
+  return {
+    name: 'jimubots-pi-ai-telemetry-fix',    /** 修复 pi-ai 遥测与 ESM 初始化被误剪裁的构建插件名 */
+    /** 注册 `@earendil-works/*` 解析保活钩子与 `telemetry.js` 懒初始化改写钩子。 */
+    setup(build): void {
+      build.onResolve({ filter: PI_AI_SCOPE_IMPORT_PATTERN }, (args) => {
+        try {
+          return {
+            path: Bun.resolveSync(args.path, args.resolveDir),    /** 显式解析后的绝对模块路径 */
+          };
+        } catch {
+          return undefined;
+        }
+      });
+
+      build.onResolve({ filter: RELATIVE_IMPORT_PATTERN }, (args) => {
+        if (!PI_AI_SCOPE_DIR_PATTERN.test(args.resolveDir)) return undefined;
+
+        try {
+          return {
+            path: Bun.resolveSync(args.path, args.resolveDir),    /** 包内相对导入解析后的绝对路径 */
+          };
+        } catch {
+          return undefined;
+        }
+      });
+
+      build.onLoad({ filter: PI_AI_TELEMETRY_JS_PATTERN }, (args) => {
+        const source = fs.readFileSync(args.path, 'utf8');
+        const lazyGuard = [
+          'if (!__piAiInstrumentCache) {',
+          '        __piAiInstrumentCache = new WeakMap();',
+          '    }',
+          '    let instruments = __piAiInstrumentCache.get(adapter);',
+        ].join('\n');
+        const patched = source
+          .replace('const instrumentCache = new WeakMap();', 'let __piAiInstrumentCache;')
+          .replace('let instruments = instrumentCache.get(adapter);', lazyGuard)
+          .replace('instrumentCache.set(adapter, instruments);', '__piAiInstrumentCache.set(adapter, instruments);');
+        return {
+          contents: patched,    /** 改写为懒初始化后的 telemetry.js 源码 */
+          loader: 'js',         /** 标准 JS 加载器 */
+        };
+      });
+    },
+  };
+}
+
 /** 解析后的构建 CLI 参数。 */
 export interface BuildCliOptions {
   readonly outDir: string;                                 /** 归一化后的构建输出目录绝对路径 */
@@ -413,10 +481,11 @@ export async function buildSingleBinary(
     }
 
     const buildResult = await Bun.build({
-      entrypoints: [entryPath],    /** JimuBots 单文件 CLI 入口模块 */
-      target: 'bun',               /** 面向 Bun 运行时打包编译 */
-      compile: compileOpts,        /** 单文件可执行程序编译配置 */
-      sourcemap: 'linked',         /** 内联生成关联 sourcemap 方便排障 */
+      entrypoints: [entryPath],                    /** JimuBots 单文件 CLI 入口模块 */
+      target: 'bun',                               /** 面向 Bun 运行时打包编译 */
+      compile: compileOpts,                        /** 单文件可执行程序编译配置 */
+      sourcemap: 'linked',                         /** 内联生成关联 sourcemap 方便排障 */
+      plugins: [createPiAiTelemetryFixPlugin()],   /** 注入 pi-ai 遥测与 ESM 初始化保活修复插件 */
     });
     if (!buildResult.success) {
       throw new Error(`Bun 单文件编译失败：\n${formatBuildLogs(buildResult.logs)}`);

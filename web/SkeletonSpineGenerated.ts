@@ -627,7 +627,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/feishu/index.ts",
           "fileShortName": "index.ts",
           "eventName": "http/register",
-          "line": 1419,
+          "line": 1481,
           "prepend": false,
           "roleSummary": "挂载飞书事件回调、卡片交互与管理路由"
         },
@@ -841,7 +841,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/feishu/index.ts",
           "fileShortName": "index.ts",
           "eventName": "ready",
-          "line": 1424,
+          "line": 1486,
           "prepend": false,
           "roleSummary": "建立飞书长连接/事件接收通道并准备收发消息"
         },
@@ -965,7 +965,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/feishu/index.ts",
           "fileShortName": "index.ts",
           "eventName": "config/reloaded",
-          "line": 1432,
+          "line": 1494,
           "prepend": false,
           "roleSummary": "热重载飞书应用凭证、群策略与机器人绑定"
         },

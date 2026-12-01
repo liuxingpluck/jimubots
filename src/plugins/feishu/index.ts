@@ -1314,6 +1314,68 @@ function createChatSessionId(sessionSeed: string): string {
   return `ses_feishu_${chatHash}_${nonce}`;
 }
 
+/** 飞书单聊遭遇底层英文运行时异常时的友好中文兜底回复。 */
+export const FEISHU_P2P_INTERNAL_ERROR_REPLY = '处理消息时遇到服务内部异常，已记录日志，请稍后重试。';
+
+/** 识别未脱敏英文 JS/运行时异常或堆栈帧的匹配规则列表。 */
+const RAW_ENGLISH_RUNTIME_ERROR_PATTERNS: readonly RegExp[] = [
+  /undefined is not an object/iu,
+  /null is not an object/iu,
+  /cannot read propert/iu,
+  /is not a function/iu,
+  /is not defined/iu,
+  /is not iterable/iu,
+  /is not a constructor/iu,
+  /\b(?:TypeError|ReferenceError|SyntaxError|RangeError|URIError|EvalError|AggregateError)\b/u,
+  /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|ERR_[A-Z0-9_]+)\b/u,
+  /(?:^|\n)\s*at\s+\S+\s*\(/u,
+  /\bat\s+[A-Za-z_$][\w$.]*\s*\(/u,
+];
+
+/** `resolveSafeFeishuBotReplyText` 单对象入参（遵循 `#783` 规范）。 */
+export interface ResolveSafeFeishuBotReplyInput {
+  readonly status: string;      /** 机器人轮次执行状态（done / failed / stopped 等） */
+  readonly reply: string;       /** 机器人原始回复文本 */
+  readonly chatType: string;    /** 聊天场景类型（group / p2p / 空串） */
+  readonly isOwner: boolean;    /** 发送者是否命中老板身份 */
+}
+
+/**
+ * 判断失败回复文本是否包含原始英文 JS/运行时崩溃或堆栈特征。
+ * @param text 待检测的失败文本。
+ * @returns 命中底层英文异常特征返回 true。
+ */
+function isRawEnglishRuntimeErrorText(text: string): boolean {
+  for (const pattern of RAW_ENGLISH_RUNTIME_ERROR_PATTERNS) {
+    if (pattern.test(text)) return true;
+  }
+  return false;
+}
+
+/**
+ * 飞书出站机器人回复错误隔离守卫：
+ * 1. 非 `failed` 状态原样透传；
+ * 2. `failed` 且位于群聊（`chatType === 'group'`）时返回空串，彻底阻断内部异常外泄至群聊；
+ * 3. `failed` 且位于单聊时，若包含原始英文 JS/运行时异常或堆栈，替换为简洁中文兜底提示；
+ *    若已是面向用户的友好中文提示则保留返回。
+ * @param input 轮次状态、原始回复文本、聊天类型与老板标识（单对象入参 `#783`）。
+ * @returns 可安全回传飞书的正文；空串表示应静默抑制发送并仅记录本地日志。
+ */
+export function resolveSafeFeishuBotReplyText(input: ResolveSafeFeishuBotReplyInput): string {
+  if (input.status !== 'failed') return input.reply;
+
+  const normalizedChatType = input.chatType.trim().toLowerCase();
+  //G 群聊中绝不广播内部执行失败详情，静默抑制发送并由调用方记本地脱敏日志。
+  if (normalizedChatType === 'group') return '';
+
+  const trimmed = input.reply.trim();
+  if (trimmed.length === 0) return '';
+
+  if (isRawEnglishRuntimeErrorText(trimmed)) return FEISHU_P2P_INTERNAL_ERROR_REPLY;
+
+  return input.reply;
+}
+
 /**
  * 统一向 HTTP 调用方回写非 SecurityError 的路由错误（自动脱敏任何密钥文本并透传 SecurityError）。
  * @param error 捕获的异常对象。
@@ -1448,12 +1510,33 @@ export class FeishuService extends cordis.Service {
       const chatId = settled.item.origin.chatId?.trim() ?? '';
       if (replyText.length === 0 || chatId.length === 0) return;
 
+      let chatType = this.chatTypeByChat.get(chatId) ?? '';
+      const memoryScopes = settled.item.input.turnPolicy?.memoryScopes ?? [];
+      if (chatType.length === 0 && memoryScopes.some((scope) => scope.startsWith('feishu:group:'))) {
+        chatType = 'group';
+      }
+      const isOwner = settled.item.input.turnPolicy?.role === 'owner'
+        || this.sessionOwnerMap.get(settled.item.sessionId) === true;
+      const safeReplyText = resolveSafeFeishuBotReplyText({
+        status: settled.outcome.status,
+        reply: settled.outcome.reply,
+        chatType,
+        isOwner,
+      });
+      if (safeReplyText.trim().length === 0) {
+        this.logSafeError(
+          `飞书异步回补失败回复已静默隔离（chatId=${chatId}, status=${settled.outcome.status}）`,
+          settled.outcome.reply,
+        );
+        return;
+      }
+
       void this.trySendReply({
         appId: settled.item.origin.appId,
         chatId,
         sessionId: settled.item.sessionId,
         replyToMessageId: settled.item.origin.replyToMessageId,
-        text: settled.outcome.reply,
+        text: safeReplyText,
       });
     });
 
@@ -2527,19 +2610,33 @@ export class FeishuService extends cordis.Service {
         };
       }
 
-      //M 5. 若运行期间已被 `/stop` 或撤回打断则静默收尾，否则通过 sendReply 按归属 appId 异步分段回传飞书。
+      //M 5. 若运行期间已被 `/stop` 或撤回打断则静默收尾，否则经失败隔离守卫过滤后异步分段回传飞书。
       let replySent = false;
       let replyError: string | undefined;
       if (!activeRun.aborted && botResult.reply.trim().length > 0) {
-        const sendOutcome = await this.trySendReply({
-          appId: params.effectiveAppId,
-          chatId: params.chatId,
-          sessionId,
-          replyToMessageId: params.messageId,
-          text: botResult.reply,
+        const safeReplyText = resolveSafeFeishuBotReplyText({
+          status: botResult.status,
+          reply: botResult.reply,
+          chatType: normalizedChatType,
+          isOwner,
         });
-        replySent = sendOutcome.sent;
-        replyError = sendOutcome.error;
+        if (safeReplyText.trim().length === 0) {
+          this.logSafeError(
+            `飞书群聊异常回复已静默隔离（chatId=${params.chatId}, status=${botResult.status}）`,
+            botResult.reply,
+          );
+        }
+        if (safeReplyText.trim().length > 0) {
+          const sendOutcome = await this.trySendReply({
+            appId: params.effectiveAppId,
+            chatId: params.chatId,
+            sessionId,
+            replyToMessageId: params.messageId,
+            text: safeReplyText,
+          });
+          replySent = sendOutcome.sent;
+          replyError = sendOutcome.error;
+        }
       }
 
       return {
