@@ -1,6 +1,6 @@
 /**
  * V08047 专项验收测试（全量 14+1 插件 10 秒契约范式 + AST 守卫 + P0-1/P0-2 清零 + src/types 纯类型校验 + Trace P0-3 Fail-Closed）：
- * 1. 全量 12 正式生产插件 + 3 扩展插件（jev-decision / peer-node / playground）均导出完整 `contract`，与 `name`/`version`/`inject` 严格对齐；
+ * 1. 全量 12 正式生产插件 + 2 扩展插件（peer-node / playground）均导出完整 `contract`，与 `name`/`version`/`inject` 严格对齐；
  * 2. `scripts/Guard_Plugin_Contracts.ts` 对真实仓库零错误、零豁免债务（0 errors & 0 waived debt）通过，且验证 P0-1/P0-2 彻底清零；
  * 3. AST 守卫在临时夹具上精准拦截契约失配、未豁免跨插件值导入、越权外部导入与 `src/types/` 夹带运行时语句，且绝不执行插件模块代码；
  * 4. Trace `P0-3` Fail-Closed：对未知/缺失 `sessionKind` 会话（无论是否显式传 `?sessionId=`）与 `guest` 会话的快照，
@@ -22,7 +22,7 @@ import * as testTmp from './TestTmp.ts';
 /** 仓库根目录绝对路径。 */
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 
-/** 全部 12 正式生产插件 + 2 核心扩展插件 + playground 独立扩展插件清单。 */
+/** 全部 12 正式生产插件 + 2 扩展插件（peer-node / playground）清单。 */
 const EXPECTED_CONTRACTED_PLUGINS: readonly string[] = [
   'db',
   'auth',
@@ -36,7 +36,6 @@ const EXPECTED_CONTRACTED_PLUGINS: readonly string[] = [
   'collab',
   'feishu',
   'web-api',
-  'jev-decision',
   'peer-node',
   'playground',
 ];
@@ -332,7 +331,7 @@ void test.describe('V08047 全量插件契约 (14+1)、P0-1/P0-2 清零、src/ty
         });
         assert.equal(bossUnknownOk.statusCode, 200);
 
-        //M 3e. 架构画布 GET /api/arch/snapshots 必须返回全量 16/16 插件的实时静态契约快照（零键名误脱敏）。
+        //M 3e. 架构画布 GET /api/arch/snapshots 必须返回全量 15/15 插件的实时静态契约快照（零键名误脱敏）。
         const archRes = await app.inject({
           method: 'GET',
           url: '/api/arch/snapshots?limit=5',
@@ -342,8 +341,8 @@ void test.describe('V08047 全量插件契约 (14+1)、P0-1/P0-2 清零、src/ty
         assert.equal(archRes.statusCode, 200);
         const archBody = archRes.json<traceMod.ArchSnapshotsPayload>();
         assert.equal(archBody.ok, true);
-        assert.equal(archBody.plugins.length >= 16, true);
-        assert.equal(Object.keys(archBody.pluginContracts).length >= 16, true);
+        assert.equal(archBody.plugins.length >= 15, true);
+        assert.equal(Object.keys(archBody.pluginContracts).length >= 15, true);
 
         for (const expectedName of ['db', 'auth', 'security-gate', 'trace', 'web-api', 'feishu', 'agent-core']) {
           const entry = archBody.plugins.find((p) => p.name === expectedName);

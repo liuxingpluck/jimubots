@@ -96,7 +96,7 @@ export const contract = {
   entry: {
     function: 'apply',
     inject,
-    optionalInject: ['sessionQueue', 'subsessions', 'swarm', 'workspaces'],
+    optionalInject: ['sessionQueue', 'subsessions', 'workspaces'],
     coreServices: ['resources', 'sessions', 'tools'],
   },
   reads: {
@@ -3109,7 +3109,7 @@ export class FeishuService extends cordis.Service {
   }
 
   /**
-   * 统一中止正在运行中的飞书聊天会话（触发 `Session.stop`、`subsessions` 级联中止、`swarm` 批次中止、Relay 挂起清理与 `Typing` 撤回）。
+   * 统一中止正在运行中的飞书聊天会话（触发 `Session.stop`、`subsessions` 级联中止、Relay 挂起清理与 `Typing` 撤回）。
    * @param input 应用运行时、目标会话 ID、活跃句柄与中止原因（单对象入参 `#783`）。
    * @returns 是否确实中止了至少一项活跃任务或挂起状态。
    */
@@ -3199,26 +3199,6 @@ export class FeishuService extends cordis.Service {
         }
       } catch {
         //G 级联查询子会话异常时继续执行其余清理，绝不阻断主停止响应。
-      }
-    }
-
-    //M 3. 若挂载了 swarm 蜂群服务，级联中止关联运行中蜂群批次并释放工作区读写锁。
-    const swarmSvc = this.ctx.get('swarm');
-    if (swarmSvc !== undefined) {
-      try {
-        const runningBatches = await swarmSvc.listBatches({
-          parentSessionId: cleanSessionId,
-          status: 'running',
-        });
-        for (const batchItem of runningBatches) {
-          await swarmSvc.abortBatch({
-            batchId: batchItem.id,
-            reason: input.reason,
-          });
-          stoppedAny = true;
-        }
-      } catch {
-        //G 蜂群级联中止失败静默降级。
       }
     }
 

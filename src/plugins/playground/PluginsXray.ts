@@ -217,19 +217,16 @@ const KNOWN_PLUGIN_META_MAP = new Map<string, KnownPluginMeta>([
     {
       layer: 4,
       layerLabel: 'L4 协同与评审',
-      summary: '跨节点消息协同、后台并发蜂群调度与无状态多角色评审',
-      provides: ['relay', 'swarm', 'personas'],
+      summary: '跨节点消息协同、无状态多角色评审与极速网页决策',
+      provides: ['relay', 'personas', 'fastDecision'],
       dependsOn: ['db'],
       optionalDependsOn: ['runtime-tools', 'agent-core', 'ctlist'],
-      routePrefixes: ['/api/relay', '/api/swarm', '/api/personas'],
+      routePrefixes: ['/api/relay', '/api/personas', '/api/collab'],
       knownTools: [
         'relay_send',
-        'relay_inbox',
-        'relay_reply',
-        'swarm_spawn',
-        'swarm_wait',
-        'swarm_abort',
-        'swarm_status',
+        'relay_list_workers',
+        'relay_peer_send',
+        'fast_web_decide',
       ],
     },
   ],
@@ -287,7 +284,6 @@ const LEGACY_SERVICE_MAP = new Map<string, readonly string[]>([
   ['checklist', ['checklist']],
   ['tasks', ['tasks']],
   ['relay', ['relay']],
-  ['swarm', ['swarm']],
 ]);
 
 /**

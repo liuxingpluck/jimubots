@@ -8,7 +8,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import * as security from '../../utils/Security.ts';
+import * as security from '../../../../src/utils/Security.ts';
 
 /** 独立知识库扩展正文索引组件名（严格遵循 `#762` 新增组件通道，零修改 `kb_docs` 旧表）。 */
 export const KB_CONTENT_REFS_COMPONENT = 'knowledge_content_refs';

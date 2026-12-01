@@ -40,7 +40,6 @@ import type {
   QueueChange,
   QueueSettled,
 } from '../agent-core/SessionQueue.ts';
-import type { SwarmService } from '../collab/index.ts';
 import type {} from '../peer-node/index.ts';
 import type { TraceService } from '../trace/index.ts';
 import type { PluginContract } from '../Contract.ts';
@@ -74,7 +73,7 @@ export const contract = {
   entry: {
     function: 'apply',
     inject,
-    optionalInject: ['db', 'modelPi', 'trace', 'swarm', 'relay', 'sessionQueue', 'peerNode'],
+    optionalInject: ['db', 'modelPi', 'trace', 'relay', 'sessionQueue', 'peerNode'],
     coreServices: ['resources', 'sessions', 'tools'],
   },
   reads: {
@@ -3129,26 +3128,6 @@ export class WebApiService extends cordis.Service {
         }
       }
 
-      //M 若已挂载 swarm 插件且该会话名下存在运行中蜂群批次，安全触发级联中止并释放工作区锁。
-      let abortedBatches = 0;
-      const swarmService = this.getSwarmService();
-      if (swarmService !== undefined) {
-        const runningBatches = await swarmService.listBatches({
-          parentSessionId: sessionId,
-          status: 'running',
-        });
-        for (const batchItem of runningBatches) {
-          await swarmService.abortBatch({
-            batchId: batchItem.id,
-            reason: stopReason,
-          });
-          abortedBatches += 1;
-        }
-        if (abortedBatches > 0) {
-          stopped = true;
-        }
-      }
-
       let finalState = storedSession?.state ?? 'idle';
       if (asyncRun !== undefined) {
         finalState = asyncRun.status;
@@ -3162,7 +3141,6 @@ export class WebApiService extends cordis.Service {
         sessionId,                 /** 目标会话 ID */
         stopped,                   /** 是否真实触发了停止（已终结会话为 false） */
         state: finalState,         /** 会话当前状态 */
-        abortedBatches,            /** 同步级联中止的活跃蜂群批次数 */
       });
     });
 
@@ -3751,14 +3729,6 @@ export class WebApiService extends cordis.Service {
    */
   private getTraceService(): TraceService | undefined {
     return this.ctx.get('trace');
-  }
-
-  /**
-   * 获取可选挂载的 swarm 服务实例（未挂载时返回 undefined）。
-   * @returns SwarmService 实例或 undefined。
-   */
-  private getSwarmService(): SwarmService | undefined {
-    return this.ctx.get('swarm');
   }
 
   /**

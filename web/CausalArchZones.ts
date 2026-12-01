@@ -1159,16 +1159,14 @@ export const ARCH_ZONE_BLUEPRINTS: Readonly<Record<BlueprintZoneId, PluginZoneBl
 
   collab: {
     zoneId: 'collab',
-    pluginKey: 'collab (relay / swarm / fast-decision / personas)',
+    pluginKey: 'collab (relay / fast-decision / personas)',
     roleSummary:
-      '多体协同与极速决策插件：负责渠道入站前缀直通与跨机中继队列（Relay）、蜂群并发调度与工作区读写锁+定时巡检节拍器'
-      + '（Swarm）、无状态 S0→S1→S2 网页单步决策（FastDecision）及无状态四角色并发方案评审（Personas）。',
+      '多体协同与极速决策插件：负责渠道入站前缀直通与跨机中继队列（Relay）、'
+      + '无状态 S0→S1→S2 网页单步决策（FastDecision）及无状态四角色并发方案评审（Personas）。',
     entryFiles: [
       'src/plugins/collab/index.ts',
       'src/plugins/collab/Relay.ts',
       'src/plugins/collab/RelaySchema.ts',
-      'src/plugins/collab/Swarm.ts',
-      'src/plugins/collab/SwarmSchema.ts',
       'src/plugins/collab/FastDecision.ts',
       'src/plugins/collab/Personas.ts',
     ],
@@ -1193,31 +1191,18 @@ export const ARCH_ZONE_BLUEPRINTS: Readonly<Record<BlueprintZoneId, PluginZoneBl
         purpose: '支持网页聊天框输入前缀指令直接转发给注册的外部协作者处理',
       },
       {
-        name: 'SwarmService.startPatrolTimerIfConfigured',
-        filePath: 'src/plugins/collab/Swarm.ts',
+        name: 'RelayService.startSweepTimerIfConfigured',
+        filePath: 'src/plugins/collab/Relay.ts',
         signature: '() => void',
-        purpose: '按 patrolIntervalMs 启动周期巡检节拍器并内置 patrolTimerRunning 防重叠锁',
+        purpose: '按 sweepIntervalMs 启动后台租约过期巡检定时器（自动 unref 不阻塞进程退出）',
         linkedNodeId: 'patrol-timer',
       },
       {
-        name: 'SwarmService.runPatrolTick',
-        filePath: 'src/plugins/collab/Swarm.ts',
-        signature: '(input?: RunPatrolTickInput) => Promise<RunPatrolTickResult>',
-        purpose: '执行纯代码零费用预筛到期任务、抢占工作区写锁派单并广播 patrol-dispatched',
+        name: 'RelayService.sweepExpiredLeases',
+        filePath: 'src/plugins/collab/Relay.ts',
+        signature: '(input?: SweepLeasesInput) => Promise<SweepLeasesResult>',
+        purpose: '执行零费用纯代码扫尾过期租约并广播 relay/worker-stale 事件',
         linkedNodeId: 'patrol-event-tick',
-      },
-      {
-        name: 'SwarmService.spawnBatch / waitBatch / abortBatch',
-        filePath: 'src/plugins/collab/Swarm.ts',
-        signature: '(input) => Promise<SwarmBatchRecord>',
-        purpose: '蜂群多成员并发扇出派生、栅栏汇合等待与全批次级联中止',
-      },
-      {
-        name: 'SwarmService.getActiveWorkspaceLocks',
-        filePath: 'src/plugins/collab/Swarm.ts',
-        signature: '(input?: GetWorkspaceLocksInput) => WorkspaceLockSnapshot[]',
-        purpose: '实时盘点当前持有工作区 readonly/write 互斥锁的后台任务明细',
-        linkedNodeId: 'patrol-action-plan',
       },
       {
         name: 'distillCompactDomSnapshot',
@@ -1272,17 +1257,6 @@ export const ARCH_ZONE_BLUEPRINTS: Readonly<Record<BlueprintZoneId, PluginZoneBl
           { name: 'state / text / reply_text', type: 'TEXT', desc: 'pending/replied/closed 与脱敏正文' },
         ],
       },
-      {
-        name: 'swarm_batches & swarm_members',
-        kind: 'sqlite',
-        location: 'SQLite: swarm_batches / swarm_members',
-        purpose: '蜂群多成员并发执行批次与各子成员执行结果落库表',
-        columns: [
-          { name: 'id / parent_session_id', type: 'TEXT PRIMARY KEY', desc: '批次/成员 ID 与父会话引用' },
-          { name: 'status / lock_mode', type: 'TEXT NOT NULL', desc: '执行状态与工作区读写锁模式（readonly/write）' },
-          { name: 'child_session_id / task_id', type: 'TEXT', desc: '派生出的后台子会话与关联任务' },
-        ],
-      },
     ],
     types: [
       {
@@ -1291,20 +1265,6 @@ export const ARCH_ZONE_BLUEPRINTS: Readonly<Record<BlueprintZoneId, PluginZoneBl
         filePath: 'src/plugins/collab/Relay.ts',
         keyFields: ['helpers[]', 'exclusiveBots[]', 'ownerP2pDirect', 'feishuRelayMode'],
         purpose: '飞书协同前缀直通、独占机器人与主人直连路由规则配置',
-      },
-      {
-        name: 'WorkspaceLockSnapshot',
-        kind: 'interface',
-        filePath: 'src/plugins/collab/Swarm.ts',
-        keyFields: ['lockId', 'workspace', 'lockMode', 'batchId', 'workerName', 'childSessionId'],
-        purpose: '工作区读写互斥锁快照结构（写锁冲突返回 409）',
-      },
-      {
-        name: 'PatrolDispatchItem',
-        kind: 'interface',
-        filePath: 'src/plugins/collab/Swarm.ts',
-        keyFields: ['taskId', 'outcome', 'childSessionId', 'reason'],
-        purpose: '单轮巡检对每个候选任务认领与派单结果明细',
       },
       {
         name: 'FastWebDecideInput / Result',
@@ -1323,18 +1283,11 @@ export const ARCH_ZONE_BLUEPRINTS: Readonly<Record<BlueprintZoneId, PluginZoneBl
     ],
     runtimeStateKeys: [
       {
-        key: 'SwarmService.patrolTimerRunning',
-        type: 'boolean',
-        source: 'src/plugins/collab/Swarm.ts',
-        defaultValue: 'false',
-        desc: '防止上一轮巡检尚未收尾时定时器重入踩踏的重入防护开关',
-      },
-      {
-        key: 'SwarmService.workspaceLocks',
-        type: 'Map<string, ActiveWorkspaceLock>',
-        source: 'src/plugins/collab/Swarm.ts',
-        defaultValue: '空锁表',
-        desc: '内存中实时生效的工作区读写/独占写锁状态机',
+        key: 'RelayService.sweepTimer',
+        type: 'ReturnType<typeof setInterval> | undefined',
+        source: 'src/plugins/collab/Relay.ts',
+        defaultValue: 'undefined（配置 sweepIntervalMs>0 时启动）',
+        desc: '远端协同节点租约过期后台定时扫尾定时器句柄',
       },
       {
         key: 'RelayService.feishuRelayModeByChat',
@@ -1498,9 +1451,9 @@ export const ARCH_ZONE_BLUEPRINTS: Readonly<Record<BlueprintZoneId, PluginZoneBl
       'src/plugins/memory/index.ts',
       'src/plugins/memory/JimuMemClient.ts',
       'src/plugins/memory/Schema.ts',
-      'src/plugins/knowledge/index.ts',
-      'src/plugins/knowledge/BacklinkIndex.ts',
-      'src/plugins/knowledge/MarkdownDocStore.ts',
+      'apps/knowledge/server/markdown/index.ts',
+      'apps/knowledge/server/markdown/BacklinkIndex.ts',
+      'apps/knowledge/server/markdown/MarkdownDocStore.ts',
     ],
     functions: [
       {
@@ -1525,21 +1478,21 @@ export const ARCH_ZONE_BLUEPRINTS: Readonly<Record<BlueprintZoneId, PluginZoneBl
       },
       {
         name: 'BacklinkIndex.syncDocLinks / getDocLinks',
-        filePath: 'src/plugins/knowledge/BacklinkIndex.ts',
+        filePath: 'apps/knowledge/server/markdown/BacklinkIndex.ts',
         signature: '(input: SyncDocLinksInput | GetDocLinksInput) => number | DocLinksQueryResult',
         purpose: '零旧表迁表同步并检索文档出链、反链与三栏 URN 引用（按角色隐私过滤）',
         linkedNodeId: 'kb-backlink-index',
       },
       {
         name: 'parseMarkdownWikiLinks',
-        filePath: 'src/plugins/knowledge/BacklinkIndex.ts',
+        filePath: 'apps/knowledge/server/markdown/BacklinkIndex.ts',
         signature: '(input: ParseMarkdownWikiLinksInput) => ParsedWikiLink[]',
         purpose: '精准扫描 Markdown 中的 [[双链]] 与 jimu:// 协议，自动跳过代码块',
         linkedNodeId: 'kb-backlink-index',
       },
       {
         name: 'MarkdownDocStore.writeDocAtomicSync / readDocVerifiedSync',
-        filePath: 'src/plugins/knowledge/MarkdownDocStore.ts',
+        filePath: 'apps/knowledge/server/markdown/MarkdownDocStore.ts',
         signature: '(input) => MarkdownWriteResult | MarkdownReadResult',
         purpose: '原子落盘 Markdown 知识正文并以 SHA-256 校验完整性防止篡改与损毁',
       },
@@ -1595,7 +1548,7 @@ export const ARCH_ZONE_BLUEPRINTS: Readonly<Record<BlueprintZoneId, PluginZoneBl
       {
         name: 'DocLinksQueryResult',
         kind: 'interface',
-        filePath: 'src/plugins/knowledge/BacklinkIndex.ts',
+        filePath: 'apps/knowledge/server/markdown/BacklinkIndex.ts',
         keyFields: ['outbound[]', 'backlinks[]', 'unresolved[]'],
         purpose: '单篇文档的出链、被谁引用反链与待创建死链集合',
       },
@@ -1611,7 +1564,7 @@ export const ARCH_ZONE_BLUEPRINTS: Readonly<Record<BlueprintZoneId, PluginZoneBl
       {
         key: 'BacklinkIndex.schemaReady',
         type: 'boolean',
-        source: 'src/plugins/knowledge/BacklinkIndex.ts',
+        source: 'apps/knowledge/server/markdown/BacklinkIndex.ts',
         defaultValue: 'false -> 首次查询建表后为 true',
         desc: 'kb_links 独立边表索引是否已完成按需初始化与全量同步',
       },

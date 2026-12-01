@@ -3,8 +3,7 @@
  * 1. ModelPi 自动熔断冷却（30s → 60s → 120s 封顶 5min）、备用模型链回退、401/400 禁盲退、用量统计与 GET /api/models/health；
  * 2. PeerApi（POST /api/peer/message）requireBossAdmin 鉴权、多账号多客户 peer_<hash> 隔离、强剥离工具与零路径/提示词泄露；
  * 3. WebStatic `/kb/*` 严格路径归一化（拦截 /kb//api/*、..、%2e%2e、空字节）与流式响应体 OOM 上限拦截；
- * 4. Swarm `abortBatch` 排空确认后释放工作区读写锁（信号送达未退出前仍 409 互斥，确认退出后放行且零死锁）；
- * 5. `worker_relay` 白名单严格收口（仅放行 /api/relay/* 与 /api/ctlist/* 业务口，全量封堵管理与越权路由）。
+ * 4. `worker_relay` 白名单严格收口（仅放行 /api/relay/* 与 /api/ctlist/* 业务口，全量封堵管理与越权路由）。
  */
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
@@ -24,31 +23,6 @@ import type { ModelHealthSnapshot, ModelPiTransportInput } from '../src/plugins/
 import type {} from '../src/plugins/collab/index.ts';
 import type {} from '../src/plugins/web-api/index.ts';
 import * as testTmp from './TestTmp.ts';
-
-/** 可控延迟闸门返回结构。 */
-interface DeferredGate<T> {
-  readonly promise: Promise<T>;     /** 等待挂起的 Promise */
-  resolve(value: T): void;          /** 放行回调 */
-  reject(reason?: unknown): void;   /** 拒绝回调 */
-}
-
-/**
- * 创建测试可控异步闸门（用于精确构造暂停与并发竞态窗口）。
- * @returns 可控 Deferred 对象。
- */
-function createDeferred<T>(): DeferredGate<T> {
-  let resolveFn!: (value: T) => void;
-  let rejectFn!: (reason?: unknown) => void;
-  const promise = new Promise<T>((resolve, reject) => {
-    resolveFn = resolve;
-    rejectFn = reject;
-  });
-  return {
-    promise,
-    resolve: resolveFn,
-    reject: rejectFn,
-  };
-}
 
 /**
  * 构造带状态码的结构化上游异常对象（模拟 HTTP 429 / 5xx / 401 / 400）。
@@ -1057,113 +1031,6 @@ void test.describe('Stage 6 v0.8.032 Track E 核心韧性与红军封口验收',
       } finally {
         await customApp.close();
         await httpServer.close();
-      }
-    },
-  );
-
-  void test.it(
-    '4. Swarm abortBatch 排空竞态修复：在途写工人退出确认前继续 409 占锁，彻底退出后立刻释放零死锁',
-    { timeout: 30_000 },
-    async () => {
-      const tmpDir = testTmp.createTestTempDir('v0832-swarm-abort-race');
-      const wsProj = path.join(tmpDir, 'ws-proj');
-      fs.mkdirSync(wsProj, { recursive: true });
-      const configYaml = [
-        'server:',
-        '  host: 127.0.0.1',
-        '  port: 0',
-        'db:',
-        '  dialect: sqlite',
-        '  file: data/jimubots.db',
-        'workspaces:',
-        '  default: workspace',
-        '  proj: ws-proj',
-        'bots:',
-        '  - id: worker-bot',
-        '    name: SwarmWorker',
-        '    model: mock/echo',
-        '    workspace: proj',
-        'plugins:',
-        '  - db',
-        '  - runtime-tools',
-        '  - mock-echo',
-        '  - agent-core',
-        '  - collab',
-      ].join('\n');
-
-      const env = await createHttpTestApp({ dataDir: tmpDir, configYaml });
-      try {
-        const frontRes = await env.jimu.ctx.bots.receiveMessage({ bot: 'worker-bot', text: '启动蜂群主会话' });
-        const workerStartedGate = createDeferred<void>();
-        const abortSignalDeliveredGate = createDeferred<void>();
-        const drainReleaseGate = createDeferred<void>();
-
-        const batch1 = await env.jimu.ctx.swarm.spawnBatch({
-          parentSessionId: frontRes.sessionId,
-          workers: [{ workerName: 'writer-1', workspace: 'proj', lockMode: 'write', prompt: '独占写作业' }],
-          executor: async (execCtx) => {
-            workerStartedGate.resolve();
-            await new Promise<void>((resolve) => {
-              if (execCtx.signal.aborted) {
-                abortSignalDeliveredGate.resolve();
-                resolve();
-                return;
-              }
-              execCtx.signal.addEventListener(
-                'abort',
-                () => {
-                  abortSignalDeliveredGate.resolve();
-                  resolve();
-                },
-                { once: true },
-              );
-            });
-            //M 模拟写工人在收到中止信号后仍在执行落盘清理屏障，尚未彻底退出！
-            await drainReleaseGate.promise;
-            return 'drained';
-          },
-        });
-        await workerStartedGate.promise;
-
-        //M 触发中止并确认中止信号已送达写工人，但 write 工人尚未退出排空屏障。
-        const abortPromise = env.jimu.ctx.swarm.abortBatch({
-          batchId: batch1.id,
-          reason: '竞态窗口验证中止',
-        });
-        await abortSignalDeliveredGate.promise;
-
-        //G 核心断言：此时锁必须仍在且标记为 draining，第二个写工人必须收到 409 冲突而不得提前抢锁写穿！
-        const drainingLocks = env.jimu.ctx.swarm.getActiveWorkspaceLocks({ workspace: 'proj' });
-        assert.equal(drainingLocks.length, 1);
-        assert.equal(drainingLocks[0].lockState, 'draining');
-
-        await assert.rejects(
-          () =>
-            env.jimu.ctx.swarm.spawnBatch({
-              parentSessionId: frontRes.sessionId,
-              workers: [{ workerName: 'writer-2-early', workspace: 'proj', lockMode: 'write', prompt: '提前抢锁' }],
-            }),
-          /WORKSPACE_LOCK_CONFLICT/u,
-        );
-
-        //M 放行排空屏障让 writer-1 彻底退出，abortBatch 收尾并精准释放写锁。
-        drainReleaseGate.resolve();
-        const abortedBatch = await abortPromise;
-        assert.equal(abortedBatch.status, 'aborted');
-        assert.equal(env.jimu.ctx.swarm.getActiveWorkspaceLocks({ workspace: 'proj' }).length, 0);
-
-        //M 现在第二个写工人可以顺利获取锁并执行成功（零死锁残留）。
-        const batch2 = await env.jimu.ctx.swarm.spawnBatch({
-          parentSessionId: frontRes.sessionId,
-          workers: [{ workerName: 'writer-2-after', workspace: 'proj', lockMode: 'write', prompt: '合法续写' }],
-          executor: () => 'writer-2-ok',
-        });
-        const waited2 = await env.jimu.ctx.swarm.waitBatch({ batchId: batch2.id });
-        assert.equal(waited2.status, 'done');
-        assert.equal(env.jimu.ctx.swarm.getActiveWorkspaceLocks({ workspace: 'proj' }).length, 0);
-      } finally {
-        await env.close();
-        testTmp.removeTestTempDir(tmpDir);
       }
     },
   );

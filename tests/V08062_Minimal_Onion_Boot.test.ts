@@ -1,7 +1,7 @@
 /**
  * v0.8.062 极简洋葱圈 5 插件最小启动回归验证（tests/V08062_Minimal_Onion_Boot.test.ts，#361）：
  * 1. 仅挂载 5 个极简核心插件（db、security-gate、runtime-tools、agent-core、web-api）+ 测试回声 mock-echo，
- *    完全省略 auth、trace、memory、ctlist、collab、feishu、peer-node、programs、playground、jev-decision；
+ *    完全省略 auth、trace、memory、ctlist、collab、feishu、peer-node、programs、playground；
  * 2. 验证 5 个核心插件全部达到 state === 'ok'，且被省略插件均未挂载；
  * 3. 验证 GET /api/health 返回 200 OK；
  * 4. 验证 POST /api/message 处理普通消息与 `@@literal` 前缀消息均经
@@ -38,7 +38,6 @@ const OMITTED_PLUGINS = [
   'peer-node',
   'programs',
   'playground',
-  'jev-decision',
 ] as const;
 
 /** HTTP /api/health 响应体结构。 */

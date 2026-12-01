@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import * as fastifyMod from 'fastify';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import * as securityMod from '../../../src/utils/Security.ts';
-import * as kbMarkdownMod from '../../../src/plugins/knowledge/index.ts';
+import * as kbMarkdownMod from './markdown/index.ts';
 import * as storeMod from './Store.ts';
 
 /** 知识库独立服务名称标识。 */

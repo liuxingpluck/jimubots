@@ -623,22 +623,6 @@ void test.describe('Stage 6：工作台同源收编、tasks 核心增强与 web-
         assert.equal(asyncRes.statusCode, 202);
         await enteredModelPromise;
 
-        const batchStarted = await env.jimu.ctx.swarm.spawnBatch({
-          parentSessionId: slowSessionId,
-          workers: [{ name: 'worker-slow', prompt: '后台耗时检查', workspace: 'proj', lockMode: 'readonly' }],
-          executor: async ({ signal }) => {
-            await new Promise<void>((resolve) => {
-              if (signal.aborted) {
-                resolve();
-                return;
-              }
-              signal.addEventListener('abort', () => resolve(), { once: true });
-            });
-            return { reply: 'aborted', status: 'failed' };
-          },
-        });
-        assert.equal(batchStarted.status, 'running');
-
         const stopRunningRes = await app.inject({
           method: 'POST',
           url: `/api/sessions/${slowSessionId}/stop`,
@@ -655,9 +639,6 @@ void test.describe('Stage 6：工作台同源收编、tasks 核心增强与 web-
         assert.equal(stopRunningJson.sessionId, slowSessionId);
         assert.equal(stopRunningJson.stopped, true);
         assert.equal(stopRunningJson.state, 'stopped');
-
-        const batchAfterStop = await env.jimu.ctx.swarm.waitBatch({ batchId: batchStarted.id, timeoutMs: 5000 });
-        assert.equal(batchAfterStop.status, 'aborted');
 
         //M 5c. SSE Last-Event-ID 优先于 ?afterSeq=（红军 P2-2）：同时传 ?afterSeq=0 与 Last-Event-ID=cutSeq，绝不重放 <= cutSeq 帧。
         await env.jimu.ctx.trace.recordEvent({

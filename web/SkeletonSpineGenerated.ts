@@ -592,16 +592,6 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "roleSummary": "挂载外部 AI 协同中继轮询与回信接口"
         },
         {
-          "pluginName": "collab",
-          "pluginTier": "canonical",
-          "fileRelPath": "src/plugins/collab/Swarm.ts",
-          "fileShortName": "Swarm.ts",
-          "eventName": "http/register",
-          "line": 704,
-          "prepend": false,
-          "roleSummary": "挂载蜂群协作任务与拓扑观测接口"
-        },
-        {
           "pluginName": "ctlist",
           "pluginTier": "canonical",
           "fileRelPath": "src/plugins/ctlist/Checklist.ts",
@@ -717,19 +707,9 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
           "eventName": "http/register",
-          "line": 1745,
+          "line": 1744,
           "prepend": false,
           "roleSummary": "挂载主控制台静态资源、对话、设置与 SSE 路由"
-        },
-        {
-          "pluginName": "jev-decision",
-          "pluginTier": "extension",
-          "fileRelPath": "src/plugins/jev-decision/index.ts",
-          "fileShortName": "index.ts",
-          "eventName": "http/register",
-          "line": 473,
-          "prepend": false,
-          "roleSummary": "挂载 JEV 决策观测与策略调节路由"
         },
         {
           "pluginName": "peer-node",
@@ -781,7 +761,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/SessionQueue.ts",
           "fileShortName": "SessionQueue.ts",
           "eventName": "ready",
-          "line": 656,
+          "line": 655,
           "prepend": false,
           "roleSummary": "启动会话串行队列并恢复未完成排队任务"
         },
@@ -804,16 +784,6 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "line": 1779,
           "prepend": false,
           "roleSummary": "初始化外部协同中继轮询与接管状态机"
-        },
-        {
-          "pluginName": "collab",
-          "pluginTier": "canonical",
-          "fileRelPath": "src/plugins/collab/Swarm.ts",
-          "fileShortName": "Swarm.ts",
-          "eventName": "ready",
-          "line": 707,
-          "prepend": false,
-          "roleSummary": "注册蜂群编排工具并恢复在途协作槽位"
         },
         {
           "pluginName": "ctlist",
@@ -891,7 +861,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/web-api/Notify.ts",
           "fileShortName": "Notify.ts",
           "eventName": "ready",
-          "line": 300,
+          "line": 341,
           "prepend": false,
           "roleSummary": "按需注册桌面系统通知工具"
         },
@@ -1015,7 +985,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
           "eventName": "config/reloaded",
-          "line": 1749,
+          "line": 1748,
           "prepend": false,
           "roleSummary": "热更新 HTTP 鉴权令牌与远端访问策略"
         },
@@ -1074,16 +1044,6 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "roleSummary": "调用底层大模型 API 生成回答并填入 req.answer"
         },
         {
-          "pluginName": "collab",
-          "pluginTier": "canonical",
-          "fileRelPath": "src/plugins/collab/Swarm.ts",
-          "fileShortName": "Swarm.ts",
-          "eventName": "session/before-model",
-          "line": 712,
-          "prepend": false,
-          "roleSummary": "向蜂群成员会话注入协同任务与上下文提示"
-        },
-        {
           "pluginName": "trace",
           "pluginTier": "canonical",
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
@@ -1126,7 +1086,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "web-api",
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
-          "line": 1756,
+          "line": 1755,
           "roleSummary": "经 internal/dispatch 旁路向在线会话 SSE 流实时推送过程步骤"
         }
       ]
@@ -1195,7 +1155,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "web-api",
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
-          "line": 1756,
+          "line": 1755,
           "roleSummary": "经 internal/dispatch 旁路向在线会话 SSE 流实时推送过程步骤"
         }
       ]
@@ -1227,7 +1187,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/SessionQueue.ts",
           "fileShortName": "SessionQueue.ts",
           "eventName": "session/before-tool",
-          "line": 662,
+          "line": 661,
           "prepend": false,
           "roleSummary": "在结果整理轮次禁止再次派发子会话以防死循环"
         },
@@ -1274,7 +1234,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "web-api",
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
-          "line": 1756,
+          "line": 1755,
           "roleSummary": "经 internal/dispatch 旁路向在线会话 SSE 流实时推送过程步骤"
         }
       ]
@@ -1333,7 +1293,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "web-api",
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
-          "line": 1756,
+          "line": 1755,
           "roleSummary": "经 internal/dispatch 旁路向在线会话 SSE 流实时推送过程步骤"
         }
       ]
@@ -1372,7 +1332,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "web-api",
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
-          "line": 1756,
+          "line": 1755,
           "roleSummary": "经 internal/dispatch 旁路向在线会话 SSE 流实时推送过程步骤"
         }
       ]
@@ -1389,16 +1349,6 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
       "summary": "会话状态在 idle / running / done / stopped / failed 间切换时广播，驱动界面实时刷新与协同流转。",
       "listeners": [
         {
-          "pluginName": "collab",
-          "pluginTier": "canonical",
-          "fileRelPath": "src/plugins/collab/Swarm.ts",
-          "fileShortName": "Swarm.ts",
-          "eventName": "session/change",
-          "line": 720,
-          "prepend": false,
-          "roleSummary": "监听成员会话终态并推进蜂群汇总流转"
-        },
-        {
           "pluginName": "trace",
           "pluginTier": "canonical",
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
@@ -1414,7 +1364,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
           "eventName": "session/change",
-          "line": 1784,
+          "line": 1783,
           "prepend": false,
           "roleSummary": "向订阅前端的 SSE 流实时推送会话状态变化"
         }

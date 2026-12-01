@@ -13,7 +13,6 @@ import type { PluginContract } from './Contract.ts';
 import * as ctlistPlugin from './ctlist/index.ts';
 import * as dbPlugin from './db/index.ts';
 import * as feishuPlugin from './feishu/index.ts';
-import * as jevDecisionPlugin from './jev-decision/index.ts';
 import * as memoryPlugin from './memory/index.ts';
 import * as mockEchoPlugin from './mock-echo/index.ts';
 import * as peerNodePlugin from './peer-node/index.ts';
@@ -45,14 +44,13 @@ const CANONICAL_PLUGINS = new Map<string, BuiltinPluginModule>([
   ['memory', memoryPlugin],                 /** L2 轻量 FTS5 记忆底座与 VGR 优雅降级插件 */
   ['ctlist', ctlistPlugin],                 /** L2 统一内容与任务插件（checklist 独立清单 + tasks 任务控制面） */
   ['agent-core', agentCorePlugin],          /** L3 智能体核心统一插件（bots + model-pi + context-fit + subsessions） */
-  ['collab', collabPlugin],                 /** L4 多机与蜂群协同统一插件（relay + swarm + personas + fast-decision） */
+  ['collab', collabPlugin],                 /** L4 多机协同与评审统一插件（relay + personas + fast-decision） */
   ['feishu', feishuPlugin],                 /** L4 飞书单入口渠道路由与异步回发插件 */
   ['web-api', webApiPlugin],                /** L4 纯后端管理与对话 JSON API 插件 */
 ]);
 
 /** 第二层：可选按需启用的扩展能力插件注册表（保持核心 12 生产插件基线纯净）。 */
 const EXTENSION_PLUGINS = new Map<string, BuiltinPluginModule>([
-  ['jev-decision', jevDecisionPlugin],    /** JEV × AOBB 三层解耦极速决策与双环控制插件 */
   ['peer-node', peerNodePlugin],          /** Hub-and-Spoke 远端友机节点安全互联扩展插件 */
   ['playground', playgroundPlugin],       /** Playground 插件 X 光与载荷对比联调诊断扩展插件 */
 ]);
@@ -111,14 +109,12 @@ const SERVICE_TO_PLUGINS = new Map<string, readonly string[]>([
   ['modelPi', ['agent-core']],            /** modelPi 服务 -> agent-core 智能体核心统一插件 */
   ['contextFit', ['agent-core']],         /** contextFit 服务 -> agent-core 智能体核心统一插件 */
   ['subsessions', ['agent-core']],        /** subsessions 服务 -> agent-core 智能体核心统一插件 */
-  ['relay', ['collab']],                  /** relay 服务 -> collab 多机与蜂群协同统一插件 */
-  ['swarm', ['collab']],                  /** swarm 服务 -> collab 多机与蜂群协同统一插件 */
-  ['personas', ['collab']],               /** personas 服务 -> collab 多机与蜂群协同统一插件 */
-  ['fastDecision', ['collab']],           /** fastDecision 服务 -> collab 多机与蜂群协同统一插件 */
+  ['relay', ['collab']],                  /** relay 服务 -> collab 多机协同与评审统一插件 */
+  ['personas', ['collab']],               /** personas 服务 -> collab 多机协同与评审统一插件 */
+  ['fastDecision', ['collab']],           /** fastDecision 服务 -> collab 多机协同与评审统一插件 */
   ['playground', ['playground']],         /** playground 服务 -> playground 联调诊断扩展插件 */
   ['feishu', ['feishu']],                 /** feishu 服务 -> feishu 单入口渠道插件 */
   ['webApi', ['web-api']],                /** webApi 服务 -> web-api 路由插件 */
-  ['jevDecision', ['jev-decision']],      /** jevDecision 服务 -> jev-decision 扩展插件 */
   ['peerNode', ['peer-node']],            /** peerNode 服务 -> peer-node 扩展插件 */
 ]);
 

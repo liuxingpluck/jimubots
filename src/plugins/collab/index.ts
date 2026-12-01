@@ -1,8 +1,7 @@
 /**
- * 多机与蜂群协同统一插件（合并 relay 远端机器人适配器 + swarm 后台蜂群协同与零 Token 巡检
- * + personas 无状态评审 + fastDecision System 1 极速网页决策引擎）：
- * 同时提供 `ctx.relay`、`ctx.swarm`、`ctx.personas` 与 `ctx.fastDecision` 四个 Cordis 服务，
- * 严守 `#762` 零运行时迁移红线（`relay=v1`、`swarm=v1`），
+ * 多机协同与评审统一插件（合并 relay 远端机器人适配器 + personas 无状态评审 + fastDecision System 1 极速网页决策引擎）：
+ * 同时提供 `ctx.relay`、`ctx.personas` 与 `ctx.fastDecision` 三个 Cordis 服务，
+ * 严守 `#762` 零运行时迁移红线（`relay=v1`），
  * 保持 100% 幂等与零跨插件值导入（playground 已解耦为独立扩展插件注册于 `src/plugins/Index.ts`）。
  */
 import type * as cordis from 'cordis';
@@ -11,14 +10,11 @@ import type { PluginContract } from '../Contract.ts';
 import * as fastDecisionMod from './FastDecision.ts';
 import * as personasMod from './Personas.ts';
 import * as relayMod from './Relay.ts';
-import * as swarmMod from './Swarm.ts';
 
 export * from './FastDecision.ts';
 export * from './Personas.ts';
 export * from './RelaySchema.ts';
 export * from './Relay.ts';
-export * from './SwarmSchema.ts';
-export * from './Swarm.ts';
 
 /** 插件正式唯一标识名称。 */
 export const name = 'collab';
@@ -38,7 +34,7 @@ export const contract = {
     name,
     version,
     layer: 'L4',
-    summary: '多机与蜂群协同统一插件（relay 跨机中继 + swarm 蜂群巡检 + personas 评审 + fastDecision）',
+    summary: '多机协同与评审统一插件（relay 跨机中继 + personas 评审 + fastDecision）',
   },
   entry: {
     function: 'apply',
@@ -51,25 +47,22 @@ export const contract = {
       'config.server.workerToken',
       'config.raw.relay',
       'plugins[collab].relay',
-      'plugins[collab].swarm',
       'plugins[collab].personas',
       'plugins[collab].fastDecision',
     ],
     envVars: [],
-    tables: ['relay_workers', 'relay_messages', 'swarm_batches', 'swarm_members'],
+    tables: ['relay_workers', 'relay_messages'],
     events: [
       'http/register',
       'channel/after-receive',
       'config/reloaded',
       'ready',
-      'session/before-model',
-      'session/change',
     ],
   },
   writes: {
-    tables: ['relay_workers', 'relay_messages', 'swarm_batches', 'swarm_members'],
+    tables: ['relay_workers', 'relay_messages'],
     sessionMetaKeys: ['relayPending'],
-    spawnsSessions: ['background'],
+    spawnsSessions: [],
     events: [
       'personas/reviewed',
       'relay/worker-registered',
@@ -79,12 +72,8 @@ export const contract = {
       'relay/peer-sent',
       'channel/send',
       'session/change',
-      'swarm/batch-started',
-      'swarm/patrol-dispatched',
-      'swarm/batch-completed',
-      'swarm/batch-aborted',
     ],
-    services: ['relay', 'swarm', 'personas', 'fastDecision'],
+    services: ['relay', 'personas', 'fastDecision'],
   },
   exits: {
     routes: [
@@ -98,44 +87,31 @@ export const contract = {
       'POST /api/relay/enqueue',
       'POST /api/relay/reply',
       'POST /api/relay/peer-send',
-      'GET /api/swarm/batches',
-      'GET /api/swarm/batches/:id',
-      'POST /api/swarm/batches/:id/abort',
-      'GET /api/swarm/locks',
-      'POST /api/swarm/patrol/tick',
     ],
     tools: [
       'fast_web_decide',
       'relay_peer_send',
       'relay_list_workers',
       'relay_send',
-      'swarm_spawn',
-      'swarm_wait',
-      'swarm_abort',
-      'swarm_status',
     ],
-    gates: ['session/before-model'],
+    gates: [],
     lifecycle: 'restart-only',
   },
-  cleanup: 'ctx.effect 清理 relay/swarm 巡检定时器并级联中止在途蜂群子任务；工具由 Tools.ts 自动注销，HTTP 路由需重启生效。',
+  cleanup: 'ctx.effect 清理 relay 巡检定时器；工具由 Tools.ts 自动注销，HTTP 路由需重启生效。',
 } as const satisfies PluginContract;
 
 /**
- * 挂载 collab 多机与蜂群协同统一插件：依次幂等挂载 relay、swarm、personas 与 fastDecision 四个协同服务。
+ * 挂载 collab 多机协同与评审统一插件：依次幂等挂载 relay、personas 与 fastDecision 三个协同服务。
  * @param ctx Cordis 插件上下文句柄。
- * @param rawConfig 可选插件配置对象（支持平铺配置或 `{ relay?, swarm?, personas?, fastDecision? }` 分段配置）。
+ * @param rawConfig 可选插件配置对象（支持平铺配置或 `{ relay?, personas?, fastDecision? }` 分段配置）。
  */
 export async function apply(ctx: cordis.Context, rawConfig?: unknown): Promise<void> {
   let relayConfig: unknown = rawConfig;
-  let swarmConfig: unknown = rawConfig;
   let personasConfig: unknown = rawConfig;
   let fastDecisionConfig: unknown = rawConfig;
   if (checks.isRecord(rawConfig)) {
     if (checks.isRecord(rawConfig.relay)) {
       relayConfig = rawConfig.relay;
-    }
-    if (checks.isRecord(rawConfig.swarm)) {
-      swarmConfig = rawConfig.swarm;
     }
     if (checks.isRecord(rawConfig.personas)) {
       personasConfig = rawConfig.personas;
@@ -146,7 +122,6 @@ export async function apply(ctx: cordis.Context, rawConfig?: unknown): Promise<v
   }
 
   await relayMod.mountRelay({ ctx, rawConfig: relayConfig });
-  await swarmMod.mountSwarm({ ctx, rawConfig: swarmConfig });
   personasMod.mountPersonas({ ctx, rawConfig: personasConfig });
   fastDecisionMod.mountFastDecision({ ctx, rawConfig: fastDecisionConfig });
 }

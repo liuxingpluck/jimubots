@@ -1,6 +1,6 @@
 /**
  * 纯无状态紧凑 DOM 蒸馏工具（零插件依赖、零运行期状态）：
- * 供 `collab/FastDecision` 与 `jev-decision/AobbAtomicAdapter` 共同调用，彻底消除跨插件值导入。
+ * 供 `collab/FastDecision` 等调用，彻底消除跨插件值导入。
  */
 import * as crypto from 'node:crypto';
 import type { CompactDomNode, DistillCompactDomInput, DistilledCompactDomSnapshot } from '../types/Collab.ts';

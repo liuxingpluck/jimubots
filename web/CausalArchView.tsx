@@ -1410,7 +1410,7 @@ const CONTRACT_LAYER_TAG_COLOR: Readonly<Record<string, string>> = {
 
 /** 8 大架构分区与后端内置插件名的默认映射表（供无单一源码前缀时匹配契约）。 */
 const ZONE_DEFAULT_PLUGIN_NAMES: Readonly<Record<causalData.ArchZoneId, readonly string[]>> = {
-  core: ['db', 'auth', 'security-gate', 'programs', 'jev-decision', 'peer-node', 'playground', 'mock-echo'],
+  core: ['db', 'auth', 'security-gate', 'programs', 'peer-node', 'playground', 'mock-echo'],
   feishu: ['feishu'],
   'agent-core': ['agent-core'],
   collab: ['collab'],

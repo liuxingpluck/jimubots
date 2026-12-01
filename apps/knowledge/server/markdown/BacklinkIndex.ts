@@ -5,7 +5,7 @@
  * 3. 支持文档写时自动同步出链/入链、删后无脏边清理、惰性全量重建，以及 `jimu://(kb|ctlist|mem)/...` 跨实体 URN 显式绑定与权限过滤图谱查询；
  * 4. 严禁引入 `bun:sqlite`，通过轻量 SQL 执行适配器保持驱动隔离。
  */
-import * as security from '../../utils/Security.ts';
+import * as security from '../../../../src/utils/Security.ts';
 
 /** 独立双向链接索引组件名（严格遵循 `#762` 新增组件规则）。 */
 export const KB_LINKS_COMPONENT = 'knowledge_links';

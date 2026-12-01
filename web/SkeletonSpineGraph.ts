@@ -541,9 +541,9 @@ export function buildSkeletonSpineGraph(input?: {
             ],
           },
           {
-            label: '3 个按需扩展插件',
+            label: '2 个按需扩展插件',
             badge: 'EXTENSION',
-            items: ['jev-decision', 'peer-node', 'playground'],
+            items: ['peer-node', 'playground'],
           },
           {
             label: '1 个测试验证插件',

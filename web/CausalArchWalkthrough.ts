@@ -549,7 +549,7 @@ export const WALKTHROUGH_STEPS_BY_CHAIN: Readonly<Record<causalData.CausalChainI
           key: 'eventName',
           label: '巡检事件名称',
           before: 'idle 空闲等待',
-          after: 'swarm/patrol-dispatched 或 ctlist/decision-created',
+          after: 'relay/worker-stale 或 ctlist/decision-created',
           liveFieldKey: 'eventName',
           impact: '推动到零费用任务池过滤环节',
         },

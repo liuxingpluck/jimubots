@@ -7,7 +7,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as sqlite from 'bun:sqlite';
-import * as kbMarkdownMod from '../../../src/plugins/knowledge/index.ts';
+import * as kbMarkdownMod from './markdown/index.ts';
 import * as crypto from 'node:crypto';
 
 /** 知识库数据库 Schema 组件标识。 */
@@ -42,7 +42,7 @@ export {
   parseTriadUrnSafe,
   validateSafeDocIdentifier,
   validateTriadUrn,
-} from '../../../src/plugins/knowledge/index.ts';
+} from './markdown/index.ts';
 export type {
   BacklinkDocSnapshot,
   CreateExplicitLinkInput,
@@ -58,7 +58,7 @@ export type {
   ResolvedLinkItem,
   TriadEntityKind,
   UnresolvedLinkTarget,
-} from '../../../src/plugins/knowledge/index.ts';
+} from './markdown/index.ts';
 
 /** 合法文档类型集合。 */
 export const KB_DOC_TYPES = ['markdown', 'canvas', 'tutorial'] as const;

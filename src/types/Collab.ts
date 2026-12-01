@@ -1,6 +1,6 @@
 /**
- * 多机与蜂群协同插件（`collab`）跨插件纯类型契约（零运行时代码）：
- * 供 `web-api`、`jev-decision`、`ctlist` 等以 `import type` 引用 Relay 消息、Swarm 状态与 DOM 蒸馏快照类型。
+ * 多机协同与评审插件（`collab`）跨插件纯类型契约（零运行时代码）：
+ * 供 `web-api`、`ctlist` 等以 `import type` 引用 Relay 消息与 DOM 蒸馏快照类型。
  */
 
 /** 远端协同节点在线状态联合类型。 */
@@ -11,15 +11,6 @@ export type RelayMessageDirection = 'inbound' | 'peer' | 'outbound';
 
 /** 协同消息处理状态联合类型。 */
 export type RelayMessageState = 'pending' | 'replied' | 'closed';
-
-/** 蜂群批次生命周期状态联合类型。 */
-export type SwarmBatchStatus = 'running' | 'done' | 'aborted' | 'failed';
-
-/** 蜂群子成员生命周期状态联合类型。 */
-export type SwarmMemberStatus = 'pending' | 'running' | 'done' | 'failed' | 'aborted';
-
-/** 工作区读写锁模式联合类型。 */
-export type SwarmLockMode = 'readonly' | 'write';
 
 /** 飞书来源协同消息的附加只读上下文元数据。 */
 export interface RelayFeishuMeta {

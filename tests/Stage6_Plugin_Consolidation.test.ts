@@ -1,8 +1,8 @@
 /**
- * Stage 6 插件体系强契约验收测试（12 正式生产插件 + 2 扩展插件 + mock-echo，零旧兼容别名残留）：
- * 1. 精确 12 插件清单与 `config.example.yaml` 100% 对齐 + 2 扩展插件（`jev-decision` / `peer-node`）+ `mock-echo` 按需可解析 + 防原型链污染；
+ * Stage 6 插件体系强契约验收测试（12 正式生产插件 + 扩展插件 + mock-echo，零旧兼容别名残留）：
+ * 1. 精确 12 插件清单与 `config.example.yaml` 100% 对齐 + 扩展插件（`peer-node` / `playground`）+ `mock-echo` 按需可解析 + 防原型链污染；
  * 2. 全部 12 插件倒序冷启 + 真实 HTTP（`127.0.0.1:0`）路由零冲突 + `#762` 7 条基线 `schema_version` 冻结与二次重启零迁移；
- * 3. 12 个已移除旧插件名全量返回 `undefined` 且配置挂载标记 `failed`，5 组合并主插件幂等重挂与 12+2 全量协同零冲突；
+ * 3. 12 个已移除旧插件名全量返回 `undefined` 且配置挂载标记 `failed`，5 组合并主插件幂等重挂与全量协同零冲突；
  * 4. `ctlist` 独立零库模式 vs 带 `db` 双模 vs `enableTasks: false` vs 已移除旧名 `checklist` 不再挂载；
  * 5. 关口一（`session/before-model`）在 `agent-core` 内运行期执行顺序锁定：`bots` → `contextFit` → `modelPi`。
  */
@@ -37,8 +37,8 @@ const EXPECTED_CANONICAL_PLUGINS: readonly string[] = [
   'web-api',
 ];
 
-/** 2 个可选按需启用的扩展插件清单。 */
-const EXPECTED_EXTENSION_PLUGINS: readonly string[] = ['jev-decision', 'peer-node'];
+/** 可选按需启用的核心扩展插件清单。 */
+const EXPECTED_EXTENSION_PLUGINS: readonly string[] = ['peer-node'];
 
 /** 已彻底移除的 12 个旧细粒度插件名全集（均不可再解析或挂载）。 */
 const EXPECTED_REMOVED_LEGACY_NAMES: readonly string[] = [
@@ -56,14 +56,13 @@ const EXPECTED_REMOVED_LEGACY_NAMES: readonly string[] = [
   'swarm',
 ];
 
-/** `#762` 8 条基线数据库组件与冻结版本号映射（bots 严守 v3，新增独立 session_queue@1）。 */
+/** `#762` 7 条基线数据库组件与冻结版本号映射（bots 严守 v3，新增独立 session_queue@1）。 */
 const EXPECTED_SCHEMA_VERSIONS: Readonly<Record<string, number>> = {
   auth: 1,             /** 多账号登录与会话表基线版本 */
   bots: 3,             /** 机器人会话分叉与消息表基线版本 */
   memory: 1,           /** FTS5 记忆底座表基线版本 */
   relay: 1,            /** 跨机协同收件箱表基线版本 */
   session_queue: 1,    /** 会话持久化 FIFO 队列与全局幂等表基线版本 */
-  swarm: 1,            /** 后台蜂群批次与锁表基线版本 */
   tasks: 1,            /** 统一任务控制面表基线版本 */
   trace: 1,            /** 全量事件 seq 快照表基线版本 */
 };
@@ -353,7 +352,6 @@ void test.describe('Stage 6 插件体系强契约验收（12 正式插件 + 2 �
           '/api/ctlist/meta',
           '/api/tasks',
           '/api/relay/workers',
-          '/api/swarm/batches',
           '/api/feishu/status',
           '/api/memory/search?q=phase5',
         ];
@@ -362,9 +360,9 @@ void test.describe('Stage 6 插件体系强契约验收（12 正式插件 + 2 �
           assert.equal(httpResponse.status, 200, `路由 ${routePath} 应返回 200，实际为 ${String(httpResponse.status)}`);
         }
 
-        //M 2c. 校验 SQLite schema_version 精确落盘并冻结 8 条基线记录（bots=3 不变 + session_queue=1）。
+        //M 2c. 校验 SQLite schema_version 精确落盘并冻结 7 条基线记录（bots=3 不变 + session_queue=1）。
         const initialVersionRows = await querySchemaVersions(firstApp);
-        assert.equal(initialVersionRows.length, 8);
+        assert.equal(initialVersionRows.length, 7);
         const versionMap: Record<string, number> = {};
         const initialUpdatedAtMap = new Map<string, number>();
         for (const row of initialVersionRows) {
@@ -373,7 +371,7 @@ void test.describe('Stage 6 插件体系强契约验收（12 正式插件 + 2 �
         }
         assert.deepEqual(versionMap, EXPECTED_SCHEMA_VERSIONS);
 
-        //M 2d. 关闭后在同数据目录二次倒序重启：全部 12 插件 ok 且 8 条 schema_version 零迁移直通（updated_at 不变）。
+        //M 2d. 关闭后在同数据目录二次倒序重启：全部 12 插件 ok 且 7 条 schema_version 零迁移直通（updated_at 不变）。
         await firstApp.close();
         firstApp = undefined;
 
@@ -389,7 +387,7 @@ void test.describe('Stage 6 插件体系强契约验收（12 正式插件 + 2 �
         }
 
         const restartedVersionRows = await querySchemaVersions(restartedApp);
-        assert.equal(restartedVersionRows.length, 8);
+        assert.equal(restartedVersionRows.length, 7);
         for (const row of restartedVersionRows) {
           assert.equal(row.version, EXPECTED_SCHEMA_VERSIONS[row.component]);
           assert.equal(
@@ -485,7 +483,6 @@ void test.describe('Stage 6 插件体系强契约验收（12 正式插件 + 2 �
           'contextFit',
           'subsessions',
           'relay',
-          'swarm',
           'personas',
           'fastDecision',
           'webApi',
@@ -530,28 +527,26 @@ void test.describe('Stage 6 插件体系强契约验收（12 正式插件 + 2 �
           '/api/checklist/meta',
           '/api/tasks',
           '/api/relay/workers',
-          '/api/swarm/batches',
         ]) {
           const injectRes = await baselineFastify.inject({ method: 'GET', url: routePath });
           assert.equal(injectRes.statusCode, 200, `路由 ${routePath} 应返回 200`);
         }
 
-        //M 3c. 12 正式插件 + 2 扩展插件（jev-decision + peer-node）全量倒序冷启零冲突且全部就绪。
+        //M 3c. 12 正式插件 + 核心扩展插件（peer-node）全量倒序冷启零冲突且全部就绪。
         fullExtApp = await mainMod.createApp({
           dataDir: fullExtDir,
           configYaml: buildConsolidationTestYaml({ plugins: fullWithExtensionsPlugins }),
           startHttp: true,
           port: 0,
         });
-        assert.equal(fullExtApp.ctx.resources.pluginStatus.length, 14);
+        assert.equal(fullExtApp.ctx.resources.pluginStatus.length, 13);
         for (const statusItem of fullExtApp.ctx.resources.pluginStatus) {
           assert.equal(
             statusItem.state,
             'ok',
-            `12+2 全量插件 ${statusItem.name} 应为 ok，实际为 ${statusItem.state}：${statusItem.error}`,
+            `12+1 全量插件 ${statusItem.name} 应为 ok，实际为 ${statusItem.state}：${statusItem.error}`,
           );
         }
-        assert.notEqual(fullExtApp.ctx.get('jevDecision'), undefined);
         assert.notEqual(fullExtApp.ctx.get('peerNode'), undefined);
         const fullExtFrontTools = listToolNamesForKind({ jimuApp: fullExtApp, sessionKind: 'front' });
         assert.equal(new Set(fullExtFrontTools).size, fullExtFrontTools.length);

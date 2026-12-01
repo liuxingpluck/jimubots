@@ -144,7 +144,7 @@ plugins:
   # L3 智能体核心引擎
   - name: agent-core    # 智能体核心统一插件（bots 会话分叉 + genes 磁盘基因 + model-pi + context-fit 缓存裁剪）
   # L4 协同、渠道与接口层
-  - name: collab        # 多机与蜂群协同统一插件（relay 外部助手协同路由 + swarm 后台蜂群巡检）
+  - name: collab        # 多机协同与评审统一插件（relay 外部助手协同路由 + personas 评审 + fastDecision）
   - name: feishu        # 飞书单入口渠道（默认 channels.feishu.enabled=false，绝不抢占既有长连接）
   - name: web-api       # Fastify 5 纯后端 REST + 异步 202 + SSE seq 实时流与同源工作台静态托管
   # 默认启用安全休眠的远端友机互联扩展插件（未配置 peer_node 前零外连，支持界面直接粘贴邀请链接零命令行接入）：

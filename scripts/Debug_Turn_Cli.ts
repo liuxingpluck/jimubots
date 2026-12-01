@@ -35,7 +35,6 @@ const OUTER_RING_PLUGINS = new Set<string>([
   'collab',
   'peer-node',
   'playground',
-  'jev-decision',
 ]);
 
 /**

@@ -13,7 +13,7 @@ import * as test from 'bun:test';
 import * as fastifyMod from 'fastify';
 import * as kbServerMod from '../apps/knowledge/server/Server.ts';
 import * as kbStoreMod from '../apps/knowledge/server/Store.ts';
-import * as kbPlugin from '../src/plugins/knowledge/index.ts';
+import * as kbPlugin from '../apps/knowledge/server/markdown/index.ts';
 import * as securityMod from '../src/utils/Security.ts';
 import * as webStaticMod from '../src/utils/WebStatic.ts';
 import * as testTmp from './TestTmp.ts';

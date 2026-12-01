@@ -30,7 +30,7 @@ interface RequiredCausalNodeSpec {
 /** 7 个必须已同步入图的核心生产模块清单。 */
 const REQUIRED_V08040_NODES: readonly RequiredCausalNodeSpec[] = [
   { filePath: 'src/plugins/web-api/Compression.ts', symbolName: 'registerGzipCompressionHook' },
-  { filePath: 'src/plugins/knowledge/BacklinkIndex.ts', symbolName: 'BacklinkIndex' },
+  { filePath: 'apps/knowledge/server/markdown/BacklinkIndex.ts', symbolName: 'BacklinkIndex' },
   { filePath: 'src/plugins/web-api/SessionExport.ts', symbolName: 'formatSessionAsMarkdown' },
   { filePath: 'src/plugins/runtime-tools/VisionClient.ts', symbolName: 'VisionSidecarClient' },
   { filePath: 'src/plugins/memory/JimuMemClient.ts', symbolName: 'JimuMemClient' },
