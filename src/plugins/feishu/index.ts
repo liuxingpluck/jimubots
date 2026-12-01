@@ -111,7 +111,12 @@ export const contract = {
     services: ['feishu'],
   },
   exits: {
-    routes: ['GET /api/feishu/status', 'POST /api/feishu/send', 'POST /api/feishu/pairing-code'],
+    routes: [
+      'GET /api/feishu/status',
+      'POST /api/feishu/send',
+      'POST /api/feishu/send-file',
+      'POST /api/feishu/pairing-code',
+    ],
     tools: ['feishu_recall', 'feishu_send_file'],
     gates: [],
     lifecycle: 'restart-only',
@@ -900,7 +905,7 @@ function buildSafeSendDisplayFileName(rawName: string | undefined, fallbackFileP
   const tail = segments[segments.length - 1] ?? fallbackBase;
   const cleaned = tail
     .replace(/\.\./gu, '_')
-    .replace(/[<>:"/\\|?*\0]/gu, '_')
+    .replace(/[<>:"/\\|?*\r\n\t\0]/gu, '_')
     .replace(/^\.+/u, '')
     .trim();
   if (cleaned.length === 0) return fallbackBase;
@@ -1104,11 +1109,76 @@ function formatAtMentionPath(savedPath: string): string {
  * @returns `YYYY-MM-DD` 字符串。
  */
 function formatInboxDateFolder(nowMs: number): string {
+  return formatLocalDateStamp(nowMs).dateStr;
+}
+
+/**
+ * 格式化本地日期与时间字符串（与 Relay per-person Markdown 日记格式完全对齐）。
+ * @param nowMs 毫秒时间戳。
+ * @returns 包含 `YYYY-MM-DD` 与 `HH:MM:SS` 的对象。
+ */
+function formatLocalDateStamp(nowMs: number): { readonly dateStr: string; readonly timeStr: string } {
   const dt = new Date(nowMs);
-  const year = String(dt.getFullYear());
-  const month = String(dt.getMonth() + 1).padStart(2, '0');
-  const day = String(dt.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  const pad2 = (num: number): string => String(num).padStart(2, '0');
+  const dateStr = `${String(dt.getFullYear())}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+  const timeStr = `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}:${pad2(dt.getSeconds())}`;
+  return { dateStr, timeStr };
+}
+
+/** 禁止通过飞书文件发送接口或工具外发的受保护系统敏感文件名集合（小写归一化）。 */
+const FORBIDDEN_FEISHU_SEND_BASENAMES = new Set([
+  'config.yaml',
+  'config.yml',
+  '.env',
+  'jimubots.db',
+  'paired-owners.json',
+  'chat-sessions.json',
+]);
+
+/** 禁止通过飞书文件发送接口或工具外发的受保护数据库文件扩展名列表。 */
+const FORBIDDEN_FEISHU_SEND_EXTS: readonly string[] = [
+  '.db',
+  '.db-wal',
+  '.db-shm',
+  '.sqlite',
+  '.sqlite3',
+];
+
+/**
+ * 校验待发送文件路径是否命中受保护的系统配置、环境变量或数据库敏感文件（`SEC-03` 强阻断）。
+ * @param candidatePath 待校验相对路径或文件名。
+ */
+function assertNotSensitiveSendPath(candidatePath: string): void {
+  const segments = candidatePath.split(/[\\/]/u).filter((seg) => seg.length > 0);
+  const tail = (segments[segments.length - 1] ?? '').trim().toLowerCase();
+  if (tail.length === 0) return;
+
+  const isForbiddenName =
+    FORBIDDEN_FEISHU_SEND_BASENAMES.has(tail)
+    || tail.startsWith('.env.')
+    || FORBIDDEN_FEISHU_SEND_EXTS.some((ext) => tail.endsWith(ext));
+  if (isForbiddenName) {
+    throw new security.SecurityError('SEC-03', 403, `禁止外发受保护系统敏感文件：${candidatePath}`);
+  }
+}
+
+/**
+ * 校验并提取 HTTP JSON 请求体中的可选字符串字段（非字符串立即返回 400 错误文案）。
+ * @param input 请求体对象与目标字段名（单对象入参 `#783`）。
+ * @returns 校验通过时返回裁剪后的可选非空串；非法类型返回错误信息。
+ */
+function parseOptionalRouteStringField(input: {
+  readonly body: Record<string, unknown>;    /** HTTP JSON 请求体对象 */
+  readonly key: string;                      /** 待校验的可选字段名 */
+}): { readonly ok: true; readonly value?: string } | { readonly ok: false; readonly error: string } {
+  const rawVal = input.body[input.key];
+  if (rawVal === undefined || rawVal === null) return { ok: true };
+  if (typeof rawVal !== 'string') return { ok: false, error: `${input.key} 必须为字符串` };
+
+  const trimmed = rawVal.trim();
+  if (trimmed.length === 0) return { ok: true };
+
+  return { ok: true, value: trimmed };
 }
 
 /**
@@ -2042,9 +2112,109 @@ export class FeishuService extends cordis.Service {
           replyToMessageId,
           text: rawText,
         });
+        this.appendProactiveChatTranscript({
+          kind: 'send',
+          appId: result.appId ?? targetAppId,
+          chatId: result.chatId,
+          sessionId: targetSessionId,
+          text: rawText,
+        });
         await reply.code(200).send({
           ok: true,
           ...result,
+        });
+      } catch (error: unknown) {
+        await sendFeishuRouteError(error, reply, this.getAllAppSecrets());
+      }
+    });
+
+    //M 2.5 POST /api/feishu/send-file：受 SEC-01 requireBossAdmin、SEC-03 路径沙箱与 SEC-05 32MB 保护的文件外发路由。
+    app.post('/api/feishu/send-file', async (req, reply) => {
+      security.requireBossAdmin(server.getRequestAuth(req));
+      if (!checks.isRecord(req.body)) {
+        await reply.code(400).send({ ok: false, error: '请求体必须为 JSON 对象' });
+        return;
+      }
+
+      const rawChatId = req.body.chatId;
+      if (typeof rawChatId !== 'string' || rawChatId.trim().length === 0) {
+        await reply.code(400).send({ ok: false, error: '缺少非空字段 chatId' });
+        return;
+      }
+
+      const rawFilePath = req.body.filePath;
+      if (typeof rawFilePath !== 'string' || rawFilePath.trim().length === 0) {
+        await reply.code(400).send({ ok: false, error: '缺少非空字段 filePath' });
+        return;
+      }
+
+      const appIdCheck = parseOptionalRouteStringField({ body: req.body, key: 'appId' });
+      if (!appIdCheck.ok) {
+        await reply.code(400).send({ ok: false, error: appIdCheck.error });
+        return;
+      }
+      const sessionIdCheck = parseOptionalRouteStringField({ body: req.body, key: 'sessionId' });
+      if (!sessionIdCheck.ok) {
+        await reply.code(400).send({ ok: false, error: sessionIdCheck.error });
+        return;
+      }
+      const replyIdCheck = parseOptionalRouteStringField({ body: req.body, key: 'replyToMessageId' });
+      if (!replyIdCheck.ok) {
+        await reply.code(400).send({ ok: false, error: replyIdCheck.error });
+        return;
+      }
+      const fileNameCheck = parseOptionalRouteStringField({ body: req.body, key: 'fileName' });
+      if (!fileNameCheck.ok) {
+        await reply.code(400).send({ ok: false, error: fileNameCheck.error });
+        return;
+      }
+      const workspaceCheck = parseOptionalRouteStringField({ body: req.body, key: 'workspace' });
+      if (!workspaceCheck.ok) {
+        await reply.code(400).send({ ok: false, error: workspaceCheck.error });
+        return;
+      }
+
+      try {
+        const resolvedFile = await this.resolveSafeSendFilePath({
+          sessionId: sessionIdCheck.value,
+          rawPath: rawFilePath,
+          rawWorkspace: workspaceCheck.value,
+        });
+        const safeFileName = buildSafeSendDisplayFileName(fileNameCheck.value, resolvedFile.realPath);
+        const fileBuffer = fs.readFileSync(resolvedFile.realPath);
+        if (fileBuffer.byteLength > security.MAX_REMOTE_MEDIA_BYTES) {
+          throw new security.SecurityError(
+            'SEC-05',
+            413,
+            `待发送文件超出 32MB 体积上限：${String(fileBuffer.byteLength)} bytes`,
+          );
+        }
+
+        const sendResult = await this.sendFile({
+          appId: appIdCheck.value,
+          chatId: rawChatId.trim(),
+          sessionId: sessionIdCheck.value,
+          replyToMessageId: replyIdCheck.value,
+          filePath: resolvedFile.realPath,
+          fileName: safeFileName,
+          buffer: fileBuffer,
+        });
+        this.appendProactiveChatTranscript({
+          kind: 'send-file',
+          appId: sendResult.appId ?? appIdCheck.value,
+          chatId: sendResult.chatId,
+          sessionId: sessionIdCheck.value,
+          fileName: safeFileName,
+        });
+        await reply.code(200).send({
+          ok: true,
+          appId: sendResult.appId,
+          chatId: sendResult.chatId,
+          messageId: sendResult.messageId,
+          fileKey: sendResult.fileKey,
+          msgType: sendResult.msgType,
+          fileName: safeFileName,
+          sizeBytes: fileBuffer.byteLength,
         });
       } catch (error: unknown) {
         await sendFeishuRouteError(error, reply, this.getAllAppSecrets());
@@ -3174,6 +3344,150 @@ export class FeishuService extends cordis.Service {
       if (matchedHelper !== undefined) return sanitizeFeishuPersonFolderSegment(matchedHelper);
     }
     return formatFeishuGuestFolderSegment(cleanSenderOpenId);
+  }
+
+  /**
+   * 为主动发送（`POST /api/feishu/send` 与 `POST /api/feishu/send-file`）解析目标飞书聊天的
+   * per-person 日记归档目录名，优先复用与入站消息完全一致的 `<master | helper | guest_*>` 目录，
+   * 冷启动未知会话降级为稳定的 `chat_<shortHash>`。
+   * @param input 目标应用 ID、聊天 ID 与可选会话 ID（单对象入参 `#783`）。
+   * @returns SEC-03 安全单段归档目录名。
+   */
+  private resolveProactiveChatBucket(input: {
+    readonly appId?: string;        /** 目标飞书应用 ID */
+    readonly chatId: string;        /** 目标飞书聊天 ID */
+    readonly sessionId?: string;    /** 可选关联会话 ID */
+  }): string {
+    const cleanChatId = input.chatId.trim();
+    const cleanAppId = input.appId?.trim() ?? '';
+    let appRuntime: FeishuAppRuntime | undefined;
+    if (cleanAppId.length > 0) {
+      appRuntime = this.appRuntimeById.get(cleanAppId);
+    }
+    if (appRuntime === undefined) {
+      appRuntime = this.getPrimaryAppRuntime();
+    }
+    const fallbackBotId = this.resolveTargetBotId(appRuntime);
+
+    //M 1. 优先从最近入站发送者 LRU 反查同 (appId, chatId) 或同 chatId 记录，确保与入站日记同桶落盘。
+    const recentList = Array.from(this.recentSenders.values()).reverse();
+    let matchedSender: FeishuRecentSenderRecord | undefined;
+    if (cleanAppId.length > 0) {
+      matchedSender = recentList.find((item) => item.appId === cleanAppId && item.chatId === cleanChatId);
+    }
+    if (matchedSender === undefined) {
+      matchedSender = recentList.find((item) => item.chatId === cleanChatId);
+    }
+    if (matchedSender !== undefined) {
+      const isOwner =
+        matchedSender.isOwner
+        || this.isKnownOwnerOpenId(matchedSender.senderOpenId)
+        || (appRuntime?.ownerOpenIdSet.has(matchedSender.senderOpenId) ?? false);
+      return this.resolveFeishuPersonFolder({
+        isOwner,
+        botId: matchedSender.botId || fallbackBotId,
+        senderOpenId: matchedSender.senderOpenId,
+      });
+    }
+
+    //M 2. 若调用方直接以 open_id（ou_ 前缀）作为目标 chatId，直接走三档成员目录规则解析。
+    if (cleanChatId.startsWith('ou_')) {
+      const isOwner =
+        this.isKnownOwnerOpenId(cleanChatId)
+        || (appRuntime?.ownerOpenIdSet.has(cleanChatId) ?? false);
+      return this.resolveFeishuPersonFolder({
+        isOwner,
+        botId: fallbackBotId,
+        senderOpenId: cleanChatId,
+      });
+    }
+
+    //M 3. 反查显式 sessionId 或持久化 chat-sessions 映射中的主人标记或最近飞书发送者身份。
+    let resolvedSessionId = input.sessionId?.trim() ?? '';
+    if (resolvedSessionId.length === 0) {
+      resolvedSessionId =
+        this.chatSessions.get(buildAppChatKey(cleanAppId, cleanChatId))
+        ?? this.chatSessions.get(cleanChatId)
+        ?? '';
+    }
+    if (resolvedSessionId.length > 0) {
+      if (this.sessionOwnerMap.get(resolvedSessionId) === true) return 'master';
+
+      const liveSession = this.ctx.sessions.get(resolvedSessionId);
+      if (liveSession !== undefined) {
+        for (let idx = liveSession.messages.length - 1; idx >= 0; idx -= 1) {
+          const msg = liveSession.messages[idx];
+          if (msg.role !== 'user') {
+            continue;
+          }
+          if (typeof msg.from === 'string' && msg.from.trim().toLowerCase().startsWith('feishu:')) {
+            const openId = msg.from.slice('feishu:'.length).trim();
+            if (openId.length > 0) {
+              const isOwner =
+                this.isKnownOwnerOpenId(openId)
+                || (appRuntime?.ownerOpenIdSet.has(openId) ?? false);
+              return this.resolveFeishuPersonFolder({
+                isOwner,
+                botId: fallbackBotId,
+                senderOpenId: openId,
+              });
+            }
+          }
+          break;
+        }
+      }
+    }
+
+    //M 4. 无历史入站记录的全新 chatId：使用稳定短哈希兜底分桶。
+    const shortHash = crypto.createHash('sha1').update(cleanChatId).digest('hex').slice(0, 8);
+    return `chat_${shortHash}`;
+  }
+
+  /**
+   * 尽力将主动文本或文件外发记录追加写入 `<dataDir>/channels/feishu/chats/<bucket>/YYYY-MM-DD.md`
+   * （受 `SEC-02` 脱敏与 `SEC-03` 真实目录边界保护，日志落盘异常绝不影响 HTTP 发送主响应）。
+   * @param input 发送类型、目标聊天线索与脱敏前正文或文件名（单对象入参 `#783`）。
+   */
+  private appendProactiveChatTranscript(input: {
+    readonly kind: 'send' | 'send-file';    /** 主动发送接口类别 */
+    readonly appId?: string;                /** 实际发送的飞书应用 ID */
+    readonly chatId: string;                /** 目标飞书聊天 ID */
+    readonly sessionId?: string;            /** 可选关联会话 ID */
+    readonly text?: string;                 /** 主动发送文本正文（kind=send 时使用） */
+    readonly fileName?: string;             /** 主动发送安全展示文件名（kind=send-file 时使用） */
+  }): void {
+    try {
+      const bucket = this.resolveProactiveChatBucket({
+        appId: input.appId,
+        chatId: input.chatId,
+        sessionId: input.sessionId,
+      });
+      const safeFolder = sanitizeFeishuPersonFolderSegment(bucket);
+      const personDir = this.ctx.resources.getRuntimeDir(`channels/feishu/chats/${safeFolder}`);
+      const personDirReal = fs.realpathSync(personDir);
+      const { dateStr, timeStr } = formatLocalDateStamp(Date.now());
+      const filePath = path.resolve(personDirReal, `${dateStr}.md`);
+      if (path.dirname(filePath) !== personDirReal) return;
+
+      const secrets = this.getAllAppSecrets();
+      let entryText = '';
+      if (input.kind === 'send') {
+        const safeBody = transportMod.sanitizeSecretText(input.text ?? '', secrets).trim();
+        if (safeBody.length === 0) return;
+
+        entryText = `### [${timeStr}] 主动发送（/api/feishu/send）\n${safeBody}\n\n---\n\n`;
+      }
+      if (input.kind === 'send-file') {
+        const cleanName = (input.fileName ?? 'attachment').replace(/[\r\n]+/gu, ' ').trim() || 'attachment';
+        const safeName = transportMod.sanitizeSecretText(cleanName, secrets);
+        entryText = `### [${timeStr}] 主动发送文件（/api/feishu/send-file）\n[文件] ${safeName}\n\n---\n\n`;
+      }
+      if (entryText.length === 0) return;
+
+      fs.appendFileSync(filePath, entryText, 'utf8');
+    } catch (error: unknown) {
+      this.logSafeError('写入飞书主动发送 Markdown 记录失败', error);
+    }
   }
 
   /**
@@ -4328,9 +4642,10 @@ export class FeishuService extends cordis.Service {
    * @returns 经 `realpathSync` 与 `SEC-05` 校验通过的真实文件绝对路径及字节大小。
    */
   private async resolveSafeSendFilePath(input: {
-    readonly session: Session;          /** 当前会话实例 */
-    readonly rawPath: unknown;          /** 待校验路径参数 */
-    readonly rawWorkspace?: unknown;    /** 可选显式工作区名 */
+    readonly session?: Session;          /** 可选当前会话实例（工具调用时传入） */
+    readonly sessionId?: string;         /** 可选会话 ID（HTTP 路由调用时用于反查绑定工作区） */
+    readonly rawPath: unknown;           /** 待校验路径参数 */
+    readonly rawWorkspace?: unknown;     /** 可选显式工作区名 */
   }): Promise<{ readonly realPath: string; readonly sizeBytes: number }> {
     if (typeof input.rawPath !== 'string') {
       throw new security.SecurityError('SEC-03', 400, '参数 path 必须为字符串');
@@ -4346,6 +4661,7 @@ export class FeishuService extends cordis.Service {
     if (segments.includes('..')) {
       throw new security.SecurityError('SEC-03', 403, `禁止路径穿越段 \`..\`：${candidatePath}`);
     }
+    assertNotSensitiveSendPath(candidatePath);
 
     let explicitWorkspace: string | undefined;
     if (input.rawWorkspace !== undefined && input.rawWorkspace !== null) {
@@ -4376,12 +4692,13 @@ export class FeishuService extends cordis.Service {
 
     if (realTargetPath === undefined && explicitWorkspace === undefined) {
       let wsName = 'default';
-      const liveWs = input.session.getMeta('workspace');
+      const liveWs = input.session?.getMeta('workspace');
       if (typeof liveWs === 'string' && liveWs.trim().length > 0) {
         wsName = liveWs.trim();
       }
-      if (wsName === 'default') {
-        const storedSession = await this.ctx.bots.getSession(input.session.row.id);
+      const lookupSessionId = input.session?.row.id ?? input.sessionId?.trim() ?? '';
+      if (wsName === 'default' && lookupSessionId.length > 0) {
+        const storedSession = await this.ctx.bots.getSession(lookupSessionId);
         if (storedSession !== undefined && storedSession.workspace.trim().length > 0) {
           wsName = storedSession.workspace.trim();
         }
@@ -4415,6 +4732,7 @@ export class FeishuService extends cordis.Service {
     if (realTargetPath === undefined) {
       throw new security.SecurityError('SEC-03', 404, `未找到允许发送的沙箱内文件：${candidatePath}`);
     }
+    assertNotSensitiveSendPath(path.basename(realTargetPath));
 
     const stat = fs.statSync(realTargetPath);
     if (!stat.isFile()) {
