@@ -182,6 +182,41 @@ export function resolveShellControlPort(ctx: cordis.Context): number {
 }
 
 /**
+ * 判断配置中是否显式指定了 `ports.shell` 端口（未显式指定时默认回落本机托盘 `30185`）。
+ * @param rawConfig 原始配置对象。
+ * @returns 显式配置了有效端口时返回 true。
+ */
+function hasExplicitShellPort(rawConfig: unknown): boolean {
+  if (!checks.isRecord(rawConfig) || !checks.isRecord(rawConfig.ports)) return false;
+
+  const rawShellPort = rawConfig.ports.shell;
+  if (typeof rawShellPort === 'number' && Number.isInteger(rawShellPort)) {
+    return rawShellPort >= 1 && rawShellPort <= 65535;
+  }
+  if (typeof rawShellPort === 'string') {
+    const trimmedPort = rawShellPort.trim();
+    if (PORT_DIGITS_RE.test(trimmedPort)) {
+      const parsedPort = Number(trimmedPort);
+      return Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535;
+    }
+  }
+  return false;
+}
+
+/**
+ * 判断当前是否处于单元测试运行态或显式禁用了桌面弹窗通知（防止单测误打真实托盘 30185 弹窗）。
+ * @returns 应静默跳过默认托盘端口投递时返回 true。
+ */
+function isTestShellNotifySuppressed(): boolean {
+  if (process.env.JIMUBOTS_DISABLE_SHELL_NOTIFY === '1') return true;
+
+  if (process.env.NODE_ENV === 'test' || process.env.BUN_ENV === 'test' || process.env.VITEST === 'true') {
+    return true;
+  }
+  return process.argv.some((arg) => arg === 'test' || /\.test\.[cm]?[jt]sx?$/iu.test(arg));
+}
+
+/**
  * 通过 2 秒超时本机回环 HTTP POST 向托盘壳子 `/shell/notify` 发送通知（离线优雅降级，绝不抛异常）。
  * @param input Cordis 上下文与通知参数对象。
  * @returns 标准化投递结果（托盘离线返回 `{ ok: true, delivered: false, reason: 'shell_offline' }`）。
@@ -192,6 +227,12 @@ export async function sendDesktopNotification(input: {
 }): Promise<DesktopNotifyResult> {
   const parsed = parseNotifyPayload(input.payload);
   if (!parsed.ok) return { ok: false, delivered: false, reason: 'invalid_payload' };
+
+  const resourcesSvc = input.ctx.get('resources') as { readonly config?: { readonly raw?: unknown } } | undefined;
+  const rawConfig = resourcesSvc?.config?.raw;
+  if (isTestShellNotifySuppressed() && !hasExplicitShellPort(rawConfig)) {
+    return { ok: true, delivered: false, reason: 'shell_offline' };
+  }
 
   const shellPort = resolveShellControlPort(input.ctx);
   const endpointUrl = `http://127.0.0.1:${String(shellPort)}/shell/notify`;

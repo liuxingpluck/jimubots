@@ -5897,8 +5897,19 @@ export class ChecklistService extends cordis.Service {
       }
     }
 
+    const rawConfig = this.ctx.resources.config.raw;
+    const hasExplicitShellPort = checks.isRecord(rawConfig)
+      && checks.isRecord(rawConfig.ports)
+      && rawConfig.ports.shell !== undefined;
+    const isTestRunner = process.env.JIMUBOTS_DISABLE_SHELL_NOTIFY === '1'
+      || process.env.NODE_ENV === 'test'
+      || process.env.BUN_ENV === 'test'
+      || process.env.VITEST === 'true'
+      || process.argv.some((arg) => arg === 'test' || /\.test\.[cm]?[jt]sx?$/iu.test(arg));
+    if (isTestRunner && !hasExplicitShellPort) return { delivered: false, reason: 'shell_offline' };
+
     const shellPort = resolveConfiguredPort({
-      rawConfig: this.ctx.resources.config.raw,
+      rawConfig,
       section: 'ports',
       key: 'shell',
       defaultPort: DEFAULT_SHELL_CONTROL_PORT,
