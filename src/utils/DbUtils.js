@@ -132,6 +132,11 @@ export function trackPreparedStatements(rawDb) {
         }
       }
       statementRefs.clear();
+      // 通知 Bun 同步回收待释放 Statement 包装对象，避免 Windows 下 close() 残留 WAL/SHM 句柄锁。
+      const bunRuntime = recordUtils.转为普通对象(Reflect.get(globalThis, 'Bun'));
+      if (typeof bunRuntime.gc === 'function') {
+        Reflect.apply(bunRuntime.gc, bunRuntime, [true]);
+      }
     },
   };
 }

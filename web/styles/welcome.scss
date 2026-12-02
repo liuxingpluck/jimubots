@@ -1,0 +1,73 @@
+/**
+ * 积木 AI 新会话空态欢迎引导卡与示例按钮样式（纯语义 Sass）。
+ */
+
+.jb-welcome {
+  margin: 28px auto 0;
+  max-width: 660px;
+  width: 100%;
+  padding: 26px 24px;
+  border-radius: 14px;
+  border: 1px solid var(--jb-accent-border);
+  background: var(--jb-glass-bg);
+  box-shadow: var(--jb-shadow-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+
+  &__head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  &__badge {
+    display: grid;
+    place-items: center;
+    width: 42px;
+    height: 42px;
+    border-radius: 11px;
+    background: var(--jb-brand-gradient);
+    color: #ffffff;
+    font-size: 20px;
+    flex: 0 0 42px;
+  }
+
+  &__title {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--jb-text-primary);
+  }
+
+  &__sub {
+    margin: 2px 0 0;
+    font-size: 12.5px;
+    color: var(--jb-text-secondary);
+  }
+
+  &__prompts {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+}
+
+.jb-starter-btn {
+  padding: 10px 13px;
+  border-radius: 9px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-elevated);
+  color: var(--jb-text-secondary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+
+  &:hover {
+    background: var(--jb-accent-soft);
+    border-color: var(--jb-accent-border);
+    color: var(--jb-text-primary);
+  }
+}

@@ -351,7 +351,7 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
     });
   } finally {
     await app.close();
-    fs.rmSync(tempCheckDir, { recursive: true, force: true });
+    fs.rmSync(tempCheckDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 
   await checkBusFirstAndLogFile(errors);
@@ -440,7 +440,7 @@ async function checkBusFirstAndLogFile(errors: string[]): Promise<void> {
     }
   } finally {
     await probeCtx.fiber.dispose();
-    fs.rmSync(tempLogDir, { recursive: true, force: true });
+    fs.rmSync(tempLogDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
 

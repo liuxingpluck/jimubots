@@ -3,9 +3,17 @@
  * 积木 AI HTTP 渠道系统与配置路由注册模块（归属 ch_web_api 插件目录）：
  * 负责 /api/health、/api/auth/*、/api/bots 与 /api/settings/*（会话与对话路由见 SessionRoutes.js）。
  */
+import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as recordUtils from '../../utils/RecordUtils.js';
+import * as traceFormat from '../../utils/TraceFormat.js';
 import * as chatHelpers from './ChatHelpers.js';
+
+/** 单批前端日志写入允许的最大条目数上限。 */
+const MAX_CLIENT_LOG_BATCH = 100;
+
+/** 前端日志单行落盘允许的最大字符长度上限。 */
+const MAX_CLIENT_LOG_LINE_LENGTH = 500;
 
 /**
  * 构造精简前端所需的模块与能力开关矩阵（先露出 Bots 对话、设置、主题、刷新与交互式引导）。
@@ -96,6 +104,11 @@ export function 注册系统与配置路由(deps) {
       pluginNames.push(item.name);
     }
 
+    const logsDir = path.join(rootDir, 'logs');
+    const nowDate = new Date();
+    const busLogFile = path.join(logsDir, traceFormat.生成日志文件名称(nowDate));
+    const webLogFile = path.join(logsDir, traceFormat.生成前端日志名称(nowDate));
+
     return {
       ok: true,
       project: 'jimubots',
@@ -106,6 +119,9 @@ export function 注册系统与配置路由(deps) {
       version: deps.appVersion,
       shellVersion: '',
       dbPath,
+      logDir: logsDir,
+      busLogFile,
+      webLogFile,
       plugins: pluginNames,
       // 现阶段仅启用 Bots 对话与设置/主题/引导开关，隐藏尚未挂载的面板避免前端 404 红错。
       enabledNavs: ['bots'],
@@ -237,5 +253,37 @@ export function 注册系统与配置路由(deps) {
       written: false,
       settings: chatHelpers.脱敏配置对象({ value: nextConfig.raw }),
     };
+  });
+
+  app.post('/api/client-logs', async (req, reply) => {
+    assertAuthorized({ bus, req });
+    const body = recordUtils.转为普通对象(req.body);
+    if (!Array.isArray(body.entries)) {
+      await reply.code(400).send({ ok: false, error: 'entries 必须为数组' });
+      return;
+    }
+
+    const bounded = body.entries.slice(0, MAX_CLIENT_LOG_BATCH);
+    /** @type {string[]} */
+    const lines = [];
+    for (const rawItem of bounded) {
+      if (!recordUtils.是否普通对象(rawItem)) {
+        continue;
+      }
+      lines.push(traceFormat.格式化前端日志行({ entry: rawItem, maxLineLength: MAX_CLIENT_LOG_LINE_LENGTH }));
+    }
+
+    const logsDir = bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'resources',
+      fn: 'getRuntimeDir',
+      args: ['logs'],
+      reason: '解析并确保前端日志落盘目录 logs 存在',
+    });
+    const logFile = path.join(logsDir, traceFormat.生成前端日志名称(new Date()));
+    if (lines.length > 0) {
+      await fs.appendFile(logFile, `${lines.join('\n')}\n`, 'utf8');
+    }
+    await reply.code(200).send({ ok: true, written: lines.length, logFile });
   });
 }

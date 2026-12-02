@@ -1,0 +1,112 @@
+/**
+ * 积木 AI GFM Markdown 排版、表格滚动包装与代码块一键复制样式（纯语义 Sass）。
+ */
+@use './tokens.scss' as tokens;
+
+.jb-markdown {
+  color: var(--jb-text-primary);
+  font-size: 14px;
+  line-height: 1.68;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+
+  p {
+    margin: 0 0 10px;
+
+    &:last-child {
+      margin-bottom: 0;
+    }
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    margin: 12px 0 6px;
+    font-weight: 700;
+    color: var(--jb-text-primary);
+  }
+
+  ul,
+  ol {
+    margin: 6px 0 10px;
+    padding-left: 22px;
+  }
+
+  blockquote {
+    margin: 10px 0;
+    padding: 7px 12px;
+    border-left: 3px solid var(--jb-accent);
+    background: var(--jb-accent-soft);
+    border-radius: 0 7px 7px 0;
+  }
+
+  a {
+    color: var(--jb-accent-bright);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  code {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--jb-bg-code);
+    font-family: tokens.$jb-mono-font;
+    font-size: 12.5px;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+
+  th,
+  td {
+    padding: 7px 10px;
+    border: 1px solid var(--jb-border-strong);
+    text-align: left;
+  }
+
+  th {
+    background: var(--jb-bg-elevated);
+  }
+
+  tr:nth-child(even) td {
+    background: var(--jb-table-stripe);
+  }
+}
+
+.jb-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 8px 0;
+}
+
+.jb-pre-wrap {
+  position: relative;
+  margin: 10px 0;
+
+  pre {
+    margin: 0;
+    padding: 12px 14px;
+    border-radius: 9px;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-bg-code);
+    overflow-x: auto;
+
+    code {
+      padding: 0;
+      background: transparent;
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+  }
+}
+
+.jb-pre-copy {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  z-index: 2;
+}

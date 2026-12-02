@@ -113,7 +113,7 @@ export async function 检查两级会话日志(errors) {
     }
   } finally {
     await app.close();
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
 
@@ -165,7 +165,7 @@ export async function 检查存储与HTTP渠道(input) {
     });
   } finally {
     await app.close();
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
 
@@ -390,6 +390,94 @@ async function 检查HTTP渠道接口(input) {
   const sessionsRes = await fastify.inject({ method: 'GET', url: '/api/sessions' });
   if (sessionsRes.statusCode !== 200 || !sessionsRes.body.includes('demo-bot')) {
     errors.push('[HTTP 会话失败] /api/sessions 未返回已持久化的自检会话');
+  }
+  let targetSid = '';
+  const sessionsJson = recordUtils.转为普通对象(JSON.parse(sessionsRes.body));
+  const rawSessionList = sessionsJson.sessions;
+  if (Array.isArray(rawSessionList) && rawSessionList.length > 0) {
+    const firstSessObj = recordUtils.转为普通对象(rawSessionList[0]);
+    targetSid = recordUtils.readStringField({ record: firstSessObj, keys: ['id'] });
+    const logRemoteReject = await fastify.inject({
+      method: 'GET',
+      url: `/api/sessions/${targetSid}/log`,
+      remoteAddress: '10.20.30.40',
+    });
+    if (logRemoteReject.statusCode !== 401) {
+      errors.push(`[会话日志鉴权漏洞] 远端无令牌访问预期 401，实际=${String(logRemoteReject.statusCode)}`);
+    }
+    const logLocalRes = await fastify.inject({ method: 'GET', url: `/api/sessions/${targetSid}/log` });
+    const logJson = recordUtils.转为普通对象(JSON.parse(logLocalRes.body));
+    const logLines = logJson.lines;
+    if (
+      logLocalRes.statusCode !== 200
+      || logJson.ok !== true
+      || logJson.sessionId !== targetSid
+      || !Array.isArray(logLines)
+      || logLines.length === 0
+      || !logLines.some((line) => typeof line === 'string' && line.includes('session/new-message'))
+    ) {
+      errors.push(`[会话日志接口失败] GET /api/sessions/${targetSid}/log 返回异常：${logLocalRes.body}`);
+    }
+  }
+
+  const clientLogsRemoteReject = await fastify.inject({
+    method: 'POST',
+    url: '/api/client-logs',
+    remoteAddress: '10.20.30.40',
+    payload: { entries: [{ tag: 'INFO', from: 'ui', target: 'probe', reason: '未鉴权远端拦截' }] },
+  });
+  if (clientLogsRemoteReject.statusCode !== 401) {
+    errors.push(`[前端日志鉴权漏洞] 远端无令牌预期 401，实际=${String(clientLogsRemoteReject.statusCode)}`);
+  }
+
+  const oversizedDetail = 'x'.repeat(700);
+  const clientLogsRes = await fastify.inject({
+    method: 'POST',
+    url: '/api/client-logs',
+    payload: {
+      entries: [
+        {
+          ts: '12:34:56.789',
+          tag: 'ACTION',
+          from: 'bots-chat',
+          target: 'ChatStore.sendMessage',
+          reason: '自检验证前端竖线日志落盘',
+          detail: oversizedDetail,
+        },
+      ],
+    },
+  });
+  const clientLogsJson = recordUtils.转为普通对象(JSON.parse(clientLogsRes.body));
+  const webLogFile = recordUtils.readStringField({ record: clientLogsJson, keys: ['logFile'] });
+  if (
+    clientLogsRes.statusCode !== 200
+    || clientLogsJson.ok !== true
+    || clientLogsJson.written !== 1
+    || !/web-\d{8}\.log$/u.test(webLogFile)
+    || !fs.existsSync(webLogFile)
+  ) {
+    errors.push(`[前端日志落盘失败] POST /api/client-logs 响应或文件异常：${clientLogsRes.body}`);
+  }
+  if (fs.existsSync(webLogFile)) {
+    const webLogLines = fs.readFileSync(webLogFile, 'utf8').trim().split(/\r?\n/u);
+    const firstWebLine = webLogLines[0];
+    if (
+      firstWebLine === undefined
+      || !firstWebLine.includes('[ACTION]')
+      || !firstWebLine.includes('自检验证前端竖线日志落盘')
+      || firstWebLine.length > 500
+    ) {
+      errors.push('[前端日志格式违例] web-YYYYMMDD.log 未包含竖线内容或超出 500 字符单行上限');
+    }
+  }
+  if (fs.existsSync(input.app.bus.logFilePath)) {
+    const busMasterText = fs.readFileSync(input.app.bus.logFilePath, 'utf8');
+    if (busMasterText.includes('/api/client-logs') || busMasterText.includes('自检验证前端竖线日志落盘')) {
+      errors.push('[前端日志静默失效] POST /api/client-logs 不应写入主日志 jimu-YYYYMMDD.log');
+    }
+    if (targetSid.length > 0 && busMasterText.includes(`/api/sessions/${targetSid}/log`)) {
+      errors.push('[会话日志静默失效] GET /api/sessions/:id/log 不应写入主日志 jimu-YYYYMMDD.log');
+    }
   }
 
   const distIndexPath = path.resolve(process.cwd(), 'dist', 'web', 'index.html');

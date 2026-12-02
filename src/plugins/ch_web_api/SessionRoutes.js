@@ -3,8 +3,12 @@
  * 积木 AI HTTP 渠道会话与对话路由注册模块（归属 ch_web_api 插件目录）：
  * 提供会话列表、详情、消息流、SSE 实时推流、停止、同步对话与异步对话提交接口。
  */
+import * as fs from 'node:fs/promises';
 import * as recordUtils from '../../utils/RecordUtils.js';
 import * as chatHelpers from './ChatHelpers.js';
+
+/** 会话编号合法性校验正则（与总线双轨日志过滤规则对齐）。 */
+const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]{4,64}$/u;
 
 /**
  * 从未知请求体安全读取字符串字段（非字符串或空白返回 undefined）。
@@ -179,6 +183,39 @@ export function 注册会话与对话路由(deps) {
       reason: '按时间顺序列出指定会话全部持久化消息',
     });
     await reply.code(200).send({ ok: true, sessionId, messages });
+  });
+
+  app.get('/api/sessions/:id/log', async (req, reply) => {
+    assertSessionRequestAuthorized({ bus, req });
+    const paramsObj = recordUtils.转为普通对象(req.params);
+    const sessionId = recordUtils.readStringField({ record: paramsObj, keys: ['id'] });
+    if (!SAFE_SESSION_ID_RE.test(sessionId)) {
+      await reply.code(400).send({ ok: false, error: '无效的 sessionId' });
+      return;
+    }
+
+    const logPath = bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'sessions',
+      fn: 'getLogPath',
+      args: [sessionId],
+      reason: '读取指定会话对应的切片日志文件路径',
+    });
+    /** @type {string[]} */
+    let lines = [];
+    if (logPath.length > 0) {
+      try {
+        const rawText = await fs.readFile(logPath, 'utf8');
+        const splitLines = rawText.split(/\r?\n/u);
+        if (splitLines.length > 0 && splitLines[splitLines.length - 1] === '') {
+          splitLines.pop();
+        }
+        lines = splitLines;
+      } catch {
+        lines = [];
+      }
+    }
+    await reply.code(200).send({ ok: true, sessionId, logPath, lines });
   });
 
   app.get('/api/sessions/:id/events', async (req, reply) => {

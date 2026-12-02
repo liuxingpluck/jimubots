@@ -1,0 +1,287 @@
+/**
+ * 积木 AI 右侧主对话区组件：
+ * 1. 基于 react-virtuoso 虚拟滚动渲染长对话消息流（零多余卡片框线，参考 web_old 暗黑科技风通透流）；
+ * 2. 支持不阻塞输入框的无限并发连发，每条跨秒消息产生独立 20 位会话并带 Spin + 独立「终止」按钮；
+ * 3. 支持右键/点击「引用回复」与点击任意消息右侧打开完整执行轨迹日志。
+ */
+import * as antdIcons from '@ant-design/icons';
+import * as antd from 'antd';
+import * as react from 'react';
+import * as virtuoso from 'react-virtuoso';
+import type * as types from '../../core/Types.ts';
+import * as botStoreMod from '../../stores/BotStore.ts';
+import * as chatStoreMod from '../../stores/ChatStore.ts';
+import * as welcomeCard from './ChatWelcomeCard.tsx';
+import * as messageBubble from './MessageBubble.tsx';
+import * as quoteHelper from './ReplyQuoteHelper.tsx';
+
+/**
+ * 虚拟消息列表顶部占位留白（替代容器 padding-top 确保 Virtuoso 高度测量精准）。
+ * @returns 顶部留白元素。
+ */
+function ChatTimelineHead(): react.JSX.Element {
+  return <div className="jb-messages-head" />;
+}
+
+/**
+ * 虚拟消息列表底部占位留白（与输入栏留出呼吸间距）。
+ * @returns 底部留白元素。
+ */
+function ChatTimelineFoot(): react.JSX.Element {
+  return <div className="jb-messages-foot" />;
+}
+
+/** 模块级 Virtuoso 部件配置（防止渲染重绘导致虚拟列表重建）。 */
+const CHAT_VIRTUOSO_PARTS: virtuoso.Components<types.ChatStreamEntry> = {
+  Header: ChatTimelineHead,
+  Footer: ChatTimelineFoot,
+};
+
+/**
+ * 渲染主对话舞台、上下文顶栏、Virtuoso 虚拟流、引用横幅与非阻塞底部输入框。
+ * @returns 主对话区 JSX 元素。
+ */
+export function ChatPane(): react.JSX.Element {
+  const { message: antdMsg } = antd.App.useApp();
+  const [draft, setDraft] = react.useState<string>('');
+  const [quotedMsg, setQuotedMsg] = react.useState<types.QuotedMessageRef | null>(null);
+  const [showScrollBottom, setShowScrollBottom] = react.useState<boolean>(false);
+  const virtuosoRef = react.useRef<virtuoso.VirtuosoHandle | null>(null);
+
+  const bots = botStoreMod.useBotStore((state) => state.bots);
+  const selectedBotId = botStoreMod.useBotStore((state) => state.selectedBotId);
+  const activeSessionId = chatStoreMod.useChatStore((state) => state.activeSessionId);
+  const timelineEntries = chatStoreMod.useChatStore((state) => state.timelineEntries);
+  const runningTurns = chatStoreMod.useChatStore((state) => state.runningTurns);
+  const loadingDetail = chatStoreMod.useChatStore((state) => state.loadingDetail);
+  const errorMessage = chatStoreMod.useChatStore((state) => state.errorMessage);
+  const logDrawerOpen = chatStoreMod.useChatStore((state) => state.logDrawerOpen);
+  const logTargetSessionId = chatStoreMod.useChatStore((state) => state.logTargetSessionId);
+
+  const sendMessage = chatStoreMod.useChatStore((state) => state.sendMessage);
+  const stopSessionById = chatStoreMod.useChatStore((state) => state.stopSessionById);
+  const openSessionLog = chatStoreMod.useChatStore((state) => state.openSessionLog);
+
+  const selectedBot = react.useMemo(() => {
+    return bots.find((item) => item.id === selectedBotId);
+  }, [bots, selectedBotId]);
+
+  let botName = '默认助手';
+  let botModel = '未配置模型';
+  let botWorkspace = 'default';
+  if (selectedBot !== undefined) {
+    botName = selectedBot.name;
+    botModel = selectedBot.model;
+    botWorkspace = selectedBot.workspace;
+  }
+
+  const runningCount = Object.keys(runningTurns).length;
+
+  /** 非阻塞提交输入消息（自动合并当前引用回复前缀并立即清框）。 */
+  const handleSubmit = async (overrideText?: string): Promise<void> => {
+    let rawText = draft;
+    if (overrideText !== undefined) {
+      rawText = overrideText;
+    }
+    const clean = rawText.trim();
+    if (clean.length === 0 || selectedBotId.length === 0) return;
+
+    let finalPayloadText = clean;
+    if (overrideText === undefined && quotedMsg !== null) {
+      const prefix = quoteHelper.buildQuotedMessagePrefix({ quote: quotedMsg });
+      finalPayloadText = `${prefix}${clean}`;
+      setQuotedMsg(null);
+    }
+    if (overrideText === undefined) {
+      setDraft('');
+    }
+    await sendMessage({ botId: selectedBotId, botName, text: finalPayloadText });
+    window.requestAnimationFrame(() => {
+      if (virtuosoRef.current !== null) {
+        virtuosoRef.current.scrollToIndex({ index: 'LAST', align: 'end', behavior: 'smooth' });
+      }
+    });
+  };
+
+  /** 点击引用某条历史或刚发出的消息。 */
+  const handleQuoteMessage = react.useCallback((quote: types.QuotedMessageRef): void => {
+    const cleaned = quoteHelper.extractQuotePreview({ rawText: quote.preview });
+    if (cleaned.length === 0) return;
+
+    setQuotedMsg({ id: quote.id, senderLabel: quote.senderLabel, preview: cleaned });
+  }, []);
+
+  /** 点击回到底部按钮平滑滚至消息最末条。 */
+  const handleScrollToBottom = (): void => {
+    if (virtuosoRef.current !== null) {
+      virtuosoRef.current.scrollToIndex({ index: 'LAST', align: 'end', behavior: 'smooth' });
+    }
+  };
+
+  let stateTagColor = 'default';
+  let stateTagText = '准备就绪';
+  if (runningCount > 0) {
+    stateTagColor = 'processing';
+    stateTagText = `并发运行中 · ${String(runningCount)} 路`;
+  }
+  if (runningCount === 0 && activeSessionId.length > 0) {
+    stateTagColor = 'success';
+    stateTagText = '已就绪';
+  }
+
+  return (
+    <main className="jb-chat-stage" aria-label="主对话区域">
+      <header className="jb-context-bar">
+        <div className="jb-context-bar__bot">
+          <antdIcons.RobotOutlined style={{ color: 'var(--jb-accent)', fontSize: 16 }} />
+          <span className="jb-context-bar__bot-name">{botName}</span>
+          <span className="jb-mono-chip">{botModel}</span>
+          <span className="jb-mono-chip">{botWorkspace}</span>
+        </div>
+
+        <div className="jb-context-bar__meta">
+          {activeSessionId.length > 0 && (
+            <antd.Tooltip title="点击查看当前主会话执行轨迹日志">
+              <button
+                type="button"
+                className="jb-mono-chip jb-mono-chip--btn"
+                onClick={() => void openSessionLog({ sessionId: activeSessionId })}
+              >
+                <antdIcons.ProfileOutlined />
+                <span>{activeSessionId}</span>
+              </button>
+            </antd.Tooltip>
+          )}
+          {activeSessionId.length > 0 && (
+            <antd.Tooltip title="复制 20 位会话 ID">
+              <button
+                type="button"
+                className="jb-mono-chip jb-mono-chip--btn"
+                aria-label="复制当前会话 ID"
+                onClick={() => {
+                  void navigator.clipboard.writeText(activeSessionId).then(() => {
+                    void antdMsg.success('已复制会话 ID');
+                  });
+                }}
+              >
+                <antdIcons.CopyOutlined />
+              </button>
+            </antd.Tooltip>
+          )}
+          {activeSessionId.length === 0 && (
+            <span className="jb-mono-chip">新会话（首句生成 20 位 ID）</span>
+          )}
+          <antd.Tag color={stateTagColor} style={{ marginInlineEnd: 0 }}>
+            {stateTagText}
+          </antd.Tag>
+        </div>
+      </header>
+
+      <div className="jb-messages-shell" aria-label="虚拟滚动消息区">
+        {loadingDetail && (
+          <div className="jb-messages-loading-pill" role="status">
+            <antd.Spin size="small" />
+            <span>正在加载会话消息轨迹…</span>
+          </div>
+        )}
+
+        {!loadingDetail && timelineEntries.length === 0 && (
+          <welcomeCard.ChatWelcomeCard
+            botName={botName}
+            disabled={selectedBotId.length === 0}
+            onSendPrompt={(promptText) => void handleSubmit(promptText)}
+          />
+        )}
+
+        {timelineEntries.length > 0 && (
+          <virtuoso.Virtuoso
+            ref={virtuosoRef}
+            className="jb-virtuoso-list"
+            data={timelineEntries}
+            components={CHAT_VIRTUOSO_PARTS}
+            computeItemKey={(_index, item) => item.id}
+            initialTopMostItemIndex={{ index: 'LAST', align: 'end' }}
+            followOutput={(isAtBottom) => {
+              if (isAtBottom) return 'smooth';
+
+              return false;
+            }}
+            atBottomThreshold={48}
+            atBottomStateChange={(isAtBottom) => setShowScrollBottom(!isAtBottom)}
+            increaseViewportBy={600}
+            itemContent={(_index, item) => {
+              const selectedForLog =
+                logDrawerOpen && item.sessionId.length > 0 && item.sessionId === logTargetSessionId;
+              return (
+                <div className="jb-turn-vrow">
+                  <div className="jb-turn-vrow__inner">
+                    <messageBubble.MessageBubble
+                      entry={item}
+                      botName={botName}
+                      isLogSelected={selectedForLog}
+                      onQuote={handleQuoteMessage}
+                      onInspectLog={(args) => void openSessionLog(args)}
+                      onStopSession={(args) => void stopSessionById(args)}
+                    />
+                  </div>
+                </div>
+              );
+            }}
+          />
+        )}
+
+        {showScrollBottom && timelineEntries.length > 0 && (
+          <button
+            type="button"
+            className="jb-scroll-bottom-btn"
+            onClick={handleScrollToBottom}
+          >
+            <antdIcons.ArrowDownOutlined />
+            <span>回到底部</span>
+          </button>
+        )}
+      </div>
+
+      {errorMessage.length > 0 && (
+        <div className="jb-error-banner">
+          <antd.Alert type="error" showIcon message="对话执行提示" description={errorMessage} />
+        </div>
+      )}
+
+      <footer className="jb-composer-wrap">
+        <quoteHelper.ReplyQuoteBar quote={quotedMsg} onClear={() => setQuotedMsg(null)} />
+        <div className="jb-composer">
+          <antd.Input.TextArea
+            value={draft}
+            disabled={selectedBotId.length === 0}
+            autoSize={{ minRows: 2, maxRows: 6 }}
+            placeholder={`向 ${botName} 发送消息（Enter 立即连发，无需等待上句完成）…`}
+            aria-label="聊天消息输入框"
+            onChange={(ev) => setDraft(ev.target.value)}
+            onKeyDown={(ev) => {
+              if (ev.key === 'Enter' && !ev.shiftKey && !ev.nativeEvent.isComposing) {
+                ev.preventDefault();
+                void handleSubmit();
+              }
+            }}
+          />
+          <div className="jb-composer__foot">
+            <span className="jb-composer__hint">
+              右键消息可「引用回复」 · 点击消息右侧看完整执行轨迹 · 支持多会话并发直跑
+            </span>
+            <span className="jb-composer__actions">
+              <antd.Button
+                type="primary"
+                icon={<antdIcons.SendOutlined />}
+                disabled={draft.trim().length === 0 || selectedBotId.length === 0}
+                onClick={() => void handleSubmit()}
+              >
+                发送
+              </antd.Button>
+            </span>
+          </div>
+        </div>
+      </footer>
+    </main>
+  );
+}

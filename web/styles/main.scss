@@ -1,0 +1,11 @@
+/**
+ * 积木 AI 前端全局 Sass 样式主入口：汇总令牌、布局、侧栏、面板、欢迎卡、对话与 Markdown 样式表。
+ */
+@use './tokens.scss';
+@use './layout.scss';
+@use './sidebar.scss';
+@use './panels.scss';
+@use './welcome.scss';
+@use './chat.scss';
+@use './chatExtras.scss';
+@use './markdown.scss';
