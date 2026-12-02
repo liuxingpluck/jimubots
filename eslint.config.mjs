@@ -45,6 +45,29 @@ export default eslintConfig.defineConfig([
     },
   },
   {
+    files: ['src8/**/*.ts'],
+    extends: [
+      eslintJs.default.configs.recommended,
+      ...tseslint.configs.recommendedTypeChecked,
+      prettier.default,
+    ],
+    languageOptions: {
+      globals: globals.default.node,
+      parserOptions: {
+        project: ['./src8/tsconfig.src8.json'],
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    plugins: {
+      jimubots: jimubotsPlugin,
+    },
+    rules: {
+      ...jimubotsPlugin.recommendedRules,
+      '@typescript-eslint/no-floating-promises': 'error',
+      '@typescript-eslint/require-await': 'off',
+    },
+  },
+  {
     files: ['ztools/**/*.mjs', 'eslint.config.mjs'],
     extends: [
       eslintJs.default.configs.recommended,
