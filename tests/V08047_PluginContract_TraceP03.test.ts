@@ -99,8 +99,8 @@ void test.describe('V08047 全量插件契约 (14+1)、P0-1/P0-2 清零、src/ty
     assert.equal(sg.identity.layer, 'L1');
     assert.equal(sg.entry.function, 'apply');
     assert.deepEqual([...sg.entry.inject], [...securityGatePlugin.inject]);
-    assert.deepEqual([...sg.exits.gates], []);
-    assert.deepEqual([...sg.writes.services], ['decision', 'approval']);
+    assert.deepEqual([...sg.exits.gates], ['session/before-tool']);
+    assert.deepEqual([...sg.writes.services], ['decision', 'approval', 'securityGate']);
     assert.deepEqual([...sg.writes.spawnsSessions], ['decision']);
     assert.deepEqual([...sg.writes.tables], ['approval_settings']);
     assert.equal(sg.exits.lifecycle, 'restart-only');
@@ -357,7 +357,7 @@ void test.describe('V08047 全量插件契约 (14+1)、P0-1/P0-2 清零、src/ty
 
         const sgContract = archBody.pluginContracts['security-gate'];
         assert.equal(sgContract?.layer, 'L1');
-        assert.deepEqual([...(sgContract?.writes.services ?? [])], ['decision', 'approval']);
+        assert.deepEqual([...(sgContract?.writes.services ?? [])], ['decision', 'approval', 'securityGate']);
         assert.equal(sgContract?.exits.lifecycle, 'restart-only');
 
         const waContract = archBody.pluginContracts['web-api'];

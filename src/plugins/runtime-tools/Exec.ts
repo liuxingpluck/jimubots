@@ -9,10 +9,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as cordis from 'cordis';
 import type { Session } from '../../Sessions.ts';
+import type { SecurityGateServiceLike } from '../../types/SecurityGate.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as childEnv from '../../utils/ChildEnv.ts';
 import * as security from '../../utils/Security.ts';
-import type { ApprovalService } from '../security-gate/Approval.ts';
 import type { WorkspaceInfo } from './Workspaces.ts';
 
 declare module 'cordis' {
@@ -155,42 +155,6 @@ function resolveSessionWorkspace(
     throw new security.SecurityError('SEC-03', 404, `未登记的授权工作区：${workspaceName}`);
   }
   return workspaceInfo;
-}
-
-/**
- * 从会话行或扩展元数据提取关联机器人 ID（供审批记录归因）。
- * @param session 会话实例。
- * @returns 机器人 ID 文本。
- */
-function getSessionBotId(session: Session): string {
-  const rowRecord: unknown = session.row;
-  if (checks.isRecord(rowRecord) && typeof rowRecord.botId === 'string' && rowRecord.botId.trim().length > 0) {
-    return rowRecord.botId.trim();
-  }
-
-  const metaBotId = session.getMeta('botId');
-  if (typeof metaBotId === 'string' && metaBotId.trim().length > 0) return metaBotId.trim();
-
-  return '';
-}
-
-/**
- * 从会话行与 `turnPolicy` 推导触发者角色标识（`guest` 角色永不允许走 AI 自动审批放行）。
- * @param session 会话实例。
- * @returns 触发者角色字符串（guest / owner / undefined）。
- */
-function getSessionActorRole(session: Session): string | undefined {
-  if (session.row.kind === 'guest') return 'guest';
-
-  const turnPolicy = session.getMeta<unknown>('turnPolicy');
-  if (checks.isRecord(turnPolicy) && typeof turnPolicy.role === 'string' && turnPolicy.role.trim().length > 0) {
-    return turnPolicy.role.trim().toLowerCase();
-  }
-  const activeActorRole = session.getMeta<unknown>('activeActorRole');
-  if (typeof activeActorRole === 'string' && activeActorRole.trim().length > 0) {
-    return activeActorRole.trim().toLowerCase();
-  }
-  return undefined;
 }
 
 /**
@@ -390,11 +354,36 @@ export class ExecService extends cordis.Service {
   }
 
   /**
-   * 执行经 SEC-04 白名单核验与可选 SEC-01 审批门控的项目检查命令（cwd 锁死工作区根 realpath）。
+   * 查询是否开启了白名单项目检查命令自动豁免审批（供前置 securityGate 策略读取）。
+   * @returns 开启白名单自动放行返回 true。
+   */
+  isAutoApproveWhitelist(): boolean {
+    return this.autoApproveWhitelist;
+  }
+
+  /**
+   * 执行经 SEC-04 白名单核验的项目检查命令（cwd 锁死工作区根 realpath）：
+   * - 若挂载了 `security-gate` 前置关口，经 `session/before-tool`（或直调路径下的 `securityGate.authorizeToolCall`）执行 SEC-01 审批；
+   * - 若未挂载 `security-gate`，按 `#429` 可插拔策略完全放行，不再因缺失审批服务报错。
    * @param input 单对象命令执行参数。
    * @returns 结构化命令执行结果（含退出码、耗时与字节上限截断输出）。
    */
   async runCommand(input: RunCommandInput): Promise<ExecCommandResult> {
+    return this.runCommandInternal(input, false);
+  }
+
+  /**
+   * 内部命令执行实现：区分经由 `Tools.execute`（已过 `session/before-tool`）与直调 `runCommand` 路径。
+   * @param input 命令执行参数。
+   * @param viaToolGate 是否通过 `Tools.execute` 关口三触发。
+   * @param toolArgs 经由工具管线传入的原始参数对象引用（用于核销一次性关口凭证）。
+   * @returns 结构化命令执行结果。
+   */
+  private async runCommandInternal(
+    input: RunCommandInput,
+    viaToolGate: boolean,
+    toolArgs?: object,
+  ): Promise<ExecCommandResult> {
     if (this.disposed) {
       throw new Error('exec 服务已卸载，禁止派生新命令');
     }
@@ -417,25 +406,27 @@ export class ExecService extends cordis.Service {
       timeoutMs = Math.min(Math.floor(input.timeoutMs), MAX_EXEC_TIMEOUT_MS);
     }
 
-    //G P0-b SEC-01 强门控（fail-closed）：approval 服务未挂载即拒绝执行，并彻底废除 session.meta.preApproved 旁路。
-    const approvalService = this.getApprovalService();
-    if (approvalService === undefined) {
-      throw new security.SecurityError('SEC-01', 503, 'approval 审批服务未挂载，拒绝执行 run_command');
-    }
-
-    if (!this.autoApproveWhitelist) {
-      const approvalDecision = await approvalService.requestApproval({
-        kind: 'run_command',
-        summary: `执行项目检查命令：${validatedCommand}`,
-        detail: `workspace=${workspaceInfo.name}\ncwd=${workspaceRealRoot}\ncommand=${validatedCommand}`,
-        sessionId: input.session.row.id,
-        botId: getSessionBotId(input.session),
-        workspace: workspaceInfo.name,
-        actorRole: getSessionActorRole(input.session),
-        signal: input.signal,
-      });
-      if (!approvalDecision.approved) {
-        throw new security.SecurityError('SEC-01', 403, `命令执行未获审批通过：${approvalDecision.note}`);
+    //M #429 可插拔前置关口：挂载 security-gate 时统一走关口凭证/授权（零双重弹窗）；未加载则完全放行。
+    const securityGate = this.getSecurityGateService();
+    if (securityGate !== undefined) {
+      if (viaToolGate && toolArgs !== undefined) {
+        if (!securityGate.consumeToolTicket(toolArgs)) {
+          throw new security.SecurityError('SEC-01', 403, 'run_command 未经 session/before-tool 安全闸门放行');
+        }
+      }
+      if (!viaToolGate) {
+        const gateResult = await securityGate.authorizeToolCall({
+          session: input.session,
+          call: {
+            id: 'direct_exec',
+            name: 'run_command',
+            arguments: { command: validatedCommand, workspace: workspaceInfo.name },
+          },
+          signal: input.signal,
+        });
+        if (!gateResult.approved) {
+          throw new security.SecurityError('SEC-01', 403, gateResult.note);
+        }
       }
     }
 
@@ -503,13 +494,17 @@ export class ExecService extends cordis.Service {
         if (typeof args.timeoutMs === 'number') {
           timeoutMs = args.timeoutMs;
         }
-        const execResult = await this.runCommand({
-          session,
-          workspace,
-          command: args.command,
-          timeoutMs,
-          signal,
-        });
+        const execResult = await this.runCommandInternal(
+          {
+            session,
+            workspace,
+            command: args.command,
+            timeoutMs,
+            signal,
+          },
+          true,
+          args,
+        );
 
         let truncatedNotice = '';
         if (execResult.truncated) {
@@ -683,11 +678,11 @@ export class ExecService extends cordis.Service {
   }
 
   /**
-   * 安全获取可选挂载的 approval 审批服务实例（未挂载时返回 undefined）。
-   * @returns ApprovalService 实例或 undefined。
+   * 安全获取可选挂载的 securityGate 前置安全关口服务实例（未挂载时返回 undefined）。
+   * @returns SecurityGateServiceLike 实例或 undefined。
    */
-  private getApprovalService(): ApprovalService | undefined {
-    return this.ctx.get('approval');
+  private getSecurityGateService(): SecurityGateServiceLike | undefined {
+    return (this.ctx as unknown as { get(name: string): SecurityGateServiceLike | undefined }).get('securityGate');
   }
 }
 

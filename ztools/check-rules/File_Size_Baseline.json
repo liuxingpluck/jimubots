@@ -63,7 +63,6 @@
     "src/utils/Checks.ts": 1302,
     "src/utils/NetProxy.ts": 616,
     "src/utils/ParamDiff.ts": 728,
-    "src/utils/Security.ts": 1936,
     "src/utils/StackDocMerge.ts": 758,
     "src/utils/WebStatic.ts": 660,
     "web/Api.ts": 5472,

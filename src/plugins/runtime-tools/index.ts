@@ -38,8 +38,8 @@ export const version = '0.8.39';
 /** Cordis 强依赖注入声明（需等待 resources 与 tools 骨架服务就绪）。 */
 export const inject = ['resources', 'tools'] as const;
 
-/** Cordis 可选协同依赖注入声明（按需优先等待 approval 审批闸门就绪）。 */
-export const optionalInject = ['approval'] as const;
+/** Cordis 可选协同依赖注入声明（按需优先等待 securityGate 前置安全关口就绪）。 */
+export const optionalInject = ['securityGate'] as const;
 
 /** 10 秒可读静态插件契约（纯编译期校验对象字面量，零运行时开销）。 */
 export const contract = {

@@ -1172,6 +1172,16 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "roleSummary": "按访客与轮次工具策略阻断越权工具调用"
         },
         {
+          "pluginName": "security-gate",
+          "pluginTier": "canonical",
+          "fileRelPath": "src/plugins/security-gate/ToolGate.ts",
+          "fileShortName": "ToolGate.ts",
+          "eventName": "session/before-tool",
+          "line": 252,
+          "prepend": false,
+          "roleSummary": "在工具执行前参与权限与安全拦截审查"
+        },
+        {
           "pluginName": "trace",
           "pluginTier": "canonical",
           "fileRelPath": "src/plugins/trace/StackSpans.ts",
@@ -1328,6 +1338,16 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
       "emitLine": 254,
       "summary": "会话状态在 idle / running / done / stopped / failed 间切换时广播，驱动界面实时刷新与协同流转。",
       "listeners": [
+        {
+          "pluginName": "security-gate",
+          "pluginTier": "canonical",
+          "fileRelPath": "src/plugins/security-gate/ToolGate.ts",
+          "fileShortName": "ToolGate.ts",
+          "eventName": "session/change",
+          "line": 443,
+          "prepend": false,
+          "roleSummary": "监听会话状态切换事件同步外部状态"
+        },
         {
           "pluginName": "trace",
           "pluginTier": "canonical",

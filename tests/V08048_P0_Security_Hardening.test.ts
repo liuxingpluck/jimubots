@@ -233,31 +233,42 @@ void test.describe('V0.8.048 P0 安全与运行期守卫全面回归', () => {
     }
   });
 
-  void test.it('2. P0-b：Exec 审批服务缺失时 fail-closed（503 SEC-01），且 session.meta.preApproved 旁路彻底失效', async () => {
+  void test.it('2. P0-b / #429：未挂载 security-gate 完全放行（保留 SEC-04），挂载后强制审批且 preApproved 旁路彻底失效', async () => {
     const tmpDir = testTmp.createTestTempDir('jimu-p0b-exec-failclosed-');
     const wsDir = path.join(tmpDir, 'proj_ws');
     fs.mkdirSync(wsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(wsDir, 'noop.test.ts'),
+      [
+        "import * as assert from 'node:assert/strict';",
+        "import * as test from 'node:test';",
+        "void test.it('ok', () => { assert.equal(1, 1); });",
+      ].join('\n'),
+      'utf8',
+    );
 
     try {
-      //M 2a. 未挂载 security-gate / approval 时，调用 runCommand 必须 fail-closed 抛出 503 SEC-01。
-      const ctxNoApproval = new cordis.Context();
+      //M 2a. 按 #429 策略，刻意未加载 security-gate 代表完全放行（不因缺 approval 抛 503），但 SEC-04 注入防线仍生效。
+      const ctxNoGate = new cordis.Context();
       try {
-        await ctxNoApproval.plugin(resourcesMod.Resources, {
+        await ctxNoGate.plugin(resourcesMod.Resources, {
           dir: tmpDir,
           configYaml: buildMinimalExecYaml('proj_ws'),
         });
-        await ctxNoApproval.plugin(toolsMod.Tools);
-        await ctxNoApproval.plugin(sessionsMod.Sessions);
-        await ctxNoApproval.plugin(runtimeToolsPlugin);
+        await ctxNoGate.plugin(toolsMod.Tools);
+        await ctxNoGate.plugin(sessionsMod.Sessions);
+        await ctxNoGate.plugin(runtimeToolsPlugin);
 
-        const ses = ctxNoApproval.sessions.create({ kind: 'front', meta: { workspace: 'proj' } });
+        const ses = ctxNoGate.sessions.create({ kind: 'front', meta: { workspace: 'proj' } });
+        const allowedRes = await ctxNoGate.exec.runCommand({ session: ses, command: 'bun test' });
+        assert.equal(allowedRes.ok, true, '未加载 security-gate 时合法白名单命令应完全放行');
         await assert.rejects(
-          () => ctxNoApproval.exec.runCommand({ session: ses, command: 'bun test' }),
-          /SEC-01/u,
-          '未挂载 approval 服务时 run_command 必须 fail-closed 拒绝执行',
+          () => ctxNoGate.exec.runCommand({ session: ses, command: 'bun test && id' }),
+          /SEC-04/u,
+          '未加载 security-gate 时纯 SEC-04 命令注入防线仍必须拦截',
         );
       } finally {
-        await ctxNoApproval.fiber.dispose();
+        await ctxNoGate.fiber.dispose();
       }
 
       //M 2b. 挂载 approval 后，即使向 session.meta 注入 preApproved=true 与 preApprovedCommands，依然必须进入审批。

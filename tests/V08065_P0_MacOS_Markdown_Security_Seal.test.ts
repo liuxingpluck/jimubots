@@ -320,39 +320,81 @@ void test.describe('V08065 P0 macOS / Markdown / Security Seal', () => {
     }
   });
 
-  void test.it('5. FileTools F7：requireWriteApproval=true 且未挂载 approval 服务时 fail-closed 拒绝写入', async () => {
-    const tmpDir = testTmp.createTestTempDir('jimu-v08065-ft-failclosed-');
+  void test.it('5. FileTools #429 可插拔关口：未加载 security-gate 完全放行，加载后 requireWriteApproval=true 拒绝即阻断落盘', async () => {
+    const tmpDir = testTmp.createTestTempDir('jimu-v08065-ft-pluggable-');
     try {
       const wsDir = path.join(tmpDir, 'ws_proj');
       fs.mkdirSync(wsDir, { recursive: true });
-      const ctx = new cordis.Context();
+
+      //M 5a. 未加载 security-gate（按 #429 显式剥离）：即使配置 requireWriteApproval=true 亦完全放行，不抛 503。
+      const ctxNoGate = new cordis.Context();
       try {
-        await ctx.plugin(resourcesMod.Resources, {
+        await ctxNoGate.plugin(resourcesMod.Resources, {
           dir: tmpDir,
           configYaml: ['workspaces:', '  proj: ws_proj'].join('\n'),
         });
-        await ctx.plugin(toolsMod.Tools);
-        await ctx.plugin(sessionsMod.Sessions);
-        //M 故意不挂载 security-gate（approval 服务缺失），但开启 requireWriteApproval=true。
-        await ctx.plugin(pluginsIndex.getPlugin('runtime-tools')!, {
+        await ctxNoGate.plugin(toolsMod.Tools);
+        await ctxNoGate.plugin(sessionsMod.Sessions);
+        await ctxNoGate.plugin(pluginsIndex.getPlugin('runtime-tools')!, {
           fileTools: { requireWriteApproval: true },
         });
-        ctx.emit('ready', []);
+        ctxNoGate.emit('ready', []);
 
-        const session = ctx.sessions.create({ kind: 'front' });
+        const session = ctxNoGate.sessions.create({ kind: 'front' });
+        session.row.state = 'running';
+        const rowTarget = session.row as unknown as Record<string, unknown>;
+        rowTarget.workspace = 'proj';
+        rowTarget.botId = 'test-bot';
+
+        const okText = await ctxNoGate.fileTools.writeFile({
+          session,
+          path: 'unloaded-gate-allowed.txt',
+          content: 'allowed-without-gate',
+        });
+        assert.match(okText, /已写入 unloaded-gate-allowed\.txt/u);
+        assert.equal(fs.readFileSync(path.join(wsDir, 'unloaded-gate-allowed.txt'), 'utf8'), 'allowed-without-gate');
+      } finally {
+        await ctxNoGate.fiber.dispose();
+      }
+
+      //M 5b. 加载 security-gate 后，requireWriteApproval=true 必须走审批并在拒绝时阻断落盘（SEC-01）。
+      const ctxWithGate = new cordis.Context();
+      try {
+        await ctxWithGate.plugin(resourcesMod.Resources, {
+          dir: tmpDir,
+          configYaml: ['workspaces:', '  proj: ws_proj'].join('\n'),
+        });
+        await ctxWithGate.plugin(toolsMod.Tools);
+        await ctxWithGate.plugin(sessionsMod.Sessions);
+        await ctxWithGate.plugin(pluginsIndex.getPlugin('security-gate')!, { approval: { timeoutMs: 200 } });
+        await ctxWithGate.plugin(pluginsIndex.getPlugin('runtime-tools')!, {
+          fileTools: { requireWriteApproval: true },
+        });
+        ctxWithGate.emit('ready', []);
+
+        ctxWithGate.on('approval/requested', (record) => {
+          ctxWithGate.approval.decideApproval({
+            auth: { verified: true, isLocal: true, role: 'boss_admin', reason: 'token_verified' },
+            requestId: record.id,
+            approve: false,
+            note: '测试拒绝写入',
+          });
+        });
+
+        const session = ctxWithGate.sessions.create({ kind: 'front' });
         session.row.state = 'running';
         const rowTarget = session.row as unknown as Record<string, unknown>;
         rowTarget.workspace = 'proj';
         rowTarget.botId = 'test-bot';
 
         await assert.rejects(
-          () => ctx.fileTools.writeFile({ session, path: 'should-not-exist.txt', content: 'blocked' }),
+          () => ctxWithGate.fileTools.writeFile({ session, path: 'should-not-exist.txt', content: 'blocked' }),
           (caught: unknown) =>
-            caught instanceof security.SecurityError && caught.code === 'SEC-01' && caught.statusCode === 503,
+            caught instanceof security.SecurityError && caught.code === 'SEC-01' && caught.statusCode === 403,
         );
         assert.equal(fs.existsSync(path.join(wsDir, 'should-not-exist.txt')), false);
       } finally {
-        await ctx.fiber.dispose();
+        await ctxWithGate.fiber.dispose();
       }
     } finally {
       testTmp.removeTestTempDir(tmpDir);

@@ -3,6 +3,9 @@
  * 供 `runtime-tools` 等消费方以 `import type` 引用审批状态、模式、红线判定、工单结构与预审结论类型。
  */
 
+import type { Session } from '../Sessions.ts';
+import type { ToolCall } from '../Tools.ts';
+
 /** 低思考预审风险等级枚举。 */
 export type DecisionRiskLevel = 'low' | 'medium' | 'high';
 
@@ -62,4 +65,27 @@ export interface ApprovalRecordSnapshot {
   readonly createdAt: number;                  /** 工单创建毫秒时间戳 */
   readonly decidedAt: number | null;           /** 工单落定毫秒时间戳 */
   readonly expiresAt: number;                  /** 自动超时截止毫秒时间戳 */
+}
+
+/** 前置工具安全关口授权判定入参（遵循 `#783` 规范）。 */
+export interface ToolGateAuthorizeInput {
+  readonly session: Session;         /** 发起工具调用的会话实例 */
+  readonly call: ToolCall;           /** 待审查的工具调用载荷 */
+  readonly signal?: AbortSignal;     /** 可选外部中止控制信号 */
+}
+
+/** 前置工具安全关口授权判定结论。 */
+export interface ToolGateAuthorizeResult {
+  readonly approved: boolean;                        /** 是否允许执行目标工具 */
+  readonly note: string;                             /** 放行或拦截原因说明 */
+  readonly bypassed?: boolean;                       /** 是否因无策略或策略豁免直接放行 */
+  readonly redline?: ApprovalRedlineResult;          /** 可选 Layer-1 硬红线评估快照 */
+  readonly approval?: ApprovalRecordSnapshot;        /** 可选审批工单终态快照 */
+}
+
+/** 跨插件按需读取的 `securityGate` 前置关口服务最小纯类型接口（零跨插件值耦合）。 */
+export interface SecurityGateServiceLike {
+  authorizeToolCall(input: ToolGateAuthorizeInput): Promise<ToolGateAuthorizeResult>;    /** 执行前置安全审批裁决 */
+  consumeToolTicket(args: object): boolean;                                              /** 消费一次性关口放行凭证 */
+  hasApprovedTicket(args: object): boolean;                                              /** 检查是否持有放行凭证 */
 }

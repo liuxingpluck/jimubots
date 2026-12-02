@@ -37,7 +37,7 @@ export interface BuiltinPluginModule {
 const CANONICAL_PLUGINS = new Map<string, BuiltinPluginModule>([
   ['db', dbPlugin],                         /** L0 数据库连接与持久化基座插件 */
   ['auth', authPlugin],                     /** L1 多账号登录认证与会话隔离插件 */
-  ['security-gate', securityGatePlugin],    /** L1 安全审批统一闸门插件（decision + approval） */
+  ['security-gate', securityGatePlugin],    /** L1 前置安全审批统一闸门插件（decision + approval + securityGate） */
   ['programs', programsPlugin],             /** L1 外部托管程序生命周期管理插件 */
   ['runtime-tools', runtimeToolsPlugin],    /** L2 运行时工具统一插件（workspaces + file-tools + exec + media-gen + vision） */
   ['trace', tracePlugin],                   /** L2 全量内外事件 seq 快照与去重旁路插件 */
@@ -94,6 +94,7 @@ const SERVICE_TO_PLUGINS = new Map<string, readonly string[]>([
   ['auth', ['auth']],                     /** auth 服务 -> auth 多账号认证插件 */
   ['decision', ['security-gate']],        /** decision 服务 -> security-gate 统一安全闸门插件 */
   ['approval', ['security-gate']],        /** approval 服务 -> security-gate 统一安全闸门插件 */
+  ['securityGate', ['security-gate']],    /** securityGate 前置关口服务 -> security-gate 统一安全闸门插件 */
   ['programs', ['programs']],             /** programs 服务 -> programs 托管插件 */
   ['workspaces', ['runtime-tools']],      /** workspaces 服务 -> runtime-tools 统一运行时工具插件 */
   ['fileTools', ['runtime-tools']],       /** fileTools 服务 -> runtime-tools 统一运行时工具插件 */

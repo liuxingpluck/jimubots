@@ -9,9 +9,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as cordis from 'cordis';
 import type { Session } from '../../Sessions.ts';
+import type { SecurityGateServiceLike } from '../../types/SecurityGate.ts';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
-import type { ApprovalService } from '../security-gate/Approval.ts';
 import type { WorkspaceInfo } from './Workspaces.ts';
 
 declare module 'cordis' {
@@ -182,42 +182,6 @@ function resolveSessionWorkspace(
     throw new security.SecurityError('SEC-03', 404, `未登记的授权工作区：${workspaceName}`);
   }
   return workspaceInfo;
-}
-
-/**
- * 从会话行或扩展元数据提取关联机器人 ID（供审批记录归因）。
- * @param session 会话实例。
- * @returns 机器人 ID 文本（缺省返回 empty 字符串）。
- */
-function getSessionBotId(session: Session): string {
-  const rowRecord: unknown = session.row;
-  if (checks.isRecord(rowRecord) && typeof rowRecord.botId === 'string' && rowRecord.botId.trim().length > 0) {
-    return rowRecord.botId.trim();
-  }
-
-  const metaBotId = session.getMeta('botId');
-  if (typeof metaBotId === 'string' && metaBotId.trim().length > 0) return metaBotId.trim();
-
-  return '';
-}
-
-/**
- * 从会话行与 `turnPolicy` 推导触发者角色标识（`guest` 角色永不允许走 AI 自动审批放行）。
- * @param session 会话实例。
- * @returns 触发者角色字符串（guest / owner / undefined）。
- */
-function getSessionActorRole(session: Session): string | undefined {
-  if (session.row.kind === 'guest') return 'guest';
-
-  const turnPolicy = session.getMeta<unknown>('turnPolicy');
-  if (checks.isRecord(turnPolicy) && typeof turnPolicy.role === 'string' && turnPolicy.role.trim().length > 0) {
-    return turnPolicy.role.trim().toLowerCase();
-  }
-  const activeActorRole = session.getMeta<unknown>('activeActorRole');
-  if (typeof activeActorRole === 'string' && activeActorRole.trim().length > 0) {
-    return activeActorRole.trim().toLowerCase();
-  }
-  return undefined;
 }
 
 /**
@@ -408,11 +372,19 @@ export class FileToolsService extends cordis.Service {
   }
 
   /**
-   * 运行期切换写文件是否走 approval 审批关口（主要供测试与配置动态调整使用）。
+   * 运行期切换写文件是否走安全审批关口（主要供测试与配置动态调整使用）。
    * @param enabled 是否开启写文件审批。
    */
   setRequireWriteApproval(enabled: boolean): void {
     this.requireWriteApproval = enabled;
+  }
+
+  /**
+   * 查询当前是否开启了写文件前置审批要求（供前置 securityGate 策略读取）。
+   * @returns 开启写文件审批返回 true。
+   */
+  isRequireWriteApproval(): boolean {
+    return this.requireWriteApproval;
   }
 
   /**
@@ -638,11 +610,27 @@ export class FileToolsService extends cordis.Service {
 
   /**
    * 在授权工作区内安全写入文件（overwrite / append）：
-   * 严格执行 SEC-03 路径与符号链接防逃逸校验、可选 SEC-01 写审批关口、以及同目录临时文件原子重命名。
+   * 严格执行 SEC-03 路径与符号链接防逃逸校验、同目录临时文件原子重命名，
+   * 并按 `#429` 遵循可插拔前置关口：挂载 `security-gate` 时走关口审批，未挂载时完全放行。
    * @param input 单对象写文件入参。
    * @returns 写入成功摘要文本。
    */
   async writeFile(input: WriteFileInput): Promise<string> {
+    return this.writeFileInternal(input, false);
+  }
+
+  /**
+   * 内部写文件实现：区分经由 `Tools.execute`（已过 `session/before-tool`）与直调 `writeFile` 路径。
+   * @param input 写文件参数。
+   * @param viaToolGate 是否经由 `Tools.execute` 关口三触发。
+   * @param toolArgs 工具原始参数对象引用（用于核销一次性关口凭证）。
+   * @returns 写入成功摘要文本。
+   */
+  private async writeFileInternal(
+    input: WriteFileInput,
+    viaToolGate: boolean,
+    toolArgs?: object,
+  ): Promise<string> {
     const workspaceInfo = resolveSessionWorkspace(this.ctx, input.session, input.workspace);
     const candidatePath = input.path.trim();
     const writeMode = input.mode ?? 'overwrite';
@@ -657,26 +645,32 @@ export class FileToolsService extends cordis.Service {
 
     const resolvedTarget = resolveWriteTargetSafely(this.ctx, workspaceInfo, candidatePath);
 
-    //G 开启写审批策略时必须 fail-closed：approval 服务未挂载则拒绝写入，绝不静默放行（SEC-01）。
-    if (this.requireWriteApproval) {
-      const approvalService = this.getApprovalService();
-      if (approvalService === undefined) {
-        throw new security.SecurityError('SEC-01', 503, 'approval 审批服务未挂载，拒绝执行 write_file');
+    //M #429 可插拔前置关口：挂载 security-gate 时统一走关口凭证/授权（零双重弹窗）；未加载则完全放行。
+    const securityGate = this.getSecurityGateService();
+    if (securityGate !== undefined) {
+      if (viaToolGate && toolArgs !== undefined) {
+        if (!securityGate.consumeToolTicket(toolArgs)) {
+          throw new security.SecurityError('SEC-01', 403, 'write_file 未经 session/before-tool 安全闸门放行');
+        }
       }
-      const writeDetail =
-        `workspace=${workspaceInfo.name}\npath=${candidatePath}\nmode=${writeMode}\nbytes=${String(incomingBytes)}`;
-      const approvalDecision = await approvalService.requestApproval({
-        kind: 'write_file',
-        summary: `写入工作区文件：${candidatePath}`,
-        detail: writeDetail,
-        sessionId: input.session.row.id,
-        botId: getSessionBotId(input.session),
-        workspace: workspaceInfo.name,
-        actorRole: getSessionActorRole(input.session),
-        signal: input.signal,
-      });
-      if (!approvalDecision.approved) {
-        throw new security.SecurityError('SEC-01', 403, `写入文件未获审批通过：${approvalDecision.note}`);
+      if (!viaToolGate) {
+        const gateResult = await securityGate.authorizeToolCall({
+          session: input.session,
+          call: {
+            id: 'direct_write',
+            name: 'write_file',
+            arguments: {
+              workspace: workspaceInfo.name,
+              path: candidatePath,
+              content: input.content,
+              mode: writeMode,
+            },
+          },
+          signal: input.signal,
+        });
+        if (!gateResult.approved) {
+          throw new security.SecurityError('SEC-01', 403, gateResult.note);
+        }
       }
     }
 
@@ -856,7 +850,11 @@ export class FileToolsService extends cordis.Service {
         if (typeof args.mode === 'string') {
           mode = args.mode as WriteFileMode;
         }
-        return this.writeFile({ session, workspace, path: args.path, content: args.content, mode, signal });
+        return this.writeFileInternal(
+          { session, workspace, path: args.path, content: args.content, mode, signal },
+          true,
+          args,
+        );
       },
     });
   }
@@ -927,11 +925,11 @@ export class FileToolsService extends cordis.Service {
   }
 
   /**
-   * 安全获取可选挂载的 approval 审批服务实例（未挂载时返回 undefined）。
-   * @returns ApprovalService 实例或 undefined。
+   * 安全获取可选挂载的 securityGate 前置安全关口服务实例（未挂载时返回 undefined）。
+   * @returns SecurityGateServiceLike 实例或 undefined。
    */
-  private getApprovalService(): ApprovalService | undefined {
-    return this.ctx.get('approval');
+  private getSecurityGateService(): SecurityGateServiceLike | undefined {
+    return (this.ctx as unknown as { get(name: string): SecurityGateServiceLike | undefined }).get('securityGate');
   }
 }
 
