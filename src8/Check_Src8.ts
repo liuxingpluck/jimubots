@@ -11,6 +11,7 @@ import * as cordis from 'cordis';
 import * as contractMod from './Contract.ts';
 import * as mainMod from './Main.ts';
 import * as modelRunnerMod from './plugins/ModelRunner.ts';
+import * as stackLoggerMod from './plugins/StackLogger.ts';
 import * as resourcesMod from './Resources.ts';
 import * as sessionsMod from './Sessions.ts';
 import * as toolsMod from './Tools.ts';
@@ -88,10 +89,10 @@ function runStaticScans(
   errors: string[],
 ): void {
   const forbiddenWord = new RegExp(`\\b${'mo'}${'ck'}\\b`, 'iu');
-  const accessPattern = /\bctx\.(resources|tools|sessions|model)\.([A-Za-z_$][A-Za-z0-9_$]*)/gu;
+  const accessPattern = /\bctx\.(resources|tools|sessions|model|stackLogger)\.([A-Za-z_$][A-Za-z0-9_$]*)/gu;
   const emitPatterns = [
-    /\.(?:emit|serial|bail|parallel)\(\s*['"]((?:session\/|config\/)[^'"]+|ready)['"]/gu,
-    /dispatchFirst\(\s*[^,]+,\s*['"]((?:session\/|config\/)[^'"]+|ready)['"]/gu,
+    /\.(?:emit|serial|bail|parallel)\(\s*['"]((?:session\/|resources\/|app\/)[^'"]+)['"]/gu,
+    /dispatchFirst\(\s*[^,]+,\s*['"]((?:session\/|resources\/|app\/)[^'"]+)['"]/gu,
   ];
   for (const filePath of tsFiles) {
     const relPath = path.relative(SRC8_DIR, filePath).split(path.sep).join('/');
@@ -163,7 +164,7 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
   const app = await mainMod.createApp8({ configYaml: '' });
   try {
     const manifestNames = app.ctx.resources.listModuleManifests().map((item) => item.name);
-    for (const expectedName of ['resources', 'tools', 'sessions', 'model-runner', 'main']) {
+    for (const expectedName of ['resources', 'tools', 'sessions', 'model-runner', 'stack-logger', 'app']) {
       if (!manifestNames.includes(expectedName)) {
         errors.push(`[清单缺失] listModuleManifests 未包含模块 ${expectedName}`);
       }
@@ -219,7 +220,7 @@ export async function runChecks(): Promise<number> {
   const tsFiles = collectTsFiles(SRC8_DIR);
   const manifests: readonly ModuleManifest[] = [
     resourcesMod.Resources.manifest, toolsMod.Tools.manifest, sessionsMod.Sessions.manifest,
-    modelRunnerMod.ModelRunner.manifest, mainMod.APP_MANIFEST,
+    modelRunnerMod.ModelRunner.manifest, stackLoggerMod.StackLogger.manifest, mainMod.APP_MANIFEST,
   ];
   const serviceExports = new Map<string, ReadonlySet<string>>();
   for (const manifest of manifests) {
@@ -233,6 +234,7 @@ export async function runChecks(): Promise<number> {
     ['Tools.ts', new Set(toolsMod.Tools.manifest.emits.map((spec) => spec.event))],
     ['Sessions.ts', new Set(sessionsMod.Sessions.manifest.emits.map((spec) => spec.event))],
     ['plugins/ModelRunner.ts', new Set(modelRunnerMod.ModelRunner.manifest.emits.map((spec) => spec.event))],
+    ['plugins/StackLogger.ts', new Set(stackLoggerMod.StackLogger.manifest.emits.map((spec) => spec.event))],
     ['Main.ts', new Set(mainMod.APP_MANIFEST.emits.map((spec) => spec.event))],
   ]);
 

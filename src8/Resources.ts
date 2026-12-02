@@ -17,7 +17,7 @@ declare module 'cordis' {
     resources: Resources;  /** 资源骨架服务实例 */
   }
   interface Events {
-    'config/reloaded'(config: ConfigSnapshot): void;  /** 配置重载完成通知事件 */
+    'resources/config-reloaded'(config: ConfigSnapshot): void;  /** 配置重载完成通知事件 */
   }
 }
 
@@ -40,7 +40,7 @@ export class Resources extends cordis.Service {
     summary: '无损加载 config.yaml，提供配置解析、目录管理与模块/事件清单查询',  /** 模块核心职责 */
     inject: [],                                                                  /** 无前置依赖服务 */
     emits: [
-      { event: 'config/reloaded', mode: 'emit', description: '磁盘配置重载完成后广播最新配置快照' },
+      { event: 'resources/config-reloaded', mode: 'emit', description: '磁盘配置重载完成后广播最新配置快照' },
     ],                                                                           /** 发出事件清单 */
     listens: [],                                                                 /** 监听事件清单 */
     exports: [
@@ -98,7 +98,7 @@ export class Resources extends cordis.Service {
   reloadConfig(): ConfigSnapshot {
     const nextConfig = configParser.parseConfigYaml(fs.readFileSync(this.configPath, 'utf8'));
     this.config = nextConfig;
-    this.ctx.emit('config/reloaded', nextConfig);
+    this.ctx.emit('resources/config-reloaded', nextConfig);
     return nextConfig;
   }
 

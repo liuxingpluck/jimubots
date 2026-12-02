@@ -4,6 +4,7 @@
 import * as cordis from 'cordis';
 import * as contractMod from './Contract.ts';
 import * as modelRunnerPlugin from './plugins/ModelRunner.ts';
+import * as stackLoggerPlugin from './plugins/StackLogger.ts';
 import * as resourcesMod from './Resources.ts';
 import * as sessionsMod from './Sessions.ts';
 import * as toolsMod from './Tools.ts';
@@ -11,7 +12,7 @@ import type { ModuleManifest, PluginStatus } from './Types.ts';
 
 declare module 'cordis' {
   interface Events {
-    ready(argv: string[]): void;  /** 骨架与内置事件插件挂载完成后的开工通知 */
+    'app/ready'(argv: string[]): void;  /** 骨架与内置事件插件挂载完成后的开工通知 */
   }
 }
 
@@ -20,7 +21,7 @@ export interface CreateApp8Options {
   readonly dataDir?: string;                                /** 数据目录路径（默认 jimubotsData） */
   readonly configPath?: string;                             /** 显式指定 config.yaml 路径（可选） */
   readonly configYaml?: string;                             /** 内联 YAML 文本（测试用，优先于磁盘） */
-  readonly argv?: readonly string[];                        /** 透传给 ready 事件的命令行参数切片 */
+  readonly argv?: readonly string[];                        /** 透传给 app/ready 事件的命令行参数切片 */
   readonly extraPlugins?: readonly cordis.Plugin[];         /** 额外挂载的事件插件列表（可选） */
 }
 
@@ -30,14 +31,14 @@ export interface JimuApp8 {
   close(): Promise<void>;          /** 优雅释放所有插件与事件监听 */
 }
 
-/** 主入口模块自声明能力清单（声明 ready 广播事件）。 */
+/** 主入口模块自声明能力清单（声明 app/ready 广播事件）。 */
 export const APP_MANIFEST: ModuleManifest = {
-  name: 'main',                                            /** 模块唯一名称 */
-  summary: '装配 Cordis 4 骨架服务与内置插件，统一登记清单并在就绪后广播 ready',    /** 模块核心职责 */
-  inject: ['resources', 'tools', 'sessions', 'model'],     /** 装配依赖的核心服务集合 */
+  name: 'app',                                                                   /** 模块唯一名称 */
+  summary: '装配 Cordis 4 骨架服务与内置插件，统一登记清单并在就绪后广播 app/ready',  /** 模块核心职责 */
+  inject: ['resources', 'tools', 'sessions', 'model', 'stackLogger'],            /** 装配依赖的核心服务集合 */
   emits: [
-    { event: 'ready', mode: 'emit', description: '所有骨架服务与插件装配完毕后广播开工通知' },
-  ],                                                       /** 发出事件清单 */
+    { event: 'app/ready', mode: 'emit', description: '所有骨架服务与插件装配完毕后广播开工通知' },
+  ],                                                                             /** 发出事件清单 */
   listens: [],                                             /** 监听事件清单 */
   exports: [],                                             /** 应用入口非 Service，不暴露上下文服务成员 */
 };
@@ -71,6 +72,11 @@ export async function createApp8(options: CreateApp8Options = {}): Promise<JimuA
     const modelStatus: PluginStatus = { name: 'model-runner', state: 'ok', error: '' };
     ctx.resources.recordPluginStatus(modelStatus);
 
+    //M 挂载堆栈式缩进日志文档插件 StackLogger（自动记录全量事件并落盘对齐文档）。
+    await ctx.plugin(stackLoggerPlugin.StackLogger);
+    const loggerStatus: PluginStatus = { name: 'stack-logger', state: 'ok', error: '' };
+    ctx.resources.recordPluginStatus(loggerStatus);
+
     for (const extraPlugin of options.extraPlugins ?? []) {
       await ctx.plugin(extraPlugin);
     }
@@ -80,7 +86,7 @@ export async function createApp8(options: CreateApp8Options = {}): Promise<JimuA
     throw startupError;
   }
 
-  ctx.emit('ready', [...(options.argv ?? [])]);
+  ctx.emit('app/ready', [...(options.argv ?? [])]);
   return {
     ctx,  /** 已装配完成的 Cordis 4 容器实例 */
     /**
