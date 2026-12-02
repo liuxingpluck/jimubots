@@ -3,7 +3,6 @@
  */
 import * as cordis from 'cordis';
 import * as modelRunnerPlugin from './plugins/ModelRunner.ts';
-import * as stackLoggerPlugin from './plugins/StackLogger.ts';
 import * as resourcesMod from './Resources.ts';
 import * as sessionsMod from './Sessions.ts';
 import * as toolsMod from './Tools.ts';
@@ -34,7 +33,7 @@ export interface JimuApp8 {
 export const APP_MANIFEST: ModuleManifest = {
   name: 'app',                                                                   /** 模块唯一名称 */
   summary: '装配 Cordis 4 骨架服务与内置插件，统一登记清单并在就绪后广播 app/ready',  /** 模块核心职责 */
-  inject: ['resources', 'tools', 'sessions', 'model', 'stackLogger'],            /** 装配依赖的核心服务集合 */
+  inject: ['resources', 'tools', 'sessions', 'model'],                           /** 装配依赖的核心服务集合 */
   emits: [
     { event: 'app/ready', mode: 'emit', description: '所有骨架服务与插件装配完毕后广播开工通知' },
   ],                                                                             /** 发出事件清单 */
@@ -46,7 +45,7 @@ export const APP_MANIFEST: ModuleManifest = {
 export const DEFAULT_DATA_DIR = 'jimubotsData';
 
 /**
- * 装配 src8 纯净 Cordis 4 骨架（Resources / Tools / Sessions）与内置插件（ModelRunner / StackLogger），登记清单并广播 app/ready。
+ * 装配 src8 纯净 Cordis 4 骨架（Resources / Tools / Sessions）与 ModelRunner 插件，登记清单并广播 app/ready。
  * @param options 启动目录、配置文件路径与可选扩展插件参数。
  * @returns 已就绪的 JimuApp8 控制句柄。
  */
@@ -70,11 +69,6 @@ export async function createApp8(options: CreateApp8Options = {}): Promise<JimuA
     await ctx.plugin(modelRunnerPlugin.ModelRunner);
     const modelStatus: PluginStatus = { name: 'model-runner', state: 'ok', error: '' };
     ctx.resources.recordPluginStatus(modelStatus);
-
-    //M 挂载堆栈式缩进日志文档插件 StackLogger（自动记录全量事件并落盘对齐文档）。
-    await ctx.plugin(stackLoggerPlugin.StackLogger);
-    const loggerStatus: PluginStatus = { name: 'stack-logger', state: 'ok', error: '' };
-    ctx.resources.recordPluginStatus(loggerStatus);
 
     for (const extraPlugin of options.extraPlugins ?? []) {
       await ctx.plugin(extraPlugin);

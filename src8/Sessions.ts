@@ -2,13 +2,13 @@
  * src8 会话骨架服务（Cordis Service: sessions）：
  * 管理会话状态机与模型/工具三段式循环，严格区分 serial（前置/后置关口）、first（call-model 收口）与 emit（纯通知）。
  */
-import * as crypto from 'node:crypto';
 import * as cordis from 'cordis';
 import type { ToolDone } from './Tools.ts';
 import type {
   CreateSessionOptions, ModelAnswer, ModuleManifest, SessionMessage,
   SessionRow, SessionState, ToolCall, ToolSummary,
 } from './Types.ts';
+import * as recordUtils from './utils/RecordUtils.ts';
 import * as sessionUtils from './utils/SessionUtils.ts';
 
 declare module 'cordis' {
@@ -291,7 +291,7 @@ export class Sessions extends cordis.Service {
    * @returns 创建或复用的 Session 实例。
    */
   create(options?: CreateSessionOptions): Session {
-    const sessionId = options?.id ?? `ses_${crypto.randomBytes(4).toString('hex')}`;
+    const sessionId = options?.id ?? recordUtils.generateId20();
     const existing = this.sessionRecords.get(sessionId);
     //M 命中已有会话时按需覆盖模型并刷新 LRU 顺位，避免重复创建同 ID 会话。
     if (existing !== undefined) {

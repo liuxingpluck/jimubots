@@ -27,10 +27,13 @@
    - 统一通过 `src8/Check_Src8.ts`（`node src8/Check_Src8.ts` / `bun src8/Check_Src8.ts`）做静态 + 轻量契约校验：零 `mock` 引用、全量 `manifest` 合法性、静态 `ctx.<serviceKey>.<member>` 白名单覆盖以及静态事件发出与 `manifest.emits` 对账。
 5. **渠道命名规范**：所有外部渠道插件统一 `ch_` 前缀（如 `ch_web_api`、`ch_feishu`、`ch_peer_node`）。
 6. **配置无损兼容**：`Resources` 直接只读加载现有 `config.yaml`，绝不删改未使用的字段（原样保留在 `config.raw`）。
-7. **并发与存储原则**：
+7. **并发与存储原则（含 20 位时间有序 ID 硬规矩）**：
+   - **全部会话 ID / 消息 ID 强制 20 位时间有序格式**：`YYYYMMDDHHmmssSSS`（17 位本地年月日时分秒毫秒）+ 3 位随机数字 = 20 位（统一调用 `src8/utils/RecordUtils.ts::generateId20()`，禁止 `ses_<hex>` 乱序前缀）；
    - `store` 插件只管按 20 位时间递增 ID 落盘 + 提供查最近 100 条历史的 Tool；
    - 1 秒内连发防抖合并，跨秒新消息并发直跑不互相排队阻塞；
    - 不建独立 `SessionQueue` 与独立 `SubSessions` 子系统。
+8. **调用堆栈文档外置（零运行时侵入）**：
+   - 调用堆栈追踪文档（`src8/FLOW.md`）由代码分析直接生成与同步维护，采用空格缩进与列对齐格式，**不侵入运行时框架**（不在 `Main.ts` 里强挂日志插件、不往日志里堆砌 `exports` / `manifests` 噪音）。
 
 ## 二、铁律禁区（违反即返工）
 1. **禁止任何 `mock` 代码**：`src8/` 内不允许出现 `mock/echo` 或假回复兜底代码；缺配置或无模型插件直接明确报错。
@@ -46,6 +49,6 @@
 ## 三、关联参考文档索引
 - `src8/tsconfig.json`：独立 TS 工程配置（`node` + `bun` 类型，不污染线上 `src/`）
 - `src8/Check_Src8.ts`：静态规范与事件契约自检门禁（支持 `node` 与 `bun` 双运行时直跑）
-- `src8/plugins/StackLogger.ts`：堆栈式缩进日志文档插件（自动输出至 `<dataDir>/logs/src8-stack-latest.md`）
+- `src8/FLOW.md`：代码分析直出的空格缩进调用堆栈文档（零运行时侵入）
 - `.vscode/launch.json`：单套 F5 断点调试入口（直进 `src8/Cli.ts`，已 `.gitignore`）
 - `docs/协作/claude_opus_132_src8_erp_event_blueprint_20261202.md`：Opus 5.5 对 `src8/` 的 6 处 P0 审查与演进参考

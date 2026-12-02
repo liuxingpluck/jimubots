@@ -89,18 +89,14 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
     const session = app.ctx.sessions.create({ model: activeModel });
     const botLabel = selectedBot?.name ?? 'default';
-    const manifestCount = String(app.ctx.resources.listModuleManifests().length);
     console.log(
-      `[src8] 已加载 ${app.ctx.resources.configPath} | bot=${botLabel} | model=${activeModel}`
-        + ` | providers=${String(Object.keys(app.ctx.resources.config.providers).length)}`
-        + ` | manifests=${manifestCount}`
-        + ` | plugins=${app.ctx.resources.listOnlinePlugins().map((p) => p.name).join(',')}`,
+      `[src8] 已加载 ${app.ctx.resources.configPath} | id=${session.row.id} | bot=${botLabel}`
+        + ` | model=${activeModel} | providers=${String(Object.keys(app.ctx.resources.config.providers).length)}`,
     );
 
     session.send(options.message);
     const row = await session.run();
     console.log(row.reply);
-    console.log(`[src8] 堆栈日志文档：${app.ctx.stackLogger.getLogPath()}`);
     if (row.state === 'done') return 0;
 
     return 1;

@@ -1,6 +1,7 @@
 /**
- * src8 通用对象、字符串、数组与错误摘要底层工具集。
+ * src8 通用对象、字符串、数组、20 位时间 ID 与错误摘要底层工具集。
  */
+import * as crypto from 'node:crypto';
 
 /** 防止原型链污染的保留键名集合。 */
 export const RESERVED_PROTO_KEYS = new Set<string>([
@@ -8,6 +9,23 @@ export const RESERVED_PROTO_KEYS = new Set<string>([
   'constructor',    /** 阻止覆盖构造函数引用 */
   'prototype',      /** 阻止污染对象原型属性 */
 ]);
+
+/**
+ * 生成 20 位按时间有序的唯一编号：17 位本地年月日时分秒毫秒（YYYYMMDDHHmmssSSS）+ 3 位随机数字。
+ * @param now 可选基准时间对象（默认当前时间）。
+ * @returns 20 位纯数字唯一 ID（如 20261203005812345829）。
+ */
+export function generateId20(now: Date = new Date()): string {
+  const yyyy = String(now.getFullYear());
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mi = String(now.getMinutes()).padStart(2, '0');
+  const ss = String(now.getSeconds()).padStart(2, '0');
+  const ms = String(now.getMilliseconds()).padStart(3, '0');
+  const rand3 = String(crypto.randomInt(0, 1000)).padStart(3, '0');  //M 3 位加密随机补齐到 20 位
+  return `${yyyy}${mm}${dd}${hh}${mi}${ss}${ms}${rand3}`;
+}
 
 /**
  * 判断未知值是否为普通键值对象（排除 null 与数组）。
