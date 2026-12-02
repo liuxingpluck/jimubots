@@ -1,6 +1,8 @@
 /**
- * src8 核心公共类型定义：供骨架服务（Resources / Tools / Sessions）与事件插件共享。
+ * src8 核心公共类型与跨模块契约定义（唯一类型真源）：
+ * 供 Bus.ts、骨架服务（Resources / Tools / Sessions）、插件与工具集经 JSDoc 共享。
  */
+import type * as cordis from 'cordis';
 
 /** 会话生命周期运行状态（空闲 / 运行中 / 已完成 / 已停止 / 异常失败）。 */
 export type SessionState = 'idle' | 'running' | 'done' | 'stopped' | 'failed';
@@ -44,7 +46,7 @@ export interface ModelAnswer {
 
 /** 供各插件自由扩展会话元数据的键值容器。 */
 export interface SessionMeta {
-  [key: string]: unknown;  /** 插件自定义扩展键值对 */
+  [key: string]: unknown;    /** 插件自定义扩展键值对 */
 }
 
 /** 单场会话的核心状态行快照。 */
@@ -69,7 +71,7 @@ export interface SessionSeed {
 
 /** 创建新会话或从历史种子恢复会话的可选参数。 */
 export interface CreateSessionOptions {
-  readonly id?: string;                         /** 指定会话 ID（省略则随机生成） */
+  readonly id?: string;                         /** 指定会话 ID（省略则生成 20 位时间有序 ID） */
   readonly kind?: string;                       /** 会话类型（默认 front） */
   readonly model?: string;                      /** 覆盖使用的模型标识 */
   readonly meta?: Record<string, unknown>;      /** 初始插件扩展元数据 */
@@ -136,9 +138,9 @@ export type EventDispatchMode = 'serial' | 'first' | 'emit';
 
 /** 模块发出事件的能力声明项。 */
 export interface EventEmitSpec {
-  readonly event: string;             /** 发出的 Cordis 事件名称 */
-  readonly mode: EventDispatchMode;   /** 事件投递语义（serial / first / emit） */
-  readonly description: string;       /** 事件触发时机与职责说明 */
+  readonly event: string;              /** 发出的 Cordis 事件名称 */
+  readonly mode: EventDispatchMode;    /** 事件投递语义（serial / first / emit） */
+  readonly description: string;        /** 事件触发时机与职责说明 */
 }
 
 /** 模块监听事件的能力声明项。 */
@@ -157,11 +159,242 @@ export interface ServiceExportSpec {
 
 /** 每个 src8 模块必须自声明的能力清单（声明依赖、发出的事件、监听的事件与对外白名单）。 */
 export interface ModuleManifest {
-  readonly name: string;                           /** 模块唯一名称 */
-  readonly serviceKey?: string;                    /** 挂载到 Cordis 上下文的服务键名 */
-  readonly summary: string;                        /** 模块一句话核心职责说明 */
-  readonly inject: readonly string[];              /** 依赖的前置服务键名列表 */
-  readonly emits: readonly EventEmitSpec[];        /** 本模块会发出的事件及投递语义清单 */
-  readonly listens: readonly EventListenSpec[];    /** 本模块监听的事件与响应方法清单 */
-  readonly exports: readonly ServiceExportSpec[];  /** 允许外部模块调用的服务成员白名单 */
+  readonly name: string;                             /** 模块唯一名称 */
+  readonly serviceKey?: string;                      /** 挂载到 Cordis 上下文的服务键名 */
+  readonly summary: string;                          /** 模块一句话核心职责说明 */
+  readonly inject: readonly string[];                /** 依赖的前置服务键名列表 */
+  readonly emits: readonly EventEmitSpec[];          /** 本模块会发出的事件及投递语义清单 */
+  readonly listens: readonly EventListenSpec[];      /** 本模块监听的事件与响应方法清单 */
+  readonly exports: readonly ServiceExportSpec[];    /** 允许外部模块调用的服务成员白名单 */
+}
+
+/** 单场会话对外暴露的运行接口契约。 */
+export interface SessionInstance {
+  readonly row: SessionRow;                           /** 当前会话状态行快照 */
+  readonly messages: SessionMessage[];                /** 会话内存消息历史 */
+  send(text: string): void;                           /** 追加用户消息并广播通知 */
+  stop(reason: string): void;                         /** 主动喊停本轮会话 */
+  读取扩展数据<T = unknown>(key: string): T | undefined;    /** 读取扩展数据（建议英文：getExtraData） */
+  写入扩展数据(key: string, value: unknown): void;          /** 写入扩展数据（建议英文：setExtraData） */
+  run(): Promise<SessionRow>;                         /** 推进会话主循环直到收工或终止 */
+}
+
+/** 模型调用三段式（before-model / call-model / after-model）流转的对话请求载荷。 */
+export interface ChatRequest {
+  readonly session: SessionInstance;       /** 当前关联的会话实例 */
+  readonly model: string;                  /** 目标模型标识（如 provider/model） */
+  readonly system: string[];               /** 注入的系统提示词列表 */
+  readonly tools: ToolSummary[];           /** 本轮可用的工具 Schema 清单 */
+  readonly messages: SessionMessage[];     /** 本轮发送给模型的消息历史 */
+  readonly signal: AbortSignal;            /** 本轮运行的中止控制信号 */
+  stop?: string;                           /** 非空时由关口拦停整轮会话的原因 */
+  answer?: ModelAnswer;                    /** 模型 Service 在 session/call-model 阶段回写的结构化回复 */
+}
+
+/** 关口二（session/after-model）审查阶段的对话请求载荷（已保证填充 answer）。 */
+export interface AnsweredRequest extends ChatRequest {
+  answer: ModelAnswer;    /** 执行阶段（session/call-model）已回写确认的模型回复结果 */
+}
+
+/** 单个已注册工具的元数据、入参 Schema 与执行回调契约。 */
+export interface ToolSpec {
+  readonly name: string;                                                       /** 工具唯一名称 */
+  readonly description: string;                                                /** 工具功能说明（透传给模型） */
+  readonly parameters?: Record<string, unknown>;                               /** 工具入参 JSON Schema */
+  readonly requiredParams?: readonly string[];                                 /** 必填参数名称列表 */
+  readonly sessionKinds: readonly string[];                                    /** 允许调用该工具的会话类型列表 */
+  /** 工具执行回调函数 */
+  run(args: Record<string, unknown>, session: SessionInstance, signal: AbortSignal): Promise<string> | string;
+}
+
+/** 关口三（session/before-tool）传递给插件的拦截审查载荷。 */
+export interface ToolGate {
+  readonly session: SessionInstance;    /** 发起工具调用的会话实例 */
+  readonly call: ToolCall;              /** 待审查的工具调用载荷 */
+  stop?: string;                        /** 写入非空原因以喊停整轮会话 */
+  deny?: string;                        /** 写入非空原因以仅拦截本次工具调用 */
+}
+
+/** 关口四（session/after-tool）传递给插件的工具执行结果审查载荷。 */
+export interface ToolDone {
+  readonly session: SessionInstance;    /** 发起工具调用的会话实例 */
+  readonly call: ToolCall;              /** 已执行的工具调用载荷 */
+  stop?: string;                        /** 写入非空原因以喊停整轮会话 */
+  outcome: ToolOutcome;                 /** 工具执行产出结果（允许关口四改写） */
+}
+
+/** EventTrace 可选独立旁听插件配置项。 */
+export interface EventTraceConfig {
+  readonly filePath?: string;                                        /** 可选 JSONL 落盘路径 */
+  readonly silentConsole?: boolean;                                  /** 为 true 时静默终端输出 */
+  readonly onRecord?: (line: string, eventName: string) => void;     /** 可选测试观察回调 */
+}
+
+/** 可选扩展插件挂载描述项。 */
+export interface ExtraPluginSpec {
+  readonly plugin: cordis.Plugin<unknown>;    /** Cordis 插件构造函数或应用函数 */
+  readonly config?: unknown;                  /** 传递给插件的可选初始化配置 */
+  readonly manifest: ModuleManifest;          /** 插件自声明能力清单 */
+  readonly reason: string;                    /** 挂载该扩展插件的业务理由 */
+}
+
+/** src8 应用装配可选参数。 */
+export interface CreateApp8Options {
+  readonly dataDir?: string;                                             /** 数据目录路径（默认 jimubotsData） */
+  readonly configPath?: string;                                          /** 显式指定 config.yaml 路径（可选） */
+  readonly configYaml?: string;                                          /** 内联 YAML 文本（测试用，优先于磁盘） */
+  readonly argv?: readonly string[];                                     /** 透传给 app/ready 事件的命令行参数切片 */
+  readonly logDir?: string;                                              /** 日志目录路径（传空串禁用写盘） */
+  readonly consoleLog?: boolean;                                         /** 是否在控制台输出总线竖线日志 */
+  readonly enableLog?: boolean;                                          /** 是否启用总线日志总开关 */
+  readonly onLog?: (line: string) => void;                               /** 可选总线日志行观察回调（测试用） */
+  readonly traceEvents?: boolean;                                        /** 为 true 时挂载可选 EventTrace 旁听插件 */
+  readonly traceFile?: string;                                           /** 可选 EventTrace JSONL 落盘文件路径 */
+  readonly traceSilent?: boolean;                                        /** 为 true 时 EventTrace 不打印终端 */
+  readonly onTraceRecord?: (line: string, eventName: string) => void;    /** 可选 EventTrace 观察回调 */
+  readonly extraPlugins?: readonly ExtraPluginSpec[];                    /** 额外挂载的事件插件列表（可选） */
+}
+
+/** 解析后的 CLI 启动参数。 */
+export interface CliOptions {
+  readonly dataDir: string;        /** 数据目录路径（默认 jimubotsData） */
+  readonly configPath?: string;    /** 可选显式 config.yaml 路径 */
+  readonly botId?: string;         /** 指定使用的机器人 ID 或名称 */
+  readonly model?: string;         /** 可选覆盖使用的模型标识（provider/model） */
+  readonly message: string;        /** 待发送的对话文本 */
+}
+
+/** Resources 对外暴露的服务接口（与 manifest.exports 严格一致）。 */
+export interface ResourcesApi {
+  readonly root: string;                                               /** 数据根目录绝对路径 */
+  readonly configPath: string;                                         /** config.yaml 完整磁盘路径 */
+  readonly config: ConfigSnapshot;                                     /** 当前只读加载的配置快照 */
+  readonly pluginStatus: readonly PluginStatus[];                      /** 已挂载插件状态表 */
+  readonly eventBindings: readonly EventBinding[];                     /** 事件与响应函数实时登记表 */
+  readonly moduleManifests: readonly ModuleManifest[];                 /** 已挂载模块自声明清单表 */
+  reloadConfig(): ConfigSnapshot;                                      /** 重载磁盘 config.yaml 并广播通知 */
+  resolveModel(fullModel: string): ResolvedModelTarget | undefined;    /** 解析供应商与纯模型名 */
+  pickBot(botId?: string): BotConfig | undefined;                      /** 按 ID 或名称定位机器人 */
+  recordPluginStatus(status: PluginStatus): void;                      /** 登记插件在线或失败状态 */
+  recordModuleManifest(manifest: ModuleManifest): boolean;             /** 登记模块自声明清单 */
+  listModuleManifests(): readonly ModuleManifest[];                    /** 查询全部模块自声明清单 */
+  recordEventBinding(binding: EventBinding): void;                     /** 登记事件响应绑定记录 */
+  listEventBindings(eventName?: string): readonly EventBinding[];      /** 查询事件响应绑定清单 */
+  listOnlinePlugins(): readonly PluginStatus[];                        /** 查询在线插件状态列表 */
+  getRuntimeDir(subDir: string): string;                               /** 校验并创建运行时子目录 */
+}
+
+/** Tools 对外暴露的服务接口（与 manifest.exports 严格一致）。 */
+export interface ToolsApi {
+  register(toolSpec: ToolSpec): void;                 /** 登记工具定义 */
+  listForKind(sessionKind: string): ToolSummary[];    /** 按会话类型列出工具摘要 */
+  /** 经关口三审查后安全执行工具调用 */
+  execute(toolCall: ToolCall, session: SessionInstance, abortSignal: AbortSignal): Promise<ToolOutcome>;
+}
+
+/** Sessions 对外暴露的服务接口（与 manifest.exports 严格一致）。 */
+export interface SessionsApi {
+  create(options?: CreateSessionOptions): SessionInstance;    /** 创建或复用内存会话实例 */
+  get(sessionId: string): SessionInstance | undefined;        /** 按会话 ID 获取会话实例 */
+  list(): SessionRow[];                                       /** 列出全部会话状态行快照 */
+}
+
+/** ModelRunner 对外暴露的服务接口（纯事件驱动，无外部可调成员）。 */
+export type ModelRunnerApi = Record<never, never>;
+
+/** EventTrace 对外暴露的服务接口（仅暴露已订阅事件只读列表）。 */
+export interface EventTraceApi {
+  readonly events: readonly string[];    /** 当前已挂载旁听的全部事件名列表 */
+}
+
+/** 总线强类型服务键名到服务接口的映射表。 */
+export interface BusServiceMap {
+  readonly resources: ResourcesApi;      /** 资源骨架服务 */
+  readonly tools: ToolsApi;              /** 工具骨架服务 */
+  readonly sessions: SessionsApi;        /** 会话骨架服务 */
+  readonly model: ModelRunnerApi;        /** 模型运行服务 */
+  readonly trace: EventTraceApi;         /** 可选事件追踪服务 */
+}
+
+/** 总线强类型服务键名联合类型。 */
+export type ServiceKey = keyof BusServiceMap;
+
+/** app/ready 事件载荷。 */
+export interface AppReadyPayload {
+  readonly argv: readonly string[];    /** 透传的命令行参数切片 */
+}
+
+/** session/new-message 事件载荷。 */
+export interface SessionNewMessagePayload {
+  readonly session: SessionInstance;    /** 所属会话实例 */
+  readonly message: SessionMessage;     /** 新增的结构化消息 */
+}
+
+/** session/change 事件载荷。 */
+export interface SessionChangePayload {
+  readonly session: SessionInstance;      /** 所属会话实例 */
+  readonly prevState: SessionState;       /** 迁移前的会话状态 */
+}
+
+/** 单条事件契约定义辅助类型。 */
+export type BusEventDef<M extends EventDispatchMode, P, R> = {
+  readonly mode: M;       /** 事件投递语义 */
+  readonly payload: P;    /** 事件载荷类型 */
+  readonly result: R;     /** 监听函数返回值类型 */
+};
+
+/** 总线强类型事件契约表（锁死事件名、投递语义、载荷类型与返回值类型）。 */
+export interface BusEventMap {
+  'app/ready': BusEventDef<'emit', AppReadyPayload, void>;                                              /** 开工通知 */
+  'resources/config-reloaded': BusEventDef<'emit', ConfigSnapshot, void>;                               /** 配置重载 */
+  'session/before-model': BusEventDef<'serial', ChatRequest, void | Promise<void>>;                     /** 关口一 */
+  'session/call-model': BusEventDef<'first', ChatRequest, boolean | void | Promise<boolean | void>>;    /** 模型调用 */
+  'session/after-model': BusEventDef<'serial', AnsweredRequest, void | Promise<void>>;                  /** 关口二 */
+  'session/before-tool': BusEventDef<'serial', ToolGate, void | Promise<void>>;                         /** 关口三 */
+  'session/after-tool': BusEventDef<'serial', ToolDone, void | Promise<void>>;                          /** 关口四 */
+  'session/new-message': BusEventDef<'emit', SessionNewMessagePayload, void>;                           /** 新增消息 */
+  'session/change': BusEventDef<'emit', SessionChangePayload, void>;                                    /** 状态迁移 */
+}
+
+/** 总线强类型事件名称联合类型。 */
+export type BusEventName = keyof BusEventMap;
+
+/** 从指定服务接口提取所有可调用方法键名（排除只读属性）。 */
+export type ServiceFnKey<P extends ServiceKey> = {
+  [K in keyof BusServiceMap[P]]: BusServiceMap[P][K] extends (...args: never[]) => unknown ? K : never;
+}[keyof BusServiceMap[P]] & string;
+
+/** 从指定服务接口提取所有只读属性键名（排除可调用方法）。 */
+export type ServiceValKey<P extends ServiceKey> = {
+  [K in keyof BusServiceMap[P]]: BusServiceMap[P][K] extends (...args: never[]) => unknown ? never : K;
+}[keyof BusServiceMap[P]] & string;
+
+/** 提取指定服务方法的真实函数签名。 */
+export type ServiceMethod<P extends ServiceKey, K extends ServiceFnKey<P>> =
+  BusServiceMap[P][K] extends (...args: infer A) => infer R ? (...args: A) => R : never;
+
+/** 按事件投递语义筛选对应的强类型事件名称联合类型。 */
+export type EventNamesByMode<M extends EventDispatchMode> = {
+  [E in BusEventName]: BusEventMap[E]['mode'] extends M ? E : never;
+}[BusEventName];
+
+declare module 'cordis' {
+  interface Context {
+    resources: ResourcesApi;      /** 资源骨架服务实例 */
+    tools: ToolsApi;              /** 工具骨架服务实例 */
+    sessions: SessionsApi;        /** 会话骨架服务实例 */
+    model: ModelRunnerApi;        /** 模型运行服务实例 */
+    trace: EventTraceApi;         /** 可选事件追踪旁听服务实例 */
+  }
+  interface Events {
+    'app/ready'(payload: AppReadyPayload): void;                                              /** 开工通知 */
+    'resources/config-reloaded'(payload: ConfigSnapshot): void;                               /** 配置重载通知 */
+    'session/before-model'(payload: ChatRequest): void | Promise<void>;                       /** 关口一 */
+    'session/call-model'(payload: ChatRequest): boolean | void | Promise<boolean | void>;     /** 模型执行 */
+    'session/after-model'(payload: AnsweredRequest): void | Promise<void>;                    /** 关口二 */
+    'session/before-tool'(payload: ToolGate): void | Promise<void>;                           /** 关口三 */
+    'session/after-tool'(payload: ToolDone): void | Promise<void>;                            /** 关口四 */
+    'session/new-message'(payload: SessionNewMessagePayload): void;                           /** 新增消息通知 */
+    'session/change'(payload: SessionChangePayload): void;                                    /** 状态变更通知 */
+  }
 }

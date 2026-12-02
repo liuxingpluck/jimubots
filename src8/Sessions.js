@@ -1,0 +1,372 @@
+// @ts-check
+/**
+ * src8 会话骨架服务（Cordis Service: sessions）：
+ * 管理会话状态机与模型/工具三段式循环，全部跨模块调用与事件派发经 Bus 强类型门面执行。
+ */
+import * as cordis from 'cordis';
+import * as recordUtils from './utils/RecordUtils.js';
+import * as sessionUtils from './utils/SessionUtils.js';
+
+/** 单场会话防极端死循环的安全兜底上限。 */
+const MAX_LOOP_STEPS = 9999;
+
+/** 默认内存中保留的最近会话上限。 */
+const DEFAULT_MAX_CACHED_SESSIONS = 200;
+
+/**
+ * @typedef {import('./Types.ts').SessionInstance} SessionInstance
+ */
+
+/**
+ * 单场会话实例：持有消息历史与推进主循环。
+ * @implements {SessionInstance}
+ */
+export class Session {
+  /**
+   * 构造单场会话实例（由 Sessions.create 统一创建与缓存）。
+   * @param {import('./Bus.ts').Bus} bus 总线显式门面实例。
+   * @param {import('./Types.ts').SessionRow} row 初始或恢复的会话状态行。
+   */
+  constructor(bus, row) {
+    /** @readonly @type {import('./Types.ts').SessionRow} */
+    this.row = row;
+    /** @readonly @type {import('./Types.ts').SessionMessage[]} */
+    this.messages = [];
+    /** @private @readonly @type {import('./Bus.ts').Bus} */
+    this.bus = bus;
+    /** @private @type {AbortController | undefined} */
+    this.abortController = undefined;
+  }
+
+  /**
+   * 追加一条用户消息并广播 session/new-message 通知。
+   * @param {string} text 用户输入消息文本。
+   */
+  send(text) {
+    this.追加消息({ role: 'user', text, timestamp: Date.now() });
+  }
+
+  /**
+   * 外部或关口主动喊停本轮会话：中止进行中的异步请求并切为 stopped。
+   * @param {string} reason 终止原因说明。
+   */
+  stop(reason) {
+    if (this.abortController !== undefined) { this.abortController.abort(); }
+    this.row.reply = reason;
+    this.切换状态('stopped');
+  }
+
+  /**
+   * 读取插件写入 session.row.meta 的自定义扩展字段。
+   * 建议英文：getExtraData
+   * @template [T=unknown]
+   * @param {string} key 扩展数据键名。
+   * @returns {T | undefined} 扩展数据值；不存在返回 undefined。
+   */
+  读取扩展数据(key) {
+    if (!Object.hasOwn(this.row.meta, key)) return undefined;
+
+    return /** @type {T} */ (this.row.meta[key]);
+  }
+
+  /**
+   * 向 session.row.meta 写入插件自定义扩展键值对（禁止原型污染保留键）。
+   * 建议英文：setExtraData
+   * @param {string} key 扩展数据键名。
+   * @param {unknown} value 可序列化的扩展数据。
+   */
+  写入扩展数据(key, value) {
+    //G 拒绝写入原型污染保留键，确保会话扩展字典安全。
+    if (recordUtils.RESERVED_PROTO_KEYS.has(key)) {
+      throw new Error(`非法会话扩展键名：${key}`);
+    }
+    this.row.meta[key] = value;
+  }
+
+  /**
+   * 推进会话主循环直到产回复、被关口喊停、达兜底上限或异常收敛为 failed。
+   * @returns {Promise<import('./Types.ts').SessionRow>} 推进完成后的最终会话状态行快照。
+   */
+  async run() {
+    //G 防止同一会话实例并发重入主循环。
+    if (this.row.state === 'running') return this.row;
+
+    this.abortController = new AbortController();
+    const abortSignal = this.abortController.signal;  //M 本轮运行中止信号
+    this.切换状态('running');
+
+    try {
+      for (let step = 0; step < MAX_LOOP_STEPS; step += 1) {
+        const stepOutcome = await this.runOneStep(abortSignal);
+        if (stepOutcome === 'halt') return this.row;
+      }
+      this.row.reply = '停止：达到最大循环步数上限';
+      this.切换状态('stopped');
+      return this.row;
+    } catch (loopError) {
+      //G 捕获主循环未预料异常并收敛为 failed 状态，避免未处理拒绝拖垮进程。
+      this.row.reply = recordUtils.getErrorMessage(loopError);
+      this.切换状态('failed');
+      return this.row;
+    }
+  }
+
+  /**
+   * 执行单步模型推理循环：依次经过 before-model（前置）、call-model（执行）与 after-model（后置），按需分派工具。
+   * @private
+   * @param {AbortSignal} abortSignal 本轮运行的中止控制信号。
+   * @returns {Promise<'continue' | 'halt'>} `'continue'` 继续下一步，`'halt'` 本轮终止。
+   */
+  async runOneStep(abortSignal) {
+    if (this.row.state !== 'running' || abortSignal.aborted) return 'halt';
+
+    this.row.steps += 1;
+    const tools = this.bus.callFn({
+      from: 'sessions',
+      plugin: 'tools',
+      fn: 'listForKind',
+      args: [this.row.kind],
+      reason: '读取当前会话类型可见的工具定义清单',
+    });
+    /** @type {import('./Types.ts').ChatRequest} */
+    const chatRequest = {
+      session: this,                    /** 当前关联的会话实例 */
+      model: this.row.model,            /** 本轮使用的模型标识 */
+      system: [],                       /** 待插件注入的系统提示词数组 */
+      tools,                            /** 当前会话类型可见的工具清单 */
+      messages: [...this.messages],     /** 截至本步的历史消息拷贝 */
+      signal: abortSignal,              /** 本轮运行的中止控制信号 */
+    };
+
+    //M 阶段一（前置关口）：仅询问各插件是否要改写提示词/上下文或拦停，绝不在此调模型。
+    await this.bus.emit({
+      from: 'sessions',
+      event: 'session/before-model',
+      mode: 'serial',
+      payload: chatRequest,
+      reason: '关口一：模型调用前注入提示词、改写上下文或拦停',
+    });
+    if (chatRequest.stop !== undefined) {
+      this.stop(chatRequest.stop);
+      return 'halt';
+    }
+
+    //M 阶段二（模型执行）：以 first 语义触发 session/call-model，首个回写并收口的模型服务立即结束。
+    await this.bus.emit({
+      from: 'sessions',
+      event: 'session/call-model',
+      mode: 'first',
+      payload: chatRequest,
+      reason: '执行阶段：派发首个模型运行服务回写 answer 并收口',
+    });
+    if (chatRequest.stop !== undefined) {
+      this.stop(chatRequest.stop);
+      return 'halt';
+    }
+    //G 无任何模型服务回写 answer 时显式收敛为 failed（严禁假回复兜底）。
+    if (chatRequest.answer === undefined) {
+      this.row.reply = '失败：未挂载响应 session/call-model 的模型服务';
+      this.切换状态('failed');
+      return 'halt';
+    }
+
+    //M 阶段三（后置关口）：模型返回后允许各插件审查、改写或拦停。
+    /** @type {import('./Types.ts').AnsweredRequest} */
+    const answeredRequest = { ...chatRequest, answer: chatRequest.answer };
+    await this.bus.emit({
+      from: 'sessions',
+      event: 'session/after-model',
+      mode: 'serial',
+      payload: answeredRequest,
+      reason: '关口二：模型返回后审查、改写回答或拦停',
+    });
+    if (answeredRequest.stop !== undefined) {
+      this.stop(answeredRequest.stop);
+      return 'halt';
+    }
+
+    const { text: replyText, toolCalls } = answeredRequest.answer;
+    this.追加消息({ role: 'assistant', text: replyText, toolCalls, timestamp: Date.now() });
+    if (toolCalls.length === 0) {
+      this.row.reply = replyText;
+      this.切换状态('done');
+      return 'halt';
+    }
+    return this.executeToolCalls(toolCalls, abortSignal);
+  }
+
+  /**
+   * 顺序执行模型请求的工具调用，逐个经关口三/关口四审查并写入历史。
+   * @private
+   * @param {readonly import('./Types.ts').ToolCall[]} toolCalls 模型本步发起的工具调用列表。
+   * @param {AbortSignal} abortSignal 本轮运行的中止控制信号。
+   * @returns {Promise<'continue' | 'halt'>} 关口四喊停返回 `'halt'`，否则返回 `'continue'`。
+   */
+  async executeToolCalls(toolCalls, abortSignal) {
+    for (const toolCall of toolCalls) {
+      const toolOutcome = await this.bus.callFn({
+        from: 'sessions',
+        plugin: 'tools',
+        fn: 'execute',
+        args: [toolCall, this, abortSignal],
+        reason: '经关口三审查并执行单次工具调用',
+      });
+      /** @type {import('./Types.ts').ToolDone} */
+      const toolDone = { session: this, call: toolCall, outcome: toolOutcome };
+      await this.bus.emit({
+        from: 'sessions',
+        event: 'session/after-tool',
+        mode: 'serial',
+        payload: toolDone,
+        reason: '关口四：工具执行后审查或改写输出',
+      });
+      this.追加消息({
+        role: 'toolResult', text: toolDone.outcome.text, toolCallId: toolCall.id,
+        isError: toolDone.outcome.isError, timestamp: Date.now(),
+      });
+      if (toolDone.stop !== undefined) {
+        this.stop(toolDone.stop);
+        return 'halt';
+      }
+    }
+    return 'continue';
+  }
+
+  /**
+   * 向会话内存历史追加消息并广播 session/new-message 通知。
+   * 建议英文：appendMessage
+   * @private
+   * @param {import('./Types.ts').SessionMessage} newMessage 待追加的结构化会话消息。
+   */
+  追加消息(newMessage) {
+    this.messages.push(newMessage);
+    this.bus.emit({
+      from: 'sessions',
+      event: 'session/new-message',
+      mode: 'emit',
+      payload: { session: this, message: newMessage },
+      reason: '会话追加新消息，广播通知存储与旁听模块',
+    });
+  }
+
+  /**
+   * 切换会话状态并在状态变化时广播 session/change 通知。
+   * 建议英文：changeState
+   * @private
+   * @param {import('./Types.ts').SessionState} nextState 目标会话状态。
+   */
+  切换状态(nextState) {
+    const prevState = this.row.state;
+    if (prevState === nextState) return;
+
+    this.row.state = nextState;
+    this.bus.emit({
+      from: 'sessions',
+      event: 'session/change',
+      mode: 'emit',
+      payload: { session: this, prevState },
+      reason: '会话状态发生迁移，广播最新运行状态快照',
+    });
+  }
+}
+
+/** Cordis 会话管理服务：创建、复用、缓存清理与索引会话实例。 */
+export class Sessions extends cordis.Service {
+  static inject = ['tools'];  /** 声明前置依赖 tools 骨架服务 */
+
+  /**
+   * 模块自声明能力清单：声明模型/工具六大事件语义与允许外部调用的会话管理方法白名单。
+   * @type {import('./Types.ts').ModuleManifest}
+   */
+  static manifest = {
+    name: 'sessions',                                             /** 模块唯一名称 */
+    serviceKey: 'sessions',                                       /** 挂载到 Cordis 上下文的服务键名 */
+    summary: '管理会话状态机与模型/工具主循环，驱动 serial / first / emit 三类事件',    /** 模块核心职责 */
+    inject: ['tools'],                                            /** 依赖 tools 骨架服务 */
+    emits: [
+      { event: 'session/before-model', mode: 'serial', description: '关口一：模型调用前改写上下文或拦停' },
+      { event: 'session/call-model', mode: 'first', description: '执行阶段：首个给出回复的模型服务立即收口' },
+      { event: 'session/after-model', mode: 'serial', description: '关口二：模型返回后审查或改写回答' },
+      { event: 'session/after-tool', mode: 'serial', description: '关口四：工具执行后审查或改写结果' },
+      { event: 'session/new-message', mode: 'emit', description: '通知：会话追加新消息后广播' },
+      { event: 'session/change', mode: 'emit', description: '通知：会话状态迁移后广播' },
+    ],                                                            /** 发出事件清单 */
+    listens: [],                                                  /** 监听事件清单 */
+    exports: [
+      { name: 'create', kind: 'method', description: '创建或按 ID 复用内存会话实例' },
+      { name: 'get', kind: 'method', description: '按会话 ID 获取缓存中的会话实例' },
+      { name: 'list', kind: 'method', description: '列出内存中全部会话的状态行快照' },
+    ],                                                            /** 对外服务成员白名单 */
+  };
+
+  /**
+   * 初始化会话管理服务、配置内存缓存上限并保存总线门面。
+   * @param {import('cordis').Context} ctx Cordis 上下文句柄。
+   * @param {{ readonly maxCached?: number, readonly bus: import('./Bus.ts').Bus }} options 可选缓存上限与总线。
+   */
+  constructor(ctx, options) {
+    super(ctx, 'sessions');
+    /** @private @readonly @type {import('./Bus.ts').Bus} */
+    this.bus = options.bus;
+    /** @private @readonly @type {Map<string, Session>} */
+    this.sessionRecords = new Map();
+    /** @private @readonly @type {number} */
+    this.maxCachedSessions = options.maxCached ?? DEFAULT_MAX_CACHED_SESSIONS;
+  }
+
+  /**
+   * 创建或复用内存会话实例，并按容量上限清理最旧空闲会话。
+   * @param {import('./Types.ts').CreateSessionOptions} [options] 可选会话 ID、类型、模型与种子数据。
+   * @returns {Session} 创建或复用的 Session 实例。
+   */
+  create(options) {
+    const sessionId = options?.id ?? recordUtils.generateId20();
+    const existing = this.sessionRecords.get(sessionId);
+    //M 命中已有会话时按需覆盖模型并刷新缓存顺序，避免重复创建同 ID 会话。
+    if (existing !== undefined) {
+      if (options?.model !== undefined) { existing.row.model = options.model; }
+      sessionUtils.刷新缓存顺序(this.sessionRecords, sessionId, existing);
+      return existing;
+    }
+
+    const created = new Session(this.bus, sessionUtils.构造初始会话行(sessionId, options));
+    if (options?.seed?.messages !== undefined) { created.messages.push(...options.seed.messages); }
+    sessionUtils.刷新缓存顺序(this.sessionRecords, sessionId, created);
+    this.清理多余空闲会话();
+    return created;
+  }
+
+  /**
+   * 按会话 ID 查询缓存中的会话实例并刷新缓存顺位。
+   * @param {string} sessionId 目标会话 ID。
+   * @returns {Session | undefined} 命中的 Session 实例或 undefined。
+   */
+  get(sessionId) {
+    const cached = this.sessionRecords.get(sessionId);
+    if (cached !== undefined) { sessionUtils.刷新缓存顺序(this.sessionRecords, sessionId, cached); }
+    return cached;
+  }
+
+  /**
+   * 列出当前内存缓存中全部会话的状态行快照。
+   * @returns {import('./Types.ts').SessionRow[]} 内存会话状态行快照数组。
+   */
+  list() {
+    return [...this.sessionRecords.values()].map((item) => item.row);
+  }
+
+  /**
+   * 当缓存超过上限时，从最旧条目开始清理非 running 空闲会话。
+   * 建议英文：cleanExtraIdleSessions
+   * @private
+   */
+  清理多余空闲会话() {
+    if (this.sessionRecords.size <= this.maxCachedSessions) return;
+
+    for (const [id, session] of this.sessionRecords.entries()) {
+      if (this.sessionRecords.size <= this.maxCachedSessions) { break; }
+      //G 仅清理非 running 会话，避免驱逐正在推进主循环的活跃实例。
+      if (session.row.state !== 'running') { this.sessionRecords.delete(id); }
+    }
+  }
+}

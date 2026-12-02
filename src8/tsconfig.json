@@ -5,6 +5,8 @@
     "moduleResolution": "NodeNext",
     "types": ["node", "bun"],
     "typeRoots": ["../node_modules/@types"],
+    "allowJs": true,
+    "checkJs": true,
     "strict": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
@@ -18,6 +20,7 @@
     "noFallthroughCasesInSwitch": true
   },
   "include": [
-    "./**/*.ts"
+    "./**/*.ts",
+    "./**/*.js"
   ]
 }

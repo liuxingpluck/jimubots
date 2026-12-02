@@ -18,6 +18,9 @@ const OF_SUFFIX_NAME = /^[a-z][A-Za-z0-9]*Of$/u;
 /** 允许的本地相对导入显式文件扩展名。 */
 const ALLOWED_REL_EXT = /\.(?:ts|mjs)$/u;
 
+/** src8 混合 TS+JS 架构允许的本地相对导入显式文件扩展名。 */
+const ALLOWED_SRC8_REL_EXT = /\.(?:ts|js|mjs)$/u;
+
 /** 单行最大允许字符宽度上限。 */
 const LINE_MAX_WIDTH = 120;
 
@@ -174,6 +177,8 @@ export const jm006NamespaceImportAndExt = {
     schema: [],         /** 无额外规则配置入参 */
     messages: {
       missingExt: '[JM006] 本地相对导入 `{{specifier}}` 必须显式写明 `.ts` 或 `.mjs` 扩展名。',  /** 相对路径缺后缀 */
+      missingExtSrc8:
+        '[JM006] src8/ 下本地相对导入 `{{specifier}}` 必须显式写明 `.ts`、`.js` 或 `.mjs` 扩展名。',  /** src8 缺后缀 */
       noDefault:
         '[JM006] 运行时导入禁止默认导入，请改用命名空间导入（`import * as alias from "..."`）。',     /** 禁止默认导入 */
       needNamespace:
@@ -182,8 +187,11 @@ export const jm006NamespaceImportAndExt = {
   },
   /** 创建 JM006 AST 访问器。 */
   create(context) {
+    const relFile = getRelPath(context.cwd, context.filename);
+    const isSrc8 = relFile.startsWith('src8/');
+
     /**
-     * 校验相对模块路径是否显式携带 `.ts` 或 `.mjs` 后缀。
+     * 校验相对模块路径是否显式携带合法扩展名后缀。
      * @param sourceNode 导入或导出声明的 source 节点。
      */
     function checkExt(sourceNode) {
@@ -193,11 +201,17 @@ export const jm006NamespaceImportAndExt = {
       const specifier = sourceNode.value;
       if (!specifier.startsWith('./') && !specifier.startsWith('../')) return;
 
-      if (!ALLOWED_REL_EXT.test(specifier)) {
+      let pattern = ALLOWED_REL_EXT;
+      let messageId = 'missingExt';
+      if (isSrc8) {
+        pattern = ALLOWED_SRC8_REL_EXT;
+        messageId = 'missingExtSrc8';
+      }
+      if (!pattern.test(specifier)) {
         context.report({
-          node: sourceNode,           /** 缺少扩展名的导入路径节点 */
-          messageId: 'missingExt',    /** 缺失后缀提示 */
-          data: { specifier },        /** 原始导入路径文本 */
+          node: sourceNode,      /** 缺少扩展名的导入路径节点 */
+          messageId,             /** 缺失后缀提示 */
+          data: { specifier },   /** 原始导入路径文本 */
         });
       }
     }

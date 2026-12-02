@@ -45,7 +45,7 @@ export default eslintConfig.defineConfig([
     },
   },
   {
-    files: ['src8/**/*.ts'],
+    files: ['src8/**/*.ts', 'src8/**/*.js'],
     extends: [
       eslintJs.default.configs.recommended,
       ...tseslint.configs.recommendedTypeChecked,
