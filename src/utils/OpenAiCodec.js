@@ -6,34 +6,42 @@
 import * as recordUtils from './RecordUtils.js';
 
 /**
+ * OpenAI 兼容函数调用内层签名描述。
+ * @typedef {Object} OpenAiToolFunctionCall
+ * @property {string} name 目标工具名称。
+ * @property {string} arguments JSON 序列化后的工具入参字符串。
+ */
+
+/**
  * OpenAI 兼容助手消息携带的单条工具调用结构。
- * @typedef {{
- *   readonly id: string,
- *   readonly type: 'function',
- *   readonly function: { readonly name: string, readonly arguments: string },
- * }} OpenAiToolCallPayload
+ * @typedef {Object} OpenAiToolCallPayload
+ * @property {string} id 工具调用唯一 ID。
+ * @property {'function'} type 工具调用类型，固定为 `'function'`。
+ * @property {OpenAiToolFunctionCall} function 函数名称与入参结构。
  */
 
 /**
  * OpenAI 兼容聊天消息体结构（完整保留助手 tool_calls 与工具回传 tool_call_id）。
- * @typedef {{
- *   readonly role: 'system' | 'user' | 'assistant' | 'tool',
- *   readonly content: string,
- *   readonly tool_calls?: readonly OpenAiToolCallPayload[],
- *   readonly tool_call_id?: string,
- * }} OpenAiMessagePayload
+ * @typedef {Object} OpenAiMessagePayload
+ * @property {'system' | 'user' | 'assistant' | 'tool'} role 对话角色。
+ * @property {string} content 消息正文文本。
+ * @property {readonly OpenAiToolCallPayload[]} [tool_calls] 助手请求的工具调用清单。
+ * @property {string} [tool_call_id] 工具输出关联的调用 ID。
+ */
+
+/**
+ * OpenAI 兼容工具声明体中的函数元信息结构。
+ * @typedef {Object} OpenAiToolFunctionDef
+ * @property {string} name 工具唯一名称。
+ * @property {string} description 工具功能说明。
+ * @property {Record<string, unknown>} parameters 工具入参 JSON Schema。
  */
 
 /**
  * OpenAI 兼容工具声明体结构。
- * @typedef {{
- *   readonly type: 'function',
- *   readonly function: {
- *     readonly name: string,
- *     readonly description: string,
- *     readonly parameters: Record<string, unknown>,
- *   },
- * }} OpenAiToolPayload
+ * @typedef {Object} OpenAiToolPayload
+ * @property {'function'} type 工具类型，固定为 `'function'`。
+ * @property {OpenAiToolFunctionDef} function 工具函数签名定义。
  */
 
 /**
@@ -45,34 +53,49 @@ import * as recordUtils from './RecordUtils.js';
  */
 export function buildOpenAiMessages(systemPrompts, messages) {
   /** @type {OpenAiMessagePayload[]} */
-  const result = [];  //M 待发送给上游的消息序列
-  const mergedSystem = systemPrompts
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .join('\n\n');
+  const result = [];
+  /** @type {string[]} */
+  const cleanPrompts = [];
+  for (const line of systemPrompts) {
+    const trimmed = line.trim();
+    if (trimmed.length > 0) {
+      cleanPrompts.push(trimmed);
+    }
+  }
+  const mergedSystem = cleanPrompts.join('\n\n');
   if (mergedSystem.length > 0) {
     result.push({ role: 'system', content: mergedSystem });
   }
+
   for (const item of messages) {
     //M 将工具执行结果映射为 OpenAI 协议的 role=tool 消息。
     if (item.role === 'toolResult') {
-      result.push({ role: 'tool', content: item.text, tool_call_id: item.toolCallId ?? '' });
+      let toolCallId = '';
+      if (item.toolCallId !== undefined) {
+        toolCallId = item.toolCallId;
+      }
+      result.push({ role: 'tool', content: item.text, tool_call_id: toolCallId });
       continue;
     }
+
     //M 保留助手消息的 tool_calls，避免后续 role=tool 消息因缺少前置 tool_calls 导致上游 400 报错。
     if (item.role === 'assistant' && item.toolCalls !== undefined && item.toolCalls.length > 0) {
       /** @type {OpenAiToolCallPayload[]} */
-      const serializedCalls = item.toolCalls.map((call) => ({
-        id: call.id,                                  /** 工具调用唯一 ID */
-        type: 'function',                             /** 工具调用类型固定为 function */
-        function: {
-          name: call.name,                              /** 目标工具名称 */
-          arguments: JSON.stringify(call.arguments),    /** JSON 序列化后的工具入参 */
-        },                                            /** 函数调用载荷 */
-      }));
+      const serializedCalls = [];
+      for (const call of item.toolCalls) {
+        serializedCalls.push({
+          id: call.id,                                  /** 工具调用唯一 ID */
+          type: 'function',                             /** 工具调用类型固定为 function */
+          function: {
+            name: call.name,                              /** 目标工具名称 */
+            arguments: JSON.stringify(call.arguments),    /** JSON 序列化后的工具入参 */
+          },
+        });
+      }
       result.push({ role: 'assistant', content: item.text, tool_calls: serializedCalls });
       continue;
     }
+
     result.push({ role: item.role, content: item.text });
   }
   return result;
@@ -84,14 +107,24 @@ export function buildOpenAiMessages(systemPrompts, messages) {
  * @returns {OpenAiToolPayload[]} OpenAI 协议 tools 声明数组。
  */
 export function buildOpenAiTools(tools) {
-  return tools.map((tool) => ({
-    type: 'function',                                                                   /** 函数工具类型 */
-    function: {
-      name: tool.name,                                                                    /** 工具唯一名 */
-      description: tool.description,                                                      /** 工具功能描述 */
-      parameters: tool.parameters ?? { type: 'object', properties: {}, required: [] },    /** 入参 Schema */
-    },                                                                                  /** 工具函数签名定义 */
-  }));
+  /** @type {OpenAiToolPayload[]} */
+  const result = [];
+  for (const tool of tools) {
+    /** @type {Record<string, unknown>} */
+    let parameters = { type: 'object', properties: {}, required: [] };
+    if (tool.parameters !== undefined) {
+      parameters = tool.parameters;
+    }
+    result.push({
+      type: 'function',                   /** 函数工具类型 */
+      function: {
+        name: tool.name,                  /** 工具唯一名 */
+        description: tool.description,    /** 工具功能描述 */
+        parameters,                       /** 入参 Schema */
+      },
+    });
+  }
+  return result;
 }
 
 /**
@@ -119,7 +152,7 @@ export function parseOpenAiResponse(rawJson) {
     rawToolCalls = message.tool_calls;
   }
   /** @type {import('../Types.ts').ToolCall[]} */
-  const toolCalls = [];  //M 解析出的工具调用列表
+  const toolCalls = [];
   for (const rawItem of rawToolCalls) {
     if (typeof rawItem !== 'object' || rawItem === null) {
       continue;

@@ -67,6 +67,7 @@
     "./NativeLinks.ts",
     "./Theme.ts",
     "./ContextPanel.tsx",
+    "./ConsoleCapabilities.ts",
     "./CausalArchZones.ts",
     "./CausalArchInternal.ts",
     "./CausalArchWalkthrough.ts",

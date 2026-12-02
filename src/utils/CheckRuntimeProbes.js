@@ -1,0 +1,369 @@
+// @ts-check
+/**
+ * 积木 AI 扩展运行时自检探针模块（供 Check_App.ts 调用）：
+ * 实测两级日志文件与 AsyncLocalStorage 自动切片、SQLite + Drizzle Store/SessionStore 落盘，
+ * 以及 ch_web_api 全量 HTTP/鉴权/脱敏路由（Node v24 与 Bun 双运行时均 0 假桩直跑）。
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as drizzle from 'drizzle-orm';
+import * as mainMod from '../Main.js';
+import * as recordUtils from './RecordUtils.js';
+import * as sessionSchema from './SessionSchema.js';
+
+/**
+ * 统计字符串中精确子串出现的次数。
+ * 建议英文：countSubstring
+ * @param {string} text 原文本。
+ * @param {string} needle 待查找子串。
+ * @returns {number} 命中次数。
+ */
+function 统计子串次数(text, needle) {
+  let count = 0;
+  let offset = 0;
+  while (offset < text.length) {
+    const foundAt = text.indexOf(needle, offset);
+    if (foundAt === -1) {
+      break;
+    }
+
+    count += 1;
+    offset = foundAt + needle.length;
+  }
+  return count;
+}
+
+/**
+ * 实测 Bus 两级日志结构：总日志仅记 [SESSION] 指针行，单会话切片日志承接该会话全部轨迹。
+ * 建议英文：checkTwoLevelSessionLogs
+ * @param {string[]} errors 错误收集数组。
+ * @returns {Promise<void>} 校验完成承诺。
+ */
+export async function 检查两级会话日志(errors) {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jimu-twolevel-'));
+  const app = await mainMod.createApp({
+    dataDir: tempDir,
+    configYaml: '',
+    consoleLog: false,
+    enableStore: false,
+  });
+
+  try {
+    if (!/jimu-\d{8}\.log$/u.test(app.bus.logFilePath) || !fs.existsSync(app.bus.logFilePath)) {
+      errors.push(`[两级日志失效] 未创建按天总日志：${app.bus.logFilePath}`);
+    }
+
+    const session = app.bus.callFn({
+      from: 'check',
+      plugin: 'sessions',
+      fn: 'create',
+      args: [{ model: 'xiaomi/mimo-v2.6-flash' }],
+      reason: '自检验证两级切片日志与指针登记',
+    });
+    const sessionId = session.row.id;
+    const expectedPath = app.bus.callFn({
+      from: 'check',
+      plugin: 'sessions',
+      fn: 'getLogPath',
+      args: [sessionId],
+      reason: '验证 sessions.getLogPath 返回有效切片路径',
+    });
+    if (expectedPath !== app.bus.getSessionLogPath(sessionId)) {
+      errors.push(`[切片路径不一致] sessions.getLogPath=${expectedPath}`);
+    }
+
+    const asyncReason = '验证 ALS 异步上下文自动归属切片日志';
+    await app.bus.runWithSession(sessionId, async () => {
+      await Promise.resolve();
+      app.bus.callFn({
+        from: 'check',
+        plugin: 'resources',
+        fn: 'resolveModel',
+        args: ['xiaomi/mimo-v2.6-flash'],
+        reason: asyncReason,
+      });
+    });
+
+    session.send('两级日志切片测试消息');
+
+    const masterText = fs.readFileSync(app.bus.logFilePath, 'utf8');
+    const pointerTarget = `logs/sessions/${sessionId}.log`;
+    if (!masterText.includes(`[SESSION] ${sessionId}`) || !masterText.includes(pointerTarget)) {
+      errors.push('[总日志指针缺失] jimu-YYYYMMDD.log 未登记 [SESSION] 切片指针行');
+    }
+    if (统计子串次数(masterText, `[SESSION] ${sessionId}`) !== 1) {
+      errors.push('[总日志指针重复] 同一会话不应在总日志重复登记多条指针行');
+    }
+    if (masterText.includes(asyncReason) || masterText.includes('两级日志切片测试消息')) {
+      errors.push('[总日志污染] 单会话细节调用或消息正文泄漏进每日总日志');
+    }
+
+    if (!fs.existsSync(expectedPath)) {
+      errors.push(`[切片日志缺失] 未生成会话切片文件：${expectedPath}`);
+    }
+    if (fs.existsSync(expectedPath)) {
+      const sliceText = fs.readFileSync(expectedPath, 'utf8');
+      if (!sliceText.includes(asyncReason) || !sliceText.includes('session/new-message')) {
+        errors.push('[切片内容缺失] 会话切片日志未完整记录 ALS 调用与 [EMIT] 事件');
+      }
+    }
+  } finally {
+    await app.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * 实测 Store + SessionStore（Drizzle + SQLite 双运行时）以及 ch_web_api 全量核心路由与脱敏鉴权。
+ * 建议英文：checkStoreAndWebApi
+ * @param {string[]} errors 错误收集数组。
+ * @param {(ctx: unknown) => import('fastify').FastifyInstance} getFastify 提取 Fastify 测试实例的回调。
+ * @returns {Promise<void>} 校验完成承诺。
+ */
+export async function 检查存储与HTTP渠道(errors, getFastify) {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jimu-store-http-'));
+  const secretApiKey = 'demo-secret-key-should-mask';
+  const secretToken = 'demo-server-token-should-mask';
+  const sampleYaml = [
+    'providers:',
+    '  demo:',
+    '    api: openai-completions',
+    '    base_url: http://127.0.0.1:9/v1',
+    `    api_key: ${secretApiKey}`,
+    '    models: [m1]',
+    'bots:',
+    '  - id: demo-bot',
+    '    name: 自检助手',
+    '    model: demo/m1',
+    '    system_prompt: 你是积木自检助手',
+    '    workspace: default',
+    'server:',
+    `  token: ${secretToken}`,
+  ].join('\n');
+
+  const app = await mainMod.createApp({
+    dataDir: tempDir,
+    configYaml: sampleYaml,
+    consoleLog: false,
+    webApi: { enabled: true, port: 0, autoListen: false },
+  });
+
+  try {
+    await 检查Store与会话落盘(app, errors);
+    await 检查HTTP渠道接口(app, getFastify, secretApiKey, secretToken, errors);
+  } finally {
+    await app.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * 验证 Store 建表台账、Drizzle 强类型查询与 SessionStore 自动落盘链路。
+ * 建议英文：checkStoreAndSessionPersistence
+ * @param {import('../Bus.ts').JimuApp} app 已启动的应用句柄。
+ * @param {string[]} errors 错误收集数组。
+ */
+async function 检查Store与会话落盘(app, errors) {
+  const dbPath = app.bus.readVal({
+    from: 'check',
+    plugin: 'store',
+    key: 'dbPath',
+    reason: '校验默认 SQLite 数据库文件路径后缀',
+  });
+  if (!dbPath.endsWith('jimu.db')) {
+    errors.push(`[Store 路径违例] 默认 dbPath 应以 jimu.db 结尾，实际：${dbPath}`);
+  }
+
+  const ledgerRows = app.bus.callFn({
+    from: 'check',
+    plugin: 'store',
+    fn: '查询多行',
+    args: [{ sql: 'SELECT table_name FROM _store_tables ORDER BY table_name' }],
+    reason: '核验 _store_tables 登记账本',
+  });
+  /** @type {string[]} */
+  const tableNames = [];
+  for (const row of ledgerRows) {
+    if (typeof row.table_name === 'string') {
+      tableNames.push(row.table_name);
+    }
+  }
+  for (const expectedTable of ['sessions', 'messages', 'web_preferences']) {
+    if (!tableNames.includes(expectedTable)) {
+      errors.push(`[Store 账本缺失] _store_tables 未登记数据表：${expectedTable}`);
+    }
+  }
+
+  app.bus.callFn({
+    from: 'check',
+    plugin: 'store',
+    fn: '注册数据表',
+    args: [
+      {
+        plugin: 'check',
+        name: 'check_probe_items',
+        createSql: 'CREATE TABLE IF NOT EXISTS check_probe_items (id TEXT PRIMARY KEY, label TEXT NOT NULL);',
+      },
+    ],
+    reason: '验证插件通过 Store 注册自定义业务表',
+  });
+  app.bus.callFn({
+    from: 'check',
+    plugin: 'store',
+    fn: '执行语句',
+    args: [
+      {
+        sql: 'INSERT INTO check_probe_items (id, label) VALUES (?, ?)',
+        params: ['k1', 'ok'],
+      },
+    ],
+    reason: '验证参数化 SQL 写入',
+  });
+  const inserted = app.bus.callFn({
+    from: 'check',
+    plugin: 'store',
+    fn: '查询单行',
+    args: [{ sql: 'SELECT id, label FROM check_probe_items WHERE id = ?', params: ['k1'] }],
+    reason: '验证参数化 SQL 读取',
+  });
+  if (inserted === undefined || inserted.label !== 'ok') {
+    errors.push('[Store 读写失败] check_probe_items 插入后查询不一致');
+  }
+
+  const probeSession = app.bus.callFn({
+    from: 'check',
+    plugin: 'sessions',
+    fn: 'create',
+    args: [{ model: 'demo/m1', meta: { botId: 'demo-bot', botName: '自检助手', workspace: 'default' } }],
+    reason: '创建会话验证 SessionStore 自动持久化',
+  });
+  probeSession.send('持久化自检第一条消息');
+  probeSession.stop('自检状态切换停止');
+
+  const recentList = await app.bus.callFn({
+    from: 'check',
+    plugin: 'sessionStore',
+    fn: '列出最近会话',
+    args: [{ botId: 'demo-bot', limit: 20 }],
+    reason: '查询持久化会话列表核验落盘结果',
+  });
+  if (!recentList.some((item) => item.id === probeSession.row.id && item.state === 'stopped')) {
+    errors.push('[SessionStore 列表缺失] 持久化会话摘要未正确更新为 stopped');
+  }
+
+  const detail = await app.bus.callFn({
+    from: 'check',
+    plugin: 'sessionStore',
+    fn: '读取会话详情',
+    args: [probeSession.row.id],
+    reason: '读取持久化会话详情与消息轨迹',
+  });
+  if (detail === undefined || detail.transcript.length !== 1 || detail.transcript[0].text !== '持久化自检第一条消息') {
+    errors.push('[SessionStore 详情缺失] 会话消息未完整持久化');
+  }
+
+  const sharedDb = app.bus.readVal({
+    from: 'check',
+    plugin: 'store',
+    key: 'db',
+    reason: '使用共享 Drizzle ORM 实例直接验证强类型查询',
+  });
+  const drizzleRows = await sharedDb
+    .select()
+    .from(sessionSchema.sessionsTable)
+    .where(drizzle.eq(sessionSchema.sessionsTable.id, probeSession.row.id));
+  if (drizzleRows.length !== 1) {
+    errors.push('[Drizzle 直查失败] 通过 store.db 查询 sessions 表行数不等于 1');
+  }
+}
+
+/**
+ * 使用 Fastify inject 验证 ch_web_api 核心接口、精简能力门控、配置脱敏与远端 401 鉴权边界。
+ * 建议英文：checkWebApiRoutes
+ * @param {import('../Bus.ts').JimuApp} app 已启动的应用句柄。
+ * @param {(ctx: unknown) => import('fastify').FastifyInstance} getFastify 提取 Fastify 实例的回调。
+ * @param {string} secretApiKey 测试配置的密钥文本。
+ * @param {string} secretToken 测试配置的令牌文本。
+ * @param {string[]} errors 错误收集数组。
+ */
+async function 检查HTTP渠道接口(app, getFastify, secretApiKey, secretToken, errors) {
+  const fastify = getFastify(app.ctx);
+
+  const healthRes = await fastify.inject({ method: 'GET', url: '/api/health' });
+  if (healthRes.statusCode !== 200) {
+    errors.push(`[HTTP 探针失败] /api/health 状态码=${String(healthRes.statusCode)}`);
+  }
+  /** @type {unknown} */
+  const parsedHealth = JSON.parse(healthRes.body);
+  const healthJson = recordUtils.转为普通对象(parsedHealth);
+  const navs = healthJson.enabledNavs;
+  const caps = recordUtils.转为普通对象(healthJson.capabilities);
+  if (!Array.isArray(navs) || navs.length !== 1 || navs[0] !== 'bots') {
+    errors.push(`[能力门控失败] enabledNavs 预期为 ['bots']，实际：${JSON.stringify(navs)}`);
+  }
+  if (caps.tasks !== false || caps.workspace !== false || caps.arch !== false) {
+    errors.push('[能力门控失败] tasks / workspace / arch 未设为 false');
+  }
+  if (caps.settings !== true || caps.guide !== true || caps.theme !== true) {
+    errors.push('[能力门控失败] settings / guide / theme 应保持 true');
+  }
+
+  const authLocalRes = await fastify.inject({ method: 'GET', url: '/api/auth/me' });
+  if (authLocalRes.statusCode !== 200) {
+    errors.push(`[HTTP 鉴权失败] 本机 /api/auth/me 预期 200，实际=${String(authLocalRes.statusCode)}`);
+  }
+  const authRemoteReject = await fastify.inject({
+    method: 'GET',
+    url: '/api/auth/me',
+    remoteAddress: '10.20.30.40',
+  });
+  if (authRemoteReject.statusCode !== 401) {
+    errors.push(`[HTTP 鉴权漏洞] 远端无令牌访问预期 401，实际=${String(authRemoteReject.statusCode)}`);
+  }
+  const authRemotePass = await fastify.inject({
+    method: 'GET',
+    url: '/api/auth/me',
+    remoteAddress: '10.20.30.40',
+    headers: { authorization: `Bearer ${secretToken}` },
+  });
+  if (authRemotePass.statusCode !== 200) {
+    errors.push(`[HTTP 令牌失效] 远端持有效令牌预期 200，实际=${String(authRemotePass.statusCode)}`);
+  }
+
+  const botsRes = await fastify.inject({ method: 'GET', url: '/api/bots' });
+  if (botsRes.statusCode !== 200 || !botsRes.body.includes('demo-bot')) {
+    errors.push('[HTTP Bots 失败] /api/bots 未返回配置机器人 demo-bot');
+  }
+
+  const settingsRes = await fastify.inject({ method: 'GET', url: '/api/settings' });
+  if (settingsRes.statusCode !== 200 || !settingsRes.body.includes('***')) {
+    errors.push('[HTTP 脱敏失败] /api/settings 未返回脱敏后的 *** 占位');
+  }
+  if (settingsRes.body.includes(secretApiKey) || settingsRes.body.includes(secretToken)) {
+    errors.push('[HTTP 密钥泄漏] /api/settings 响应正文包含明文 api_key 或 token');
+  }
+
+  const prefPatch = await fastify.inject({
+    method: 'PATCH',
+    url: '/api/auth/preferences',
+    payload: { preferences: { theme: 'dark-tech', guideCompleted: ['bots-first-chat'] } },
+  });
+  const prefGet = await fastify.inject({ method: 'GET', url: '/api/auth/preferences' });
+  if (prefPatch.statusCode !== 200 || prefGet.statusCode !== 200 || !prefGet.body.includes('dark-tech')) {
+    errors.push('[HTTP 偏好失败] /api/auth/preferences 读写往返未命中持久化结果');
+  }
+
+  const sessionsRes = await fastify.inject({ method: 'GET', url: '/api/sessions' });
+  if (sessionsRes.statusCode !== 200 || !sessionsRes.body.includes('demo-bot')) {
+    errors.push('[HTTP 会话失败] /api/sessions 未返回已持久化的自检会话');
+  }
+
+  const distIndexPath = path.resolve(process.cwd(), 'dist', 'web', 'index.html');
+  if (fs.existsSync(distIndexPath)) {
+    const htmlRes = await fastify.inject({ method: 'GET', url: '/' });
+    if (htmlRes.statusCode !== 200 || !htmlRes.body.includes('<div id="root">')) {
+      errors.push(`[HTTP 静态托管失败] GET / 状态码=${String(htmlRes.statusCode)}`);
+    }
+  }
+}

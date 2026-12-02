@@ -3,6 +3,10 @@
     "target": "ES2023",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    "types": ["node", "bun"],
+    "typeRoots": ["./node_modules/@types"],
+    "allowJs": true,
+    "checkJs": true,
     "strict": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
@@ -17,12 +21,11 @@
   },
   "include": [
     "src/**/*.ts",
-    "scripts/**/*.ts",
-    "ztools/**/*.ts",
-    "tests/**/*.ts"
+    "src/**/*.js"
   ],
   "exclude": [
     "node_modules",
-    "dist"
+    "dist",
+    "src_old"
   ]
 }

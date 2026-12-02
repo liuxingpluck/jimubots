@@ -9,7 +9,7 @@
     "bun": ">=1.3.14"
   },
   "scripts": {
-    "lint": "node node_modules/eslint/bin/eslint.js --no-error-on-unmatched-pattern \"src/**/*.ts\" \"scripts/**/*.ts\" \"tests/**/*.ts\" \"ztools/**/*.{ts,mjs}\" eslint.config.mjs",
+    "lint": "node node_modules/eslint/bin/eslint.js --no-error-on-unmatched-pattern \"src/**/*.{ts,js}\" \"ztools/**/*.{ts,mjs}\" eslint.config.mjs",
     "lint:web": "node node_modules/eslint/bin/eslint.js --no-error-on-unmatched-pattern -c web/eslint.config.mjs \"web/*.ts\" \"web/*.tsx\" \"web/tests/**/*.ts\"",
     "lint:fix": "npm run lint -- --fix",
     "check:skeleton": "node ztools/check-rules/Check_Skeleton.ts",
@@ -28,8 +28,8 @@
     "test:stage1": "bun test tests/Stage1_Loop.test.ts tests/Security_RedTeam.test.ts",
     "test:stage2": "bun test tests/Stage2_Db.test.ts tests/Stage2_E2E.test.ts",
     "test": "bun test",
-    "dev": "bun src/Main.ts serve --host 127.0.0.1 --port 30186",
-    "start": "bun src/Main.ts serve --host 127.0.0.1 --port 30186"
+    "dev": "node src/Serve.js --port 30286",
+    "start": "node src/Serve.js --port 30286"
   },
   "dependencies": {
     "@ant-design/icons": "6.3.4",

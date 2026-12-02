@@ -32,6 +32,7 @@ import * as tutorialView from '@web/TutorialView';
 import * as workspaceView from '@web/WorkspaceView';
 import * as api from './Api.ts';
 import * as botSelectionHelpers from './BotSelectionHelpers.ts';
+import * as consoleCaps from './ConsoleCapabilities.ts';
 import * as guideData from './GuideData.ts';
 import * as nativeLinks from './NativeLinks.ts';
 import * as nativeShell from './NativeShell.ts';
@@ -1443,6 +1444,7 @@ interface SettingsDrawerProps {
   readonly approvalSettingsAvailable: boolean;                          /** 服务端是否支持审批模式配置 */
   readonly updatingApprovalMode: boolean;                               /** 是否正在保存审批模式 */
   readonly onChangeApprovalMode: (nextMode: types.ApprovalMode) => Promise<void>; /** 切换审批模式回调 */
+  readonly capabilities?: consoleCaps.ConsoleCapabilities;              /** 可选功能模块开关 */
 }
 
 /**
@@ -2129,6 +2131,7 @@ function SettingsContentBody(
 ): react.JSX.Element {
   const providerList = parseSettingsProviders(props.settingsData);
   const configuredBots = parseSettingsBots(props.settingsData);
+  const caps = props.capabilities ?? consoleCaps.createDefaultCapabilities();
   const currentUser = props.authMe?.user;
   const isBossAdmin = currentUser?.role === 'boss_admin' || props.authMe?.role === 'boss_admin';
   let serverSection: Record<string, unknown> | undefined;
@@ -2176,7 +2179,7 @@ function SettingsContentBody(
       />
 
       {/* 0.5 管理员专属：用户与访客管理 */}
-      {isBossAdmin && (
+      {caps.userMgmt && isBossAdmin && (
         <ManagedUsersSection
           currentUserId={currentUser?.id ?? ''}
           users={props.managedUsers}
@@ -2187,7 +2190,7 @@ function SettingsContentBody(
       )}
 
       {/* 0.6 管理员专属：事件轨迹存储统计与清理 */}
-      {isBossAdmin && (
+      {caps.trace && isBossAdmin && (
         <TraceStorageAdminSection
           stats={props.traceStats}
           loading={props.loadingTraceStats}
@@ -2201,52 +2204,56 @@ function SettingsContentBody(
       )}
 
       {/* 0.7 通用与界面设置：AI 回复人工已读确认（待阅收件箱） */}
-      <section className="jb-settings-section" aria-label="通用与界面设置">
-        <span className="jb-settings-section__title">通用与界面设置</span>
-        <div className="jb-settings-card">
-          <div className="jb-settings-toggle-row">
-            <div className="jb-settings-toggle-row__info">
-              <span className="jb-settings-toggle-row__title">AI 回复需要人工已读确认（待阅收件箱）</span>
-              <span className="jb-settings-toggle-row__desc">
-                默认关闭；开启后，内部 Bot 与外部 AI 回复均需手动勾选已读，并在顶栏汇聚待阅列表
-              </span>
-            </div>
-            <antd.Switch
-              checked={props.replyAckEnabled}
-              loading={props.togglingReplyAck}
-              aria-label="切换 AI 回复需要人工已读确认"
-              onChange={(checked) => void props.onToggleReplyAck(checked)}
-            />
-          </div>
-
-          {isBossAdmin && props.approvalSettingsAvailable && (
-            <div className="jb-settings-approval-row">
-              <div className="jb-settings-toggle-row__info">
-                <span className="jb-settings-toggle-row__title">安全审批放行模式（JEV 三层漏斗）</span>
-                <span className="jb-settings-toggle-row__desc">
-                  默认「人工逐条审批 (manual)」；切换为「JEV 低风险自动放行 (ai_auto)」后，低风险且安全分 ≥ 85%
-                  的操作自动放行，高危硬红线（config.yaml / .env / .ssh / 系统破坏 / 强推 / 访客等）仍强制拦截或转人工
-                </span>
+      {(caps.replyAck || (caps.approvals && isBossAdmin && props.approvalSettingsAvailable)) && (
+        <section className="jb-settings-section" aria-label="通用与界面设置">
+          <span className="jb-settings-section__title">通用与界面设置</span>
+          <div className="jb-settings-card">
+            {caps.replyAck && (
+              <div className="jb-settings-toggle-row">
+                <div className="jb-settings-toggle-row__info">
+                  <span className="jb-settings-toggle-row__title">AI 回复需要人工已读确认（待阅收件箱）</span>
+                  <span className="jb-settings-toggle-row__desc">
+                    默认关闭；开启后，内部 Bot 与外部 AI 回复均需手动勾选已读，并在顶栏汇聚待阅列表
+                  </span>
+                </div>
+                <antd.Switch
+                  checked={props.replyAckEnabled}
+                  loading={props.togglingReplyAck}
+                  aria-label="切换 AI 回复需要人工已读确认"
+                  onChange={(checked) => void props.onToggleReplyAck(checked)}
+                />
               </div>
-              <antd.Segmented
-                size="small"
-                block
-                disabled={props.updatingApprovalMode}
-                value={props.approvalMode}
-                options={[
-                  { label: '人工逐条审批 (manual)', value: 'manual' },
-                  { label: 'JEV 低风险自动放行 (ai_auto)', value: 'ai_auto' },
-                ]}
-                onChange={(selectedVal) => {
-                  if (selectedVal === 'ai_auto' || selectedVal === 'manual') {
-                    void props.onChangeApprovalMode(selectedVal);
-                  }
-                }}
-              />
-            </div>
-          )}
-        </div>
-      </section>
+            )}
+
+            {caps.approvals && isBossAdmin && props.approvalSettingsAvailable && (
+              <div className="jb-settings-approval-row">
+                <div className="jb-settings-toggle-row__info">
+                  <span className="jb-settings-toggle-row__title">安全审批放行模式（JEV 三层漏斗）</span>
+                  <span className="jb-settings-toggle-row__desc">
+                    默认「人工逐条审批 (manual)」；切换为「JEV 低风险自动放行 (ai_auto)」后，低风险且安全分 ≥ 85%
+                    的操作自动放行，高危硬红线（config.yaml / .env / .ssh / 系统破坏 / 强推 / 访客等）仍强制拦截或转人工
+                  </span>
+                </div>
+                <antd.Segmented
+                  size="small"
+                  block
+                  disabled={props.updatingApprovalMode}
+                  value={props.approvalMode}
+                  options={[
+                    { label: '人工逐条审批 (manual)', value: 'manual' },
+                    { label: 'JEV 低风险自动放行 (ai_auto)', value: 'ai_auto' },
+                  ]}
+                  onChange={(selectedVal) => {
+                    if (selectedVal === 'ai_auto' || selectedVal === 'manual') {
+                      void props.onChangeApprovalMode(selectedVal);
+                    }
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       <div className="jb-settings-actions">
         <antd.Button
@@ -2359,22 +2366,24 @@ function SettingsContentBody(
       </section>
 
       {/* 2.5 节点互联 / 添加外部渠道 Bot */}
-      <section className="jb-settings-section">
-        <div className="jb-settings-card__row">
-          <span className="jb-settings-section__title">节点互联 / 添加外部渠道 Bot</span>
-          <antd.Button
-            size="small"
-            type="primary"
-            icon={<antdIcons.DeploymentUnitOutlined />}
-            onClick={props.onOpenPeerNodeModal}
-          >
-            节点互联 / 导入配置
-          </antd.Button>
-        </div>
-        <span className="jb-settings-kv">
-          好友可通过 Hub 生成的一次性邀请链接一键接入为外部渠道 Bot（不覆盖本机已有供应商与 Bot 配置），主控管理员可在此统一管理友机节点与审计日志。
-        </span>
-      </section>
+      {caps.peerNode && (
+        <section className="jb-settings-section">
+          <div className="jb-settings-card__row">
+            <span className="jb-settings-section__title">节点互联 / 添加外部渠道 Bot</span>
+            <antd.Button
+              size="small"
+              type="primary"
+              icon={<antdIcons.DeploymentUnitOutlined />}
+              onClick={props.onOpenPeerNodeModal}
+            >
+              节点互联 / 导入配置
+            </antd.Button>
+          </div>
+          <span className="jb-settings-kv">
+            好友可通过 Hub 生成的一次性邀请链接一键接入为外部渠道 Bot（不覆盖本机已有供应商与 Bot 配置），主控管理员可在此统一管理友机节点与审计日志。
+          </span>
+        </section>
+      )}
 
       {/* 3. 机器人配置 */}
       <section className="jb-settings-section">
@@ -2399,113 +2408,115 @@ function SettingsContentBody(
       </section>
 
       {/* 4. 外部程序 */}
-      <section className="jb-settings-section">
-        <span className="jb-settings-section__title">外部程序 ({String(props.programList.length)})</span>
-        {props.programList.length === 0 && (
-          <span style={{ fontSize: 12, color: 'var(--jb-text-muted)' }}>暂无已注册的外部程序</span>
-        )}
-        {props.programList.map((progItem) => {
-          const progMeta = PROGRAM_STATUS_META[progItem.status] ?? PROGRAM_STATUS_META.stopped;
-          const openTargetHref = progItem.url ?? '';
-          const isExternalProbe = progItem.mode === 'external_probe' || progItem.controllable === false;
-          const canProbe =
-            progItem.hasProbe === true || progItem.mode === 'external_probe' || progItem.controllable === false;
-          let modeLabel = '托管';
-          if (isExternalProbe) {
-            modeLabel = '外部探活';
-          }
-          if (progItem.mode === 'managed' && progItem.detectedExternal === true) {
-            modeLabel = '托管 (外部接入)';
-          }
-          let statusLabel = progMeta.label;
-          if (progItem.detectedExternal === true) {
-            statusLabel = '外部已运行';
-            if (progItem.lastProbeLatencyMs !== undefined && progItem.lastProbeLatencyMs !== null) {
-              statusLabel = `外部已运行 (${String(progItem.lastProbeLatencyMs)}ms)`;
+      {caps.programs && (
+        <section className="jb-settings-section">
+          <span className="jb-settings-section__title">外部程序 ({String(props.programList.length)})</span>
+          {props.programList.length === 0 && (
+            <span style={{ fontSize: 12, color: 'var(--jb-text-muted)' }}>暂无已注册的外部程序</span>
+          )}
+          {props.programList.map((progItem) => {
+            const progMeta = PROGRAM_STATUS_META[progItem.status] ?? PROGRAM_STATUS_META.stopped;
+            const openTargetHref = progItem.url ?? '';
+            const isExternalProbe = progItem.mode === 'external_probe' || progItem.controllable === false;
+            const canProbe =
+              progItem.hasProbe === true || progItem.mode === 'external_probe' || progItem.controllable === false;
+            let modeLabel = '托管';
+            if (isExternalProbe) {
+              modeLabel = '外部探活';
             }
-          }
-          const isRunningLike =
-            progItem.status === 'running' || progItem.status === 'starting' || progItem.status === 'unhealthy';
-          const busyStart = props.controllingProgramKey === `${progItem.name}:start`;
-          const busyStop = props.controllingProgramKey === `${progItem.name}:stop`;
-          const busyRestart = props.controllingProgramKey === `${progItem.name}:restart`;
-          const busyProbe = props.controllingProgramKey === `${progItem.name}:probe`;
-          const anyBusy = busyStart || busyStop || busyRestart || busyProbe;
+            if (progItem.mode === 'managed' && progItem.detectedExternal === true) {
+              modeLabel = '托管 (外部接入)';
+            }
+            let statusLabel = progMeta.label;
+            if (progItem.detectedExternal === true) {
+              statusLabel = '外部已运行';
+              if (progItem.lastProbeLatencyMs !== undefined && progItem.lastProbeLatencyMs !== null) {
+                statusLabel = `外部已运行 (${String(progItem.lastProbeLatencyMs)}ms)`;
+              }
+            }
+            const isRunningLike =
+              progItem.status === 'running' || progItem.status === 'starting' || progItem.status === 'unhealthy';
+            const busyStart = props.controllingProgramKey === `${progItem.name}:start`;
+            const busyStop = props.controllingProgramKey === `${progItem.name}:stop`;
+            const busyRestart = props.controllingProgramKey === `${progItem.name}:restart`;
+            const busyProbe = props.controllingProgramKey === `${progItem.name}:probe`;
+            const anyBusy = busyStart || busyStop || busyRestart || busyProbe;
 
-          return (
-            <div key={progItem.name} className="jb-settings-card">
-              <div className="jb-settings-card__row">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <strong>{progItem.title}</strong>
-                  <antd.Tag style={{ marginInlineEnd: 0 }}>{modeLabel}</antd.Tag>
+            return (
+              <div key={progItem.name} className="jb-settings-card">
+                <div className="jb-settings-card__row">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <strong>{progItem.title}</strong>
+                    <antd.Tag style={{ marginInlineEnd: 0 }}>{modeLabel}</antd.Tag>
+                  </span>
+                  <antd.Tag color={progMeta.tagColor} style={{ marginInlineEnd: 0 }}>
+                    {statusLabel}
+                  </antd.Tag>
+                </div>
+                <span className="jb-settings-kv">
+                  name: {progItem.name} | window: {progItem.windowMode}
+                  {progItem.lastProbeLatencyMs !== undefined && progItem.lastProbeLatencyMs !== null && (
+                    <> | {String(progItem.lastProbeLatencyMs)}ms</>
+                  )}
                 </span>
-                <antd.Tag color={progMeta.tagColor} style={{ marginInlineEnd: 0 }}>
-                  {statusLabel}
-                </antd.Tag>
-              </div>
-              <span className="jb-settings-kv">
-                name: {progItem.name} | window: {progItem.windowMode}
-                {progItem.lastProbeLatencyMs !== undefined && progItem.lastProbeLatencyMs !== null && (
-                  <> | {String(progItem.lastProbeLatencyMs)}ms</>
-                )}
-              </span>
-              {openTargetHref.length > 0 && <span className="jb-settings-kv">{openTargetHref}</span>}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
-                {!isExternalProbe && !isRunningLike && (
-                  <antd.Button
-                    size="small"
-                    type="primary"
-                    loading={busyStart}
-                    disabled={!progItem.enabled || anyBusy}
-                    onClick={() => void props.onControlProgram(progItem.name, 'start')}
-                  >
-                    启动
-                  </antd.Button>
-                )}
-                {!isExternalProbe && isRunningLike && (
-                  <>
+                {openTargetHref.length > 0 && <span className="jb-settings-kv">{openTargetHref}</span>}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                  {!isExternalProbe && !isRunningLike && (
                     <antd.Button
                       size="small"
-                      loading={busyStop}
-                      disabled={anyBusy}
-                      onClick={() => void props.onControlProgram(progItem.name, 'stop')}
-                    >
-                      停止
-                    </antd.Button>
-                    <antd.Button
-                      size="small"
-                      loading={busyRestart}
+                      type="primary"
+                      loading={busyStart}
                       disabled={!progItem.enabled || anyBusy}
-                      onClick={() => void props.onControlProgram(progItem.name, 'restart')}
+                      onClick={() => void props.onControlProgram(progItem.name, 'start')}
                     >
-                      重启
+                      启动
                     </antd.Button>
-                  </>
-                )}
-                {canProbe && (
-                  <antd.Button
-                    size="small"
-                    loading={busyProbe}
-                    disabled={anyBusy}
-                    onClick={() => void props.onControlProgram(progItem.name, 'probe')}
-                  >
-                    重新探测
-                  </antd.Button>
-                )}
-                {openTargetHref.length > 0 && (
-                  <antd.Button
-                    size="small"
-                    icon={<antdIcons.ExportOutlined />}
-                    onClick={() => void props.onOpenProgramWindow(progItem)}
-                  >
-                    打开窗口
-                  </antd.Button>
-                )}
+                  )}
+                  {!isExternalProbe && isRunningLike && (
+                    <>
+                      <antd.Button
+                        size="small"
+                        loading={busyStop}
+                        disabled={anyBusy}
+                        onClick={() => void props.onControlProgram(progItem.name, 'stop')}
+                      >
+                        停止
+                      </antd.Button>
+                      <antd.Button
+                        size="small"
+                        loading={busyRestart}
+                        disabled={!progItem.enabled || anyBusy}
+                        onClick={() => void props.onControlProgram(progItem.name, 'restart')}
+                      >
+                        重启
+                      </antd.Button>
+                    </>
+                  )}
+                  {canProbe && (
+                    <antd.Button
+                      size="small"
+                      loading={busyProbe}
+                      disabled={anyBusy}
+                      onClick={() => void props.onControlProgram(progItem.name, 'probe')}
+                    >
+                      重新探测
+                    </antd.Button>
+                  )}
+                  {openTargetHref.length > 0 && (
+                    <antd.Button
+                      size="small"
+                      icon={<antdIcons.ExportOutlined />}
+                      onClick={() => void props.onOpenProgramWindow(progItem)}
+                    >
+                      打开窗口
+                    </antd.Button>
+                  )}
+                </div>
               </div>
-            </div>
-          );
-        })}
-      </section>
+            );
+          })}
+        </section>
+      )}
 
       {/* 5. 原始脱敏 JSON */}
       {props.settingsData !== undefined && (
@@ -2524,15 +2535,21 @@ function SettingsContentBody(
  * @returns AntD Drawer 组件。
  */
 function SettingsDrawer(props: SettingsDrawerProps): react.JSX.Element {
+  const drawerCaps = props.capabilities ?? consoleCaps.createDefaultCapabilities();
+  let drawerTitle = '账号与模型配置';
+  if (drawerCaps.programs) {
+    drawerTitle = '账号 / 配置 / 外部程序';
+  }
   return (
     <antd.Drawer
       open={props.open}
-      title="账号 / 配置 / 外部程序"
+      title={drawerTitle}
       size={props.drawerSize}
       onClose={props.onClose}
       styles={{ wrapper: { maxWidth: '100vw' }, body: { padding: '16px' } }}
     >
       <SettingsContentBody
+        capabilities={props.capabilities}
         authMe={props.authMe}
         loadingAuthMe={props.loadingAuthMe}
         managedUsers={props.managedUsers}
@@ -2791,6 +2808,7 @@ function MobileSettingsView(props: MobileSettingsViewProps): react.JSX.Element {
   }, []);
 
   const activeThemeDef = themeMod.getThemeDefinition(themeState.theme);
+  const caps = props.capabilities ?? consoleCaps.createDefaultCapabilities();
   const modelList = props.modelsHealth?.models ?? [];
   const cooldownCount = props.modelsHealth?.activeCooldownCount ?? 0;
 
@@ -2858,81 +2876,86 @@ function MobileSettingsView(props: MobileSettingsViewProps): react.JSX.Element {
       </section>
 
       {/* 2. 模型健康与冷却 */}
-      <section className="jb-mobile-settings__card" aria-label="模型健康与冷却">
-        <div className="jb-settings-card__row">
-          <span className="jb-settings-section__title">
-            <antdIcons.ThunderboltOutlined style={{ marginRight: 5 }} />
-            模型健康 ({String(modelList.length)})
-            {cooldownCount > 0 && (
-              <antd.Tag color="warning" style={{ marginLeft: 6, marginInlineEnd: 0 }}>
-                冷却 {String(cooldownCount)}
-              </antd.Tag>
-            )}
-          </span>
-          <antd.Button
-            size="small"
-            icon={<antdIcons.ReloadOutlined />}
-            loading={props.loadingModelsHealth}
-            onClick={() => void props.onRefreshModelsHealth()}
-          >
-            刷新
-          </antd.Button>
-        </div>
-
-        {modelList.length === 0 && (
-          <span className="jb-settings-kv">
-            {props.loadingModelsHealth && '正在读取模型健康快照…'}
-            {!props.loadingModelsHealth && '暂无模型调用或冷却记录'}
-          </span>
-        )}
-
-        {modelList.map((entry) => {
-          const isCooldown = entry.state === 'cooldown';
-          let tagColor = 'success';
-          let stateText = '健康';
-          if (isCooldown) {
-            tagColor = 'warning';
-            const sec = Math.max(0, Math.ceil(entry.cooldownRemainingMs / 1000));
-            stateText = `冷却 ${String(sec)}s`;
-          }
-          return (
-            <div key={entry.model} className="jb-settings-card">
-              <div className="jb-settings-card__row">
-                <strong style={{ wordBreak: 'break-all' }}>{entry.model}</strong>
-                <antd.Tag color={tagColor} style={{ marginInlineEnd: 0 }}>
-                  {stateText}
+      {caps.modelsHealth && (
+        <section className="jb-mobile-settings__card" aria-label="模型健康与冷却">
+          <div className="jb-settings-card__row">
+            <span className="jb-settings-section__title">
+              <antdIcons.ThunderboltOutlined style={{ marginRight: 5 }} />
+              模型健康 ({String(modelList.length)})
+              {cooldownCount > 0 && (
+                <antd.Tag color="warning" style={{ marginLeft: 6, marginInlineEnd: 0 }}>
+                  冷却 {String(cooldownCount)}
                 </antd.Tag>
-              </div>
-              <span className="jb-settings-kv">
-                调用 {String(entry.totalCalls)} · 成功 {String(entry.successCount)} / 失败{' '}
-                {String(entry.failureCount)} · Tokens {String(entry.totalTokens)}
-              </span>
-              {entry.lastError.trim().length > 0 && (
-                <span className="jb-settings-kv" style={{ color: 'var(--jb-err)' }}>
-                  {entry.lastError}
-                </span>
               )}
-            </div>
-          );
-        })}
-      </section>
+            </span>
+            <antd.Button
+              size="small"
+              icon={<antdIcons.ReloadOutlined />}
+              loading={props.loadingModelsHealth}
+              onClick={() => void props.onRefreshModelsHealth()}
+            >
+              刷新
+            </antd.Button>
+          </div>
+
+          {modelList.length === 0 && (
+            <span className="jb-settings-kv">
+              {props.loadingModelsHealth && '正在读取模型健康快照…'}
+              {!props.loadingModelsHealth && '暂无模型调用或冷却记录'}
+            </span>
+          )}
+
+          {modelList.map((entry) => {
+            const isCooldown = entry.state === 'cooldown';
+            let tagColor = 'success';
+            let stateText = '健康';
+            if (isCooldown) {
+              tagColor = 'warning';
+              const sec = Math.max(0, Math.ceil(entry.cooldownRemainingMs / 1000));
+              stateText = `冷却 ${String(sec)}s`;
+            }
+            return (
+              <div key={entry.model} className="jb-settings-card">
+                <div className="jb-settings-card__row">
+                  <strong style={{ wordBreak: 'break-all' }}>{entry.model}</strong>
+                  <antd.Tag color={tagColor} style={{ marginInlineEnd: 0 }}>
+                    {stateText}
+                  </antd.Tag>
+                </div>
+                <span className="jb-settings-kv">
+                  调用 {String(entry.totalCalls)} · 成功 {String(entry.successCount)} / 失败{' '}
+                  {String(entry.failureCount)} · Tokens {String(entry.totalTokens)}
+                </span>
+                {entry.lastError.trim().length > 0 && (
+                  <span className="jb-settings-kv" style={{ color: 'var(--jb-err)' }}>
+                    {entry.lastError}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </section>
+      )}
 
       {/* 3. 架构图谱与教程入口 */}
-      <section className="jb-mobile-settings__card" aria-label="架构原理与图谱">
-        <div className="jb-settings-card__row">
-          <span className="jb-settings-section__title">架构原理与因果图谱</span>
-          <antd.Button
-            size="small"
-            icon={<antdIcons.ApartmentOutlined />}
-            onClick={props.onOpenArchTutorial}
-          >
-            查看架构
-          </antd.Button>
-        </div>
-      </section>
+      {caps.arch && (
+        <section className="jb-mobile-settings__card" aria-label="架构原理与图谱">
+          <div className="jb-settings-card__row">
+            <span className="jb-settings-section__title">架构原理与因果图谱</span>
+            <antd.Button
+              size="small"
+              icon={<antdIcons.ApartmentOutlined />}
+              onClick={props.onOpenArchTutorial}
+            >
+              查看架构
+            </antd.Button>
+          </div>
+        </section>
+      )}
 
       {/* 4. 账号、配置、供应商与外部程序 */}
       <SettingsContentBody
+        capabilities={props.capabilities}
         includeTourAnchors={false}
         authMe={props.authMe}
         loadingAuthMe={props.loadingAuthMe}
@@ -3066,22 +3089,11 @@ interface PendingUserMessageItem {
 }
 
 /**
- * 为全新对话预先生成稳定的客户端会话 ID（`ses_<8 hex>`），确保空白页快速连发多条消息归属同一会话。
- * @returns 新会话 ID 字符串。
+ * 为全新对话预先生成稳定的客户端 20 位时间有序会话 ID，确保空白页快速连发多条消息归属同一会话。
+ * @returns 20 位数字会话 ID 字符串。
  */
 function createClientSessionId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    const bytes = new Uint8Array(4);
-    crypto.getRandomValues(bytes);
-    const hex = Array.from(bytes)
-      .map((byteVal) => byteVal.toString(16).padStart(2, '0'))
-      .join('');
-    return `ses_${hex}`;
-  }
-  const fallbackHex = Math.floor(Math.random() * 0xffffffff)
-    .toString(16)
-    .padStart(8, '0');
-  return `ses_${fallbackHex}`;
+  return consoleCaps.createTimeOrderedSessionId();
 }
 
 /**
@@ -3233,6 +3245,7 @@ const CHAT_VIRTUOSO_PARTS: virtuoso.Components<ChatStreamItem> = {
 /** 左侧固定极窄图标轨组件属性。 */
 interface IconRailProps {
   readonly activeMode: types.PrimaryConsoleMode;    /** 当前激活的主模式 */
+  readonly enabledModes?: readonly types.PrimaryConsoleMode[]; /** 允许展示的主模式导航列表 */
   readonly archSubTab: 'causal' | 'skeleton' | 'tutorial'; /** 当前激活的架构子视图（架构画布 / 骨架竖图 / 架构原理） */
   readonly themeMode: types.ChatThemeMode;          /** 当前激活主题 ID */
   readonly hotUpdatedVersion: string | undefined;   /** 探测到的后端热更新版本号 */
@@ -3259,7 +3272,8 @@ interface IconRailProps {
 function IconRail(props: IconRailProps): react.JSX.Element {
   const isMainNative = nativeShell.isMainNativeWindow();
   const [archMenuOpen, setArchMenuOpen] = react.useState<boolean>(false);
-  const modeItems: ReadonlyArray<{
+  const enabledModeSet = new Set<types.PrimaryConsoleMode>(props.enabledModes ?? consoleCaps.DEFAULT_ENABLED_NAVS);
+  const allModeItems: ReadonlyArray<{
     readonly mode: types.PrimaryConsoleMode;
     readonly label: string;
     readonly shortLabel: string;
@@ -3295,6 +3309,7 @@ function IconRail(props: IconRailProps): react.JSX.Element {
       icon: <antdIcons.ApartmentOutlined />,
     },
   ];
+  const modeItems = allModeItems.filter((item) => enabledModeSet.has(item.mode));
 
   let reloadBtnClass = 'jb-rail-btn';
   let reloadTooltip = '整页刷新（拉取最新控制台）';
@@ -3600,6 +3615,7 @@ function MobileHeader(props: MobileHeaderProps): react.JSX.Element {
 /** 手机端底部固定 App TabBar 组件属性。 */
 interface MobileTabBarProps {
   readonly activeMode: types.PrimaryConsoleMode;                         /** 当前激活的主模式 */
+  readonly enabledModes?: readonly types.PrimaryConsoleMode[];           /** 允许展示的主模式导航列表 */
   readonly mobileSettingsActive: boolean;                                /** 是否选中底部「设置」页签 */
   readonly pendingApprovalCount: number;                                 /** 待审批计数（展示小红点） */
   readonly unackedReplyCount?: number;                                   /** 当前待阅未读 AI 回复条数 */
@@ -3614,7 +3630,8 @@ interface MobileTabBarProps {
  * @returns 底部固定导航栏 DOM。
  */
 function MobileTabBar(props: MobileTabBarProps): react.JSX.Element {
-  const tabItems: ReadonlyArray<{
+  const enabledModeSet = new Set<types.PrimaryConsoleMode>(props.enabledModes ?? consoleCaps.DEFAULT_ENABLED_NAVS);
+  const allTabItems: ReadonlyArray<{
     readonly key: 'bots' | 'tasks' | 'workspace' | 'settings';
     readonly label: string;
     readonly icon: react.JSX.Element;
@@ -3624,6 +3641,7 @@ function MobileTabBar(props: MobileTabBarProps): react.JSX.Element {
     { key: 'workspace', label: '工作区', icon: <antdIcons.FolderOpenOutlined /> },
     { key: 'settings', label: '设置', icon: <antdIcons.SettingOutlined /> },
   ];
+  const tabItems = allTabItems.filter((item) => item.key === 'settings' || enabledModeSet.has(item.key));
 
   return (
     <nav className="jb-mobile-tabbar" data-tour="nav-modes" role="tablist" aria-label="底部主导航栏">
@@ -3692,6 +3710,20 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     return readStoredActiveMode();
   });
   const [healthStatus, setHealthStatus] = react.useState<types.HealthResponse | undefined>(undefined);
+  const consoleCapabilities = react.useMemo(
+    () => consoleCaps.parseConsoleCapabilities(healthStatus),
+    [healthStatus],
+  );
+  const capabilitiesRef = react.useRef<consoleCaps.ConsoleCapabilities>(consoleCapabilities);
+  capabilitiesRef.current = consoleCapabilities;
+
+  react.useEffect(() => {
+    if (healthStatus === undefined) return;
+    if (consoleCapabilities.enabledNavs.includes(activeMode)) return;
+
+    const fallbackMode = consoleCapabilities.enabledNavs[0] ?? 'bots';
+    setActiveMode(fallbackMode);
+  }, [healthStatus, consoleCapabilities.enabledNavs, activeMode]);
   const [healthOnline, setHealthOnline] = react.useState<boolean>(true);
   const loadedAppVersionRef = react.useRef<string | undefined>(undefined);
   const [hotUpdatedVersion, setHotUpdatedVersion] = react.useState<string | undefined>(undefined);
@@ -4054,10 +4086,14 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   /** 切换主模式（独立工作台模式不污染主控台 localStorage 记忆），同时收起移动端设置页与抽屉。 */
   const handleSelectPrimaryMode = react.useCallback(
     (nextMode: types.PrimaryConsoleMode): void => {
+      let resolvedMode = nextMode;
+      if (!capabilitiesRef.current.enabledNavs.includes(nextMode)) {
+        resolvedMode = capabilitiesRef.current.enabledNavs[0] ?? 'bots';
+      }
       setMobileSettingsActive(false);
-      setActiveMode(nextMode);
+      setActiveMode(resolvedMode);
       if (!standaloneWorkbench) {
-        persistActiveMode(nextMode);
+        persistActiveMode(resolvedMode);
       }
       setMobileNavOpen(false);
     },
@@ -4313,6 +4349,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
   /** 拉取托管外部程序状态。 */
   const refreshPrograms = react.useCallback(async (): Promise<void> => {
+    if (!capabilitiesRef.current.programs) {
+      setProgramList([]);
+      return;
+    }
     try {
       const programs = await api.fetchPrograms();
       setProgramList(programs);
@@ -4323,6 +4363,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
   /** 刷新全局模型运行健康度与冷却状态快照（移动端设置页展示用）。 */
   const refreshModelsHealthSnapshot = react.useCallback(async (): Promise<void> => {
+    if (!capabilitiesRef.current.modelsHealth) {
+      setModelsHealth(undefined);
+      return;
+    }
     setLoadingModelsHealth(true);
     try {
       const snapshot = await api.fetchModelsHealth();
@@ -4336,6 +4380,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
   /** 拉取授权工作区清单供主聊天右侧关联面板展示与子会话派发选择。 */
   const refreshWorkspaces = react.useCallback(async (): Promise<void> => {
+    if (!capabilitiesRef.current.workspace) {
+      setWorkspaceList([]);
+      return;
+    }
     try {
       const wsRes = await api.fetchWorkspaces();
       if (wsRes.available) {
@@ -4432,6 +4480,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
   /** 管理员拉取用户账号列表（GET ./api/users）。 */
   const refreshManagedUsers = react.useCallback(async (): Promise<void> => {
+    if (!capabilitiesRef.current.userMgmt) {
+      setManagedUsers([]);
+      return;
+    }
     setLoadingManagedUsers(true);
     setManagedUsersError(undefined);
     try {
@@ -4497,7 +4549,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       traceFetchSeqRef.current += 1;
       const reqSeq = traceFetchSeqRef.current;
 
-      if (targetSessionId === undefined) {
+      if (!capabilitiesRef.current.trace || targetSessionId === undefined) {
         traceFetchAbortRef.current = null;
         traceLoadedContextRef.current = null;
         highestTraceSeqRef.current = 0;
@@ -4693,6 +4745,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
   /** 拉取管理员事件轨迹存储统计（GET ./api/trace/stats）；403 时优雅隐藏卡片。 */
   const refreshTraceStats = react.useCallback(async (): Promise<void> => {
+    if (!capabilitiesRef.current.trace) {
+      setTraceStatsAvailable(false);
+      return;
+    }
     setLoadingTraceStats(true);
     setTraceStatsError(undefined);
     try {
@@ -4746,6 +4802,11 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   /** 拉取人工审批工单列表（404 时温和降级；401 暂停后台静默轮询待用户补填令牌）。 */
   const refreshApprovals = react.useCallback(
     async (options?: { readonly silent?: boolean; readonly signal?: AbortSignal }): Promise<void> => {
+      if (!capabilitiesRef.current.approvals) {
+        setApprovalPluginAvailable(false);
+        setApprovalList([]);
+        return;
+      }
       const isSilent = options?.silent === true;
       if (!isSilent) {
         setLoadingApprovals(true);
@@ -4788,16 +4849,15 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     [],
   );
 
-  //M 首次挂载先探测健康状态与身份认证（本机 200 直进，远端 401 直接切入全屏登录门户，绝不抢跑拉业务接口报错）。
+  //M 首次挂载并发等待健康能力探测与身份认证，确保在触发业务请求前已就绪能力开关矩阵（防未挂载接口 404）。
   react.useEffect(() => {
     const controller = new AbortController();
-    void refreshHealth();
+    void Promise.allSettled([refreshHealth(), api.probeAuthStatus(controller.signal)]).then((settled) => {
+      if (controller.signal.aborted) return;
 
-    void api
-      .probeAuthStatus(controller.signal)
-      .then((probeRes) => {
-        if (controller.signal.aborted) return;
-
+      const probeOutcome = settled[1];
+      if (probeOutcome.status === 'fulfilled') {
+        const probeRes = probeOutcome.value;
         if (probeRes.status === 'unauthenticated') {
           setAuthMe(probeRes.me);
           setAuthRequired(true);
@@ -4809,15 +4869,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         if (probeRes.status === 'authenticated') {
           setAuthMe(probeRes.me);
         }
-        setAuthRequired(false);
-        setAuthChecked(true);
-      })
-      .catch(() => {
-        if (controller.signal.aborted) return;
-
-        setAuthRequired(false);
-        setAuthChecked(true);
-      });
+      }
+      setAuthRequired(false);
+      setAuthChecked(true);
+    });
 
     const healthInterval = window.setInterval(() => {
       void refreshHealth();
@@ -4933,7 +4988,9 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     setLoadingOlderTrace(false);
     traceLoadedContextRef.current = null;
     highestTraceSeqRef.current = 0;
-    if (activeSessionId === undefined || !authChecked || authRequired) return;
+    if (activeSessionId === undefined || !authChecked || authRequired || !consoleCapabilities.trace) {
+      return;
+    }
 
     const controller = new AbortController();
     const targetSessionId = activeSessionId;
@@ -4957,7 +5014,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [activeSessionId, authChecked, authRequired]);
+  }, [activeSessionId, authChecked, authRequired, consoleCapabilities.trace]);
 
   //M 右侧「事件轨迹」页签打开期间，随当前会话切换、筛选切换与消息完成后自动刷新事件轨迹（同会话同筛选增量补拉以保历史页）。
   react.useEffect(() => {
@@ -6997,6 +7054,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
   /** 读取节点级审批放行模式配置（GET ./api/approvals/settings；非管理员或未挂载时静默降级）。 */
   const refreshApprovalSettings = react.useCallback(async (): Promise<void> => {
+    if (!capabilitiesRef.current.approvals) {
+      setApprovalSettingsAvailable(false);
+      return;
+    }
     try {
       const cfg = await api.fetchApprovalSettings();
       setApprovalSettingsAvailable(cfg.available);
@@ -7030,6 +7091,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
   /** 拉取「待阅回复」功能配置开关状态（默认 false，服务端 404 时静默关闭）。 */
   const refreshReplyAckSettings = react.useCallback(async (): Promise<boolean> => {
+    if (!capabilitiesRef.current.replyAck) {
+      setReplyAckEnabled(false);
+      return false;
+    }
     try {
       const cfg = await api.fetchReplyAckSettings();
       setReplyAckEnabled(cfg.enabled);
@@ -7049,7 +7114,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   /** 拉取全局未读 AI 回复列表及当前激活会话的气泡已读引用（单调序号防旧轮询回弹，并过滤仍在途的乐观已读项）。 */
   const refreshUnackedReplies = react.useCallback(
     async (options?: { readonly silent?: boolean; readonly sessionId?: string }): Promise<void> => {
-      if (!replyAckEnabledRef.current) return;
+      if (!capabilitiesRef.current.replyAck || !replyAckEnabledRef.current) return;
 
       const fetchSeq = replyAckFetchSeqRef.current + 1;
       replyAckFetchSeqRef.current = fetchSeq;
@@ -7696,7 +7761,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   }
 
   const effectiveRole = authMe?.user?.role ?? authMe?.role;
-  const canImportSpoke = effectiveRole !== 'guest' && effectiveRole !== 'anonymous';
+  const canImportSpoke = consoleCapabilities.peerNode && effectiveRole !== 'guest' && effectiveRole !== 'anonymous';
   const selectedBotIdSafe = selectedBot?.id ?? '';
 
   const activityByBot = react.useMemo(() => {
@@ -7913,6 +7978,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   const titleBarElement = (
     <titleBar.TitleBar
       authenticated={authChecked && !authRequired}
+      showProgramsPopover={consoleCapabilities.programs}
       kernelVersion={kernelVersion}
       shellVersion={shellVersion}
       healthOnline={healthOnline}
@@ -7987,6 +8053,15 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     && activeMode === 'bots'
     && !showMobileConversationsList;
 
+  let navigateWorkspaceHandler: (() => void) | undefined;
+  if (consoleCapabilities.workspace) {
+    navigateWorkspaceHandler = () => handleSelectPrimaryMode('workspace');
+  }
+  let navigateTasksHandler: (() => void) | undefined;
+  if (consoleCapabilities.tasks) {
+    navigateTasksHandler = () => handleSelectPrimaryMode('tasks');
+  }
+
   return (
     <div className="jb-app-frame">
       {titleBarElement}
@@ -7995,6 +8070,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       {!isCompactViewport && (
         <IconRail
           activeMode={activeMode}
+          enabledModes={consoleCapabilities.enabledNavs}
           archSubTab={archSubTab}
           themeMode={props.themeMode}
           hotUpdatedVersion={hotUpdatedVersion}
@@ -8270,19 +8346,21 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                     </button>
                   </antd.Tooltip>
                 )}
-                <antd.Tooltip title="导出当前会话为 Obsidian Markdown">
-                  <antd.Button
-                    size="small"
-                    type="text"
-                    icon={<antdIcons.DownloadOutlined />}
-                    loading={exportingSessionMd}
-                    disabled={activeSessionId === undefined || activeSessionId.trim().length === 0}
-                    aria-label="导出当前会话为 Markdown"
-                    onClick={() => void handleExportActiveSessionMarkdown()}
-                  >
-                    <span className="jb-btn-label">导出 MD</span>
-                  </antd.Button>
-                </antd.Tooltip>
+                {consoleCapabilities.exportSession && (
+                  <antd.Tooltip title="导出当前会话为 Obsidian Markdown">
+                    <antd.Button
+                      size="small"
+                      type="text"
+                      icon={<antdIcons.DownloadOutlined />}
+                      loading={exportingSessionMd}
+                      disabled={activeSessionId === undefined || activeSessionId.trim().length === 0}
+                      aria-label="导出当前会话为 Markdown"
+                      onClick={() => void handleExportActiveSessionMarkdown()}
+                    >
+                      <span className="jb-btn-label">导出 MD</span>
+                    </antd.Button>
+                  </antd.Tooltip>
+                )}
                 <antd.Tooltip title="新会话（Ctrl/⌘+Shift+O）">
                   <antd.Button
                     size="small"
@@ -8930,7 +9008,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                 selectedModel={selectedModel}
                 onChangeModel={setSelectedModel}
                 enableAttachments={true}
-                enableDebugToggle={true}
+                enableDebugToggle={consoleCapabilities.trace}
                 onSend={handleSendMessage}
                 onStop={handleStopSending}
               />
@@ -8971,6 +9049,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
               activeTaskId={activeTaskId}
               activeSessionMeta={activeMeta}
               workspaces={workspaceList}
+              capabilities={consoleCapabilities}
               sessions={botSessionsTabSharedProps}
               trace={{
                 events: traceEvents,
@@ -9046,8 +9125,8 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                   parentSessionId: activeSessionIdRef.current,
                 });
               }}
-              onNavigateWorkspace={() => handleSelectPrimaryMode('workspace')}
-              onNavigateTasks={() => handleSelectPrimaryMode('tasks')}
+              onNavigateWorkspace={navigateWorkspaceHandler}
+              onNavigateTasks={navigateTasksHandler}
               onOpenCtlistWindow={handleOpenCtlistWindow}
               onSummaryCountsChange={handleContextSummaryCounts}
             />
@@ -9074,92 +9153,96 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
         {/* 模式 2：任务清单（默认直达全量 CTList 工作清单 + 待拍板中心 + SQLite 自动化任务池轻切换） */}
         <div className={tasksPaneClass} aria-hidden={activeMode !== 'tasks' || showMobileSettingsView}>
-          <div className="jb-tasks-unified">
-            <div className="jb-tasks-subbar" role="navigation" aria-label="任务清单视图切换">
-              <div className="jb-tasks-subbar__tabs" role="tablist" aria-label="任务清单子视图">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tasksSubTab === 'ctlist'}
-                  data-active={tasksSubTab === 'ctlist'}
-                  className="jb-tasks-subbar__btn"
-                  onClick={() => setTasksSubTab('ctlist')}
-                >
-                  <antdIcons.UnorderedListOutlined />
-                  <span>工作清单</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tasksSubTab === 'decisions'}
-                  data-active={tasksSubTab === 'decisions'}
-                  className="jb-tasks-subbar__btn"
-                  onClick={() => setTasksSubTab('decisions')}
-                >
-                  <antdIcons.ThunderboltOutlined />
-                  <span>待拍板</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tasksSubTab === 'pool'}
-                  data-active={tasksSubTab === 'pool'}
-                  className="jb-tasks-subbar__btn"
-                  onClick={() => setTasksSubTab('pool')}
-                >
-                  <antdIcons.ScheduleOutlined />
-                  <span>自动化任务池</span>
-                </button>
+          {consoleCapabilities.tasks && (
+            <div className="jb-tasks-unified">
+              <div className="jb-tasks-subbar" role="navigation" aria-label="任务清单视图切换">
+                <div className="jb-tasks-subbar__tabs" role="tablist" aria-label="任务清单子视图">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tasksSubTab === 'ctlist'}
+                    data-active={tasksSubTab === 'ctlist'}
+                    className="jb-tasks-subbar__btn"
+                    onClick={() => setTasksSubTab('ctlist')}
+                  >
+                    <antdIcons.UnorderedListOutlined />
+                    <span>工作清单</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tasksSubTab === 'decisions'}
+                    data-active={tasksSubTab === 'decisions'}
+                    className="jb-tasks-subbar__btn"
+                    onClick={() => setTasksSubTab('decisions')}
+                  >
+                    <antdIcons.ThunderboltOutlined />
+                    <span>待拍板</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tasksSubTab === 'pool'}
+                    data-active={tasksSubTab === 'pool'}
+                    className="jb-tasks-subbar__btn"
+                    onClick={() => setTasksSubTab('pool')}
+                  >
+                    <antdIcons.ScheduleOutlined />
+                    <span>自动化任务池</span>
+                  </button>
+                </div>
+
+                <div className="jb-tasks-subbar__actions">
+                  <button
+                    type="button"
+                    className="jb-tasks-subbar__ext-btn"
+                    title="在新窗口打开当前清单页面"
+                    onClick={() => {
+                      void handleOpenCtlistWindow(activeCtlistFrameSrc, activeCtlistWindowTitle);
+                    }}
+                  >
+                    <antdIcons.ExportOutlined />
+                    <span>新窗口打开</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="jb-tasks-subbar__actions">
-                <button
-                  type="button"
-                  className="jb-tasks-subbar__ext-btn"
-                  title="在新窗口打开当前清单页面"
-                  onClick={() => {
-                    void handleOpenCtlistWindow(activeCtlistFrameSrc, activeCtlistWindowTitle);
-                  }}
-                >
-                  <antdIcons.ExportOutlined />
-                  <span>新窗口打开</span>
-                </button>
+              <div className="jb-tasks-host" style={{ display: ctlistHostDisplay }}>
+                {tasksCtlistMounted && (
+                  <iframe
+                    className="jb-tasks-iframe"
+                    src={activeCtlistFrameSrc}
+                    title={activeCtlistWindowTitle}
+                  />
+                )}
               </div>
-            </div>
 
-            <div className="jb-tasks-host" style={{ display: ctlistHostDisplay }}>
-              {tasksCtlistMounted && (
-                <iframe
-                  className="jb-tasks-iframe"
-                  src={activeCtlistFrameSrc}
-                  title={activeCtlistWindowTitle}
+              <div className="jb-tasks-host" style={{ display: tasksPoolHostDisplay }}>
+                <tasksView.TasksView
+                  active={activeMode === 'tasks' && tasksSubTab === 'pool' && !showMobileSettingsView}
+                  botList={botList}
+                  isCompactViewport={isCompactViewport}
+                  standaloneWorkbench={standaloneWorkbench}
+                  refreshNonce={tasksRefreshNonce}
+                  guideFocusCommand={tasksGuideCmd}
+                  onDirtyStateChange={setTasksDirty}
+                  flushSaveRef={tasksFlushSaveRef}
+                  onMobileDetailOpenChange={setMobileTaskDetailOpen}
                 />
-              )}
+              </div>
             </div>
-
-            <div className="jb-tasks-host" style={{ display: tasksPoolHostDisplay }}>
-              <tasksView.TasksView
-                active={activeMode === 'tasks' && tasksSubTab === 'pool' && !showMobileSettingsView}
-                botList={botList}
-                isCompactViewport={isCompactViewport}
-                standaloneWorkbench={standaloneWorkbench}
-                refreshNonce={tasksRefreshNonce}
-                guideFocusCommand={tasksGuideCmd}
-                onDirtyStateChange={setTasksDirty}
-                flushSaveRef={tasksFlushSaveRef}
-                onMobileDetailOpenChange={setMobileTaskDetailOpen}
-              />
-            </div>
-          </div>
+          )}
         </div>
 
         {/* 模式 3：Workspace 工作区模式 */}
         <div className={workspacePaneClass} aria-hidden={activeMode !== 'workspace' || showMobileSettingsView}>
-          <workspaceView.WorkspaceView
-            active={activeMode === 'workspace' && !showMobileSettingsView}
-            isCompactViewport={isCompactViewport}
-            guideTabCommand={wsGuideTabCmd}
-          />
+          {consoleCapabilities.workspace && (
+            <workspaceView.WorkspaceView
+              active={activeMode === 'workspace' && !showMobileSettingsView}
+              isCompactViewport={isCompactViewport}
+              guideTabCommand={wsGuideTabCmd}
+            />
+          )}
         </div>
 
         {/* 模式 4：全宽架构视图（桌面端由主导航「架构」悬浮浮层切换「架构画布 / 架构原理」，彻底去除左侧空栏） */}
@@ -9167,65 +9250,70 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           className={`${tutorialPaneClass} jb-mode-pane--arch`}
           aria-hidden={activeMode !== 'tutorial' || showMobileSettingsView}
         >
-          {isCompactViewport && (
-            <archNavMenu.ArchMobileSwitch
-              archSubTab={archSubTab}
-              onSelectSubTab={setArchSubTab}
-            />
-          )}
+          {consoleCapabilities.arch && (
+            <>
+              {isCompactViewport && (
+                <archNavMenu.ArchMobileSwitch
+                  archSubTab={archSubTab}
+                  onSelectSubTab={setArchSubTab}
+                />
+              )}
 
-          {archSubTab === 'causal' && (
-            <div className="jb-arch-host">
-              <causalArchView.CausalArchView
-                active={activeMode === 'tutorial' && archSubTab === 'causal' && !showMobileSettingsView}
-                isCompactViewport={isCompactViewport}
-                standaloneWorkbench={standaloneWorkbench}
-                onNavigateMode={(nextMode) => {
-                  if (
-                    nextMode === 'bots'
-                    || nextMode === 'tasks'
-                    || nextMode === 'workspace'
-                    || nextMode === 'tutorial'
-                  ) {
-                    handleSelectPrimaryMode(nextMode);
-                  }
-                }}
-              />
-            </div>
-          )}
+              {archSubTab === 'causal' && (
+                <div className="jb-arch-host">
+                  <causalArchView.CausalArchView
+                    active={activeMode === 'tutorial' && archSubTab === 'causal' && !showMobileSettingsView}
+                    isCompactViewport={isCompactViewport}
+                    standaloneWorkbench={standaloneWorkbench}
+                    onNavigateMode={(nextMode) => {
+                      if (
+                        nextMode === 'bots'
+                        || nextMode === 'tasks'
+                        || nextMode === 'workspace'
+                        || nextMode === 'tutorial'
+                      ) {
+                        handleSelectPrimaryMode(nextMode);
+                      }
+                    }}
+                  />
+                </div>
+              )}
 
-          {archSubTab === 'skeleton' && (
-            <div className="jb-arch-host">
-              <skeletonSpineView.SkeletonSpineView
-                active={activeMode === 'tutorial' && archSubTab === 'skeleton' && !showMobileSettingsView}
-                isCompactViewport={isCompactViewport}
-              />
-            </div>
-          )}
+              {archSubTab === 'skeleton' && (
+                <div className="jb-arch-host">
+                  <skeletonSpineView.SkeletonSpineView
+                    active={activeMode === 'tutorial' && archSubTab === 'skeleton' && !showMobileSettingsView}
+                    isCompactViewport={isCompactViewport}
+                  />
+                </div>
+              )}
 
-          <div
-            className="jb-arch-host"
-            style={{ display: tutorialHostDisplay }}
-          >
-            <tutorialView.TutorialView
-              active={activeMode === 'tutorial' && archSubTab === 'tutorial' && !showMobileSettingsView}
-              isCompactViewport={isCompactViewport}
-              kernelVersion={kernelVersion}
-              healthOnline={healthOnline}
-              botCount={botList.length}
-              standaloneWorkbench={standaloneWorkbench}
-              requestedTab={tutGuideTabReq}
-              completedGuideIds={completedGuideIds}
-              onNavigateMode={handleSelectPrimaryMode}
-              onOpenGuideHub={handleOpenGuideHub}
-              onStartGuideTopic={(topicId) => handleStartGuideTour(topicId, 0)}
-            />
-          </div>
+              <div
+                className="jb-arch-host"
+                style={{ display: tutorialHostDisplay }}
+              >
+                <tutorialView.TutorialView
+                  active={activeMode === 'tutorial' && archSubTab === 'tutorial' && !showMobileSettingsView}
+                  isCompactViewport={isCompactViewport}
+                  kernelVersion={kernelVersion}
+                  healthOnline={healthOnline}
+                  botCount={botList.length}
+                  standaloneWorkbench={standaloneWorkbench}
+                  requestedTab={tutGuideTabReq}
+                  completedGuideIds={completedGuideIds}
+                  onNavigateMode={handleSelectPrimaryMode}
+                  onOpenGuideHub={handleOpenGuideHub}
+                  onStartGuideTopic={(topicId) => handleStartGuideTour(topicId, 0)}
+                />
+              </div>
+            </>
+          )}
         </div>
 
         {/* 手机端底部第四栏「⚙ 设置」完整设置页 */}
         {showMobileSettingsView && (
           <MobileSettingsView
+            capabilities={consoleCapabilities}
             modelsHealth={modelsHealth}
             loadingModelsHealth={loadingModelsHealth}
             onRefreshModelsHealth={refreshModelsHealthSnapshot}
@@ -9272,6 +9360,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       {showMobileTabBar && (
         <MobileTabBar
           activeMode={activeMode}
+          enabledModes={consoleCapabilities.enabledNavs}
           mobileSettingsActive={mobileSettingsActive}
           pendingApprovalCount={pendingApprovalCount}
           unackedReplyCount={globalUnackedBadgeCount}
@@ -9296,6 +9385,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
       {/* 统一设置抽屉（账号 / 配置 / 令牌 / 托管程序） */}
       <SettingsDrawer
+        capabilities={consoleCapabilities}
         open={settingsOpen}
         drawerSize={opsDrawerSize}
         authMe={authMe}
@@ -9380,25 +9470,29 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       </antd.Drawer>
 
       {/* Bot 侧栏 1 步直达的轻量级 Spoke 快速导入弹窗 */}
-      <peerNodeModal.SpokeQuickImportModal
-        open={spokeImportOpen}
-        isCompactViewport={isCompactViewport}
-        onClose={() => setSpokeImportOpen(false)}
-        onImported={handleSpokeImported}
-        onOpenAdvanced={handleOpenPeerNodeAdvanced}
-      />
+      {consoleCapabilities.peerNode && (
+        <peerNodeModal.SpokeQuickImportModal
+          open={spokeImportOpen}
+          isCompactViewport={isCompactViewport}
+          onClose={() => setSpokeImportOpen(false)}
+          onImported={handleSpokeImported}
+          onOpenAdvanced={handleOpenPeerNodeAdvanced}
+        />
+      )}
 
       {/* 节点互联 / 添加外部渠道 Bot 完整弹窗 */}
-      <peerNodeModal.PeerNodeModal
-        open={peerNodeModalOpen}
-        isBossAdmin={authMe?.role === 'boss_admin' || authMe?.user?.role === 'boss_admin'}
-        initialTab={peerNodeInitialTab}
-        botList={botList}
-        onImported={(importedEvent) => {
-          void handleSpokeImported(importedEvent);
-        }}
-        onClose={() => setPeerNodeModalOpen(false)}
-      />
+      {consoleCapabilities.peerNode && (
+        <peerNodeModal.PeerNodeModal
+          open={peerNodeModalOpen}
+          isBossAdmin={authMe?.role === 'boss_admin' || authMe?.user?.role === 'boss_admin'}
+          initialTab={peerNodeInitialTab}
+          botList={botList}
+          onImported={(importedEvent) => {
+            void handleSpokeImported(importedEvent);
+          }}
+          onClose={() => setPeerNodeModalOpen(false)}
+        />
+      )}
 
       {/* 登录 JimuBots 双模式弹窗（账号密码默认 + 令牌登录备用） */}
       <TokenAuthModal
@@ -9436,6 +9530,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         drawerSize={opsDrawerSize}
         activeMode={activeMode}
         completedTopicIds={completedGuideIds}
+        capabilities={consoleCapabilities}
         onClose={() => setGuideHubOpen(false)}
         onStartTour={handleStartGuideTour}
         onResetProgress={handleResetGuideProgress}
@@ -9445,6 +9540,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       <interactiveGuide.InteractiveTourOverlay
         activeTour={activeGuideTour}
         isCompactViewport={isCompactViewport}
+        capabilities={consoleCapabilities}
         onPrepareStep={handlePrepareGuideStep}
         onChangeStep={(nextStepIdx) => {
           setActiveGuideTour((prevTour) => {

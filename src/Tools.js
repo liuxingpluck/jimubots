@@ -50,7 +50,7 @@ export class Tools extends cordis.Service {
     if (this.toolSpecs.has(toolSpec.name)) {
       throw new Error(`工具 ${toolSpec.name} 已经登记过了`);
     }
-    const registeredSpecs = this.toolSpecs;  //M 供 effect 卸载回调引用登记表
+    const registeredSpecs = this.toolSpecs;
     this.ctx.effect(() => {
       registeredSpecs.set(toolSpec.name, toolSpec);
       return () => {
@@ -66,7 +66,7 @@ export class Tools extends cordis.Service {
    */
   listForKind(sessionKind) {
     /** @type {import('./Types.ts').ToolSummary[]} */
-    const summaries = [];  //M 过滤后的工具摘要清单
+    const summaries = [];
     for (const spec of this.toolSpecs.values()) {
       if (!spec.sessionKinds.includes(sessionKind)) {
         continue;
@@ -96,7 +96,7 @@ export class Tools extends cordis.Service {
     }
 
     /** @type {import('./Types.ts').ToolGate} */
-    const toolGate = { session, call: toolCall };  //M 关口三载荷
+    const toolGate = { session, call: toolCall };
     await this.bus.emit({
       from: 'tools',
       event: 'session/before-tool',
@@ -114,9 +114,11 @@ export class Tools extends cordis.Service {
     }
     if (toolGate.deny !== undefined) return { text: `未执行：${toolGate.deny}`, isError: true };
 
-    const toolSpec = this.toolSpecs.get(toolCall.name);  //M 查找目标工具定义
-    //G 工具未注册或未向当前会话类型开放时收敛为可读错误结果。
-    if (toolSpec === undefined || !toolSpec.sessionKinds.includes(session.row.kind)) {
+    const toolSpec = this.toolSpecs.get(toolCall.name);
+    if (toolSpec === undefined) return { text: `没有这个工具：${toolCall.name}`, isError: true };
+
+    //G 工具未向当前会话类型开放时收敛为可读错误结果。
+    if (!toolSpec.sessionKinds.includes(session.row.kind)) {
       return { text: `没有这个工具：${toolCall.name}`, isError: true };
     }
     return sessionUtils.安全执行工具(toolSpec.requiredParams, toolCall, () =>

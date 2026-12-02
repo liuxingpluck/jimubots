@@ -6,13 +6,31 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as jimubotsPlugin from '../eslint-plugin-jimubots/index.mjs';
 
-/** 主线骨架四件套路径清单。 */
-export const SKELETON_FILES: readonly string[] = [
-  'src/Main.ts',
-  'src/Resources.ts',
-  'src/Sessions.ts',
-  'src/Tools.ts',
+/** 主线骨架四件套基路径清单（优先匹配 .ts，不存在则匹配 .js）。 */
+export const SKELETON_CORE_BASES: readonly string[] = [
+  'src/Main',
+  'src/Resources',
+  'src/Sessions',
+  'src/Tools',
 ];
+
+/**
+ * 解析当前生效的主线骨架四件套文件路径（兼容 TS 骨架与 JS+JSDoc 骨架）。
+ * @param repoRoot 仓库根目录。
+ * @returns 实际存在的四件套相对路径清单。
+ */
+function resolveSkeletonFiles(repoRoot: string): string[] {
+  const files: string[] = [];
+  for (const base of SKELETON_CORE_BASES) {
+    const tsPath = `${base}.ts`;
+    if (fs.existsSync(path.resolve(repoRoot, tsPath))) {
+      files.push(tsPath);
+      continue;
+    }
+    files.push(`${base}.js`);
+  }
+  return files;
+}
 
 /** 主线骨架四件套去注释纯代码合计行数红线。 */
 export const SKELETON_LINE_BUDGET = 600;
@@ -45,7 +63,7 @@ export function checkSkeletonLines(
   let total = 0;
   let rawTotal = 0;
 
-  for (const file of SKELETON_FILES) {
+  for (const file of resolveSkeletonFiles(repoRoot)) {
     const abs = path.resolve(repoRoot, file);
     let pureLines = 0;
     let rawLines = 0;

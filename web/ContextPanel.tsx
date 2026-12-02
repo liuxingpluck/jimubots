@@ -10,6 +10,7 @@ import * as virtuoso from 'react-virtuoso';
 import * as botSessionsTab from '@web/BotSessionsTab';
 import * as sharedUi from '@web/SharedUi';
 import * as api from './Api.ts';
+import * as consoleCaps from './ConsoleCapabilities.ts';
 import * as nativeLinks from './NativeLinks.ts';
 import type * as types from './Types.ts';
 
@@ -146,6 +147,7 @@ export interface ContextPanelProps {
   readonly activeTaskId?: string;                                        /** 关联任务 ID */
   readonly activeSessionMeta?: Record<string, unknown>;                  /** 当前会话扩展元数据 */
   readonly workspaces: readonly types.WorkspaceProfile[];                /** 可选授权工作区列表 */
+  readonly capabilities?: consoleCaps.ConsoleCapabilities;              /** 可选模块与页签开关 */
   readonly sessions?: Omit<
     botSessionsTab.BotSessionsTabProps,
     'childSubSessions' | 'subSessionControls'
@@ -263,89 +265,6 @@ function normalizeVisibleTab(tab: ContextPanelTab): VisibleContextTab {
   if (tab === 'subsessions') return 'sessions';
 
   return tab;
-}
-
-/** 格式化快照变量字典的紧凑值。 */
-function formatPanelFactValue(factValue: unknown): string {
-  if (factValue === null) return 'null';
-  if (factValue === undefined) return 'undefined';
-  if (typeof factValue === 'string') return factValue;
-  if (typeof factValue === 'number' || typeof factValue === 'boolean') return String(factValue);
-
-  try {
-    return JSON.stringify(factValue);
-  } catch {
-    return '[Unserializable]';
-  }
-}
-
-/** 美化脱敏后的快照内容展示。 */
-function formatPanelBlobContent(rawContent: string): string {
-  const trimmed = rawContent.trim();
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return rawContent;
-
-  try {
-    const parsedJson: unknown = JSON.parse(trimmed);
-    return JSON.stringify(parsedJson, null, 2);
-  } catch {
-    return rawContent;
-  }
-}
-
-/**
- * 格式化模型 Token 用量紧凑读数（例如 `1.2K` / `2.5M`）。
- * @param rawTokens 原始 Token 计数。
- * @returns 紧凑展示字符串。
- */
-function formatHealthTokenCount(rawTokens: number): string {
-  if (!Number.isFinite(rawTokens) || rawTokens <= 0) return '0';
-  if (rawTokens >= 1_000_000) return `${(rawTokens / 1_000_000).toFixed(1)}M`;
-  if (rawTokens >= 1_000) return `${(rawTokens / 1_000).toFixed(1)}K`;
-
-  return String(Math.round(rawTokens));
-}
-
-/**
- * 计算单个冷却中模型的实时剩余冷却秒数。
- * @param entry 模型健康度条目。
- * @param nowMs 当前毫秒时间戳。
- * @returns 剩余冷却秒数（非冷却态返回 0）。
- */
-function computeModelCooldownSec(entry: types.ModelHealthEntry, nowMs: number): number {
-  if (entry.state !== 'cooldown') return 0;
-
-  if (entry.cooldownUntil !== null && Number.isFinite(entry.cooldownUntil)) {
-    const deltaMs = entry.cooldownUntil - nowMs;
-    if (deltaMs <= 0) return 0;
-
-    return Math.ceil(deltaMs / 1000);
-  }
-  if (entry.cooldownRemainingMs <= 0) return 0;
-
-  return Math.ceil(entry.cooldownRemainingMs / 1000);
-}
-
-/**
- * 判断当前会话来源渠道（飞书 / 网页）。
- * @param input 会话 ID、渠道字段与扩展元数据。
- * @returns 来源渠道枚举 `'feishu' | 'web'`。
- */
-function resolveSessionSourceKind(input: {
-  readonly sessionId: string | undefined;
-  readonly channel?: string;
-  readonly meta?: Record<string, unknown>;
-}): 'feishu' | 'web' {
-  if (input.channel !== undefined && input.channel.trim().toLowerCase() === 'feishu') {
-    return 'feishu';
-  }
-  if (input.meta !== undefined && typeof input.meta.channel === 'string') {
-    if (input.meta.channel.trim().toLowerCase() === 'feishu') return 'feishu';
-  }
-  if (input.sessionId !== undefined) {
-    const cleanId = input.sessionId.trim();
-    if (cleanId.startsWith('ses_feishu_') || cleanId.startsWith('feishu_')) return 'feishu';
-  }
-  return 'web';
 }
 
 /** 收集当前上下文的匹配关键词。 */
@@ -473,28 +392,6 @@ function buildQuickCtlistCreatePayload(input: {
     title: cleanTitle,
     tags: api.normalizeTagList(collectedTags),
   };
-}
-
-/** 将可选工作区列表与当前绑定工作区合并去重。 */
-function buildSelectableWorkspaceNames(
-  workspaces: readonly types.WorkspaceProfile[],
-  activeWorkspace: string,
-): string[] {
-  const nameList: string[] = [];
-  const seen = new Set<string>();
-  const cleanActive = activeWorkspace.trim();
-  if (cleanActive.length > 0) {
-    seen.add(cleanActive);
-    nameList.push(cleanActive);
-  }
-  for (const wsProfile of workspaces) {
-    const cleanName = wsProfile.name.trim();
-    if (cleanName.length > 0 && !seen.has(cleanName)) {
-      seen.add(cleanName);
-      nameList.push(cleanName);
-    }
-  }
-  return nameList;
 }
 
 /** 单条关联任务行组件。 */
@@ -788,7 +685,7 @@ function TracePanelView(props: {
                           if (isChangedFact) {
                             factItemClass = 'jb-trace-fact jb-trace-fact--changed';
                           }
-                          const formattedFactVal = formatPanelFactValue(factVal);
+                          const formattedFactVal = consoleCaps.formatPanelFactValue(factVal);
                           return (
                             <div key={factKey} className={factItemClass}>
                               <span className="jb-trace-fact__k">{factKey}</span>
@@ -848,7 +745,9 @@ function TracePanelView(props: {
                                     复制
                                   </antd.Button>
                                 </div>
-                                <pre className="jb-trace-blob-pre">{formatPanelBlobContent(cachedBlob.content)}</pre>
+                                <pre className="jb-trace-blob-pre">
+                                  {consoleCaps.formatPanelBlobContent(cachedBlob.content)}
+                                </pre>
                               </>
                             )}
                           </div>
@@ -1163,7 +1062,7 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
   }, [ctlistItems, props.activeWorkspace, props.activeBotId, props.activeBotName, props.activeSessionId]);
 
   const selectableWorkspaces = react.useMemo(() => {
-    return buildSelectableWorkspaceNames(props.workspaces, props.activeWorkspace);
+    return consoleCaps.buildSelectableWorkspaceNames(props.workspaces, props.activeWorkspace);
   }, [props.workspaces, props.activeWorkspace]);
 
   react.useEffect(() => {
@@ -1269,41 +1168,63 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
     return modelsHealth.models.some((entry) => entry.state === 'cooldown' && entry.cooldownRemainingMs > 0);
   }, [modelsHealth]);
 
+  const caps = props.capabilities ?? consoleCaps.createDefaultCapabilities();
+
   react.useEffect(() => {
-    if (!props.active) return;
+    if (!caps.ctlist && activeTab === 'ctlist') {
+      setActiveTab('sessions');
+    }
+    if (!caps.trace && activeTab === 'trace') {
+      setActiveTab('sessions');
+    }
+    if (!caps.approvals && activeTab === 'approval') {
+      setActiveTab('sessions');
+    }
+  }, [caps.ctlist, caps.trace, caps.approvals, activeTab]);
+
+  react.useEffect(() => {
+    if (!props.active || !caps.subSessions) return;
 
     const controller = new AbortController();
     void refreshSubSessions({ silent: !props.open, signal: controller.signal });
     return () => controller.abort();
-  }, [props.active, props.activeSessionId, props.activeWorkspace, props.open, refreshSubSessions]);
+  }, [props.active, props.activeSessionId, props.activeWorkspace, props.open, caps.subSessions, refreshSubSessions]);
 
   react.useEffect(() => {
-    if (!props.active || !hasRunningSubSessions || props.activeSessionId === undefined) return;
+    if (!props.active || !caps.subSessions || !hasRunningSubSessions || props.activeSessionId === undefined) {
+      return;
+    }
 
     const pollTimer = window.setInterval(() => {
       void refreshSubSessions({ silent: true });
     }, SUBSESSION_POLL_INTERVAL_MS);
     return () => window.clearInterval(pollTimer);
-  }, [props.active, hasRunningSubSessions, props.activeSessionId, refreshSubSessions]);
+  }, [props.active, caps.subSessions, hasRunningSubSessions, props.activeSessionId, refreshSubSessions]);
 
   react.useEffect(() => {
-    if (!props.active) return;
+    if (!props.active || !caps.ctlist) return;
 
     const controller = new AbortController();
     void refreshCtlistItems({ silent: !props.open, signal: controller.signal });
     return () => controller.abort();
-  }, [props.active, props.open, refreshCtlistItems]);
+  }, [props.active, props.open, caps.ctlist, refreshCtlistItems]);
 
   react.useEffect(() => {
-    if (!props.active || !props.open || activeTab !== 'context') return;
+    if (!props.active || !props.open || activeTab !== 'context' || !caps.modelsHealth) return;
 
     const controller = new AbortController();
     void refreshModelsHealth({ silent: false, signal: controller.signal });
     return () => controller.abort();
-  }, [props.active, props.open, activeTab, refreshModelsHealth]);
+  }, [props.active, props.open, activeTab, caps.modelsHealth, refreshModelsHealth]);
 
   react.useEffect(() => {
-    if (!props.open || activeTab !== 'context' || !modelsHealthExpanded || !hasActiveModelCooldown) {
+    if (
+      !props.open
+      || activeTab !== 'context'
+      || !caps.modelsHealth
+      || !modelsHealthExpanded
+      || !hasActiveModelCooldown
+    ) {
       return;
     }
 
@@ -1312,15 +1233,19 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
       setHealthNowMs(Date.now());
     }, 1_000);
     return () => window.clearInterval(cooldownTickTimer);
-  }, [props.open, activeTab, modelsHealthExpanded, hasActiveModelCooldown]);
+  }, [props.open, activeTab, caps.modelsHealth, modelsHealthExpanded, hasActiveModelCooldown]);
 
   const handleRefreshAll = (): void => {
-    void refreshSubSessions({ silent: false });
-    void refreshCtlistItems({ silent: false });
+    if (caps.subSessions) {
+      void refreshSubSessions({ silent: false });
+    }
+    if (caps.ctlist) {
+      void refreshCtlistItems({ silent: false });
+    }
     if (activeTab === 'sessions' && props.sessions !== undefined) {
       void props.sessions.onRefresh();
     }
-    if (activeTab === 'context') {
+    if (activeTab === 'context' && caps.modelsHealth) {
       void refreshModelsHealth({ silent: false });
     }
     if (activeTab === 'trace' && props.trace !== undefined) {
@@ -1420,7 +1345,7 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
 
   const cleanWorkspace = props.activeWorkspace.trim();
   const matchedWorkspace = props.workspaces.find((wsEntry) => wsEntry.name === cleanWorkspace);
-  const sourceKind = resolveSessionSourceKind({
+  const sourceKind = consoleCaps.resolveSessionSourceKind({
     sessionId: props.activeSessionId,
     channel: props.activeChannel,
     meta: props.activeSessionMeta,
@@ -1497,7 +1422,7 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
     approvalCountText = String(pendingApprovalCount);
   }
 
-  const panelTabs: ReadonlyArray<{
+  const panelTabs: Array<{
     readonly key: VisibleContextTab;
     readonly label: string;
     readonly countText?: string;
@@ -1510,28 +1435,23 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
       countText: sessionCountText,
       activeDot: hasRunningAnySession,
     },
-    {
-      key: 'ctlist',
-      label: '关联任务',
-      countText: ctlistCountText,
-    },
-    {
-      key: 'trace',
-      label: '事件轨迹',
-      tourId: 'bots-trace-drawer',
-    },
-    {
+  ];
+  if (caps.ctlist) {
+    panelTabs.push({ key: 'ctlist', label: '关联任务', countText: ctlistCountText });
+  }
+  if (caps.trace) {
+    panelTabs.push({ key: 'trace', label: '事件轨迹', tourId: 'bots-trace-drawer' });
+  }
+  if (caps.approvals) {
+    panelTabs.push({
       key: 'approval',
       label: '审批',
       countText: approvalCountText,
       activeDot: pendingApprovalCount > 0,
       tourId: 'bots-approval-drawer',
-    },
-    {
-      key: 'context',
-      label: '状态与设置',
-    },
-  ];
+    });
+  }
+  panelTabs.push({ key: 'context', label: '状态与设置' });
 
   let dockButtonType: 'primary' | 'text' = 'text';
   if (props.rightOverlayMode === 'overlay') {
@@ -1645,7 +1565,7 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
             {...props.sessions}
             childSubSessions={subSessions}
             subSessionControls={{
-              available: subSessionsAvailable,
+              available: caps.subSessions && subSessionsAvailable,
               loading: loadingSubSessions,
               spawning: spawningSubSession,
               canSpawnForCurrentSession: canSpawnSubSessionForActiveBot,
@@ -1927,135 +1847,139 @@ export function ContextPanel(props: ContextPanelProps): react.JSX.Element | null
             </section>
 
             {/* 后台子会话已统一迁入「会话」页签，此处保留轻量快捷跳转 */}
-            <section className="jb-ctx-card" aria-label="后台子会话入口">
-              <div className="jb-ctx-card__head">
-                <span className="jb-ctx-card__title">
-                  <antdIcons.BranchesOutlined />
-                  <span>后台子会话</span>
-                  <span className="jb-ctx-count-pill">{String(subSessions.length)}</span>
-                  {hasRunningSubSessions && (
-                    <span className="jb-ctx-pulse-dot" title="存在运行中子会话，每 3 秒自动刷新" />
-                  )}
-                </span>
-                <button
-                  type="button"
-                  className="jb-ctx-link-btn"
-                  onClick={() => handleSelectTab('sessions')}
-                >
-                  <span>在「会话」页签管理</span>
-                  <antdIcons.RightOutlined />
-                </button>
-              </div>
-              <div className="jb-ctx-empty">
-                当前会话的后台子任务与派发入口已汇总至右侧第 1 个「会话」页签，统一按当前机器人隔离展示。
-              </div>
-            </section>
-
-            {/* 模型健康与冷却（可折叠，接口不可用时优雅静默不报错） */}
-            <section className="jb-ctx-card" aria-label="模型健康与冷却">
-              <div className="jb-ctx-card__head">
-                <span className="jb-ctx-card__title">
-                  <antdIcons.ThunderboltOutlined />
-                  <span>模型健康与冷却</span>
-                  <span className="jb-ctx-count-pill">{String(modelHealthEntries.length)}</span>
-                  {activeCooldownTotal > 0 && (
-                    <span className="jb-ctx-badge jb-ctx-badge--error">
-                      冷却 {String(activeCooldownTotal)}
-                    </span>
-                  )}
-                </span>
-                <span className="jb-ctx-model-head-actions">
-                  <button
-                    type="button"
-                    className="jb-ctx-mini-action"
-                    disabled={loadingModelsHealth}
-                    aria-label="刷新模型健康状态"
-                    onClick={() => void refreshModelsHealth({ silent: false })}
-                  >
-                    <antdIcons.ReloadOutlined spin={loadingModelsHealth} />
-                    <span>刷新</span>
-                  </button>
+            {caps.subSessions && (
+              <section className="jb-ctx-card" aria-label="后台子会话入口">
+                <div className="jb-ctx-card__head">
+                  <span className="jb-ctx-card__title">
+                    <antdIcons.BranchesOutlined />
+                    <span>后台子会话</span>
+                    <span className="jb-ctx-count-pill">{String(subSessions.length)}</span>
+                    {hasRunningSubSessions && (
+                      <span className="jb-ctx-pulse-dot" title="存在运行中子会话，每 3 秒自动刷新" />
+                    )}
+                  </span>
                   <button
                     type="button"
                     className="jb-ctx-link-btn"
-                    aria-expanded={modelsHealthExpanded}
-                    onClick={() => setModelsHealthExpanded((prev) => !prev)}
+                    onClick={() => handleSelectTab('sessions')}
                   >
-                    <span>
-                      {modelsHealthExpanded && '收起'}
-                      {!modelsHealthExpanded && '展开'}
-                    </span>
-                    <antdIcons.DownOutlined
-                      style={{
-                        fontSize: 10,
-                        transform: modelsHealthChevronStyle,
-                        transition: 'transform 0.14s ease',
-                      }}
-                    />
+                    <span>在「会话」页签管理</span>
+                    <antdIcons.RightOutlined />
                   </button>
-                </span>
-              </div>
-
-              {!modelsHealthExpanded && activeCooldownTotal > 0 && (
-                <div className="jb-ctx-model-hint">
-                  当前 {String(activeCooldownTotal)} 个模型处于熔断冷却中，点击「展开」查看倒计时
                 </div>
-              )}
+                <div className="jb-ctx-empty">
+                  当前会话的后台子任务与派发入口已汇总至右侧第 1 个「会话」页签，统一按当前机器人隔离展示。
+                </div>
+              </section>
+            )}
 
-              {modelsHealthExpanded && loadingModelsHealth && modelsHealth === undefined && (
-                <div className="jb-ctx-empty">正在读取模型运行态…</div>
-              )}
+            {/* 模型健康与冷却（可折叠，接口不可用时优雅静默不报错） */}
+            {caps.modelsHealth && (
+              <section className="jb-ctx-card" aria-label="模型健康与冷却">
+                <div className="jb-ctx-card__head">
+                  <span className="jb-ctx-card__title">
+                    <antdIcons.ThunderboltOutlined />
+                    <span>模型健康与冷却</span>
+                    <span className="jb-ctx-count-pill">{String(modelHealthEntries.length)}</span>
+                    {activeCooldownTotal > 0 && (
+                      <span className="jb-ctx-badge jb-ctx-badge--error">
+                        冷却 {String(activeCooldownTotal)}
+                      </span>
+                    )}
+                  </span>
+                  <span className="jb-ctx-model-head-actions">
+                    <button
+                      type="button"
+                      className="jb-ctx-mini-action"
+                      disabled={loadingModelsHealth}
+                      aria-label="刷新模型健康状态"
+                      onClick={() => void refreshModelsHealth({ silent: false })}
+                    >
+                      <antdIcons.ReloadOutlined spin={loadingModelsHealth} />
+                      <span>刷新</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="jb-ctx-link-btn"
+                      aria-expanded={modelsHealthExpanded}
+                      onClick={() => setModelsHealthExpanded((prev) => !prev)}
+                    >
+                      <span>
+                        {modelsHealthExpanded && '收起'}
+                        {!modelsHealthExpanded && '展开'}
+                      </span>
+                      <antdIcons.DownOutlined
+                        style={{
+                          fontSize: 10,
+                          transform: modelsHealthChevronStyle,
+                          transition: 'transform 0.14s ease',
+                        }}
+                      />
+                    </button>
+                  </span>
+                </div>
 
-              {modelsHealthExpanded && (!modelsHealthAvailable || modelHealthEntries.length === 0) && (
-                <div className="jb-ctx-empty">暂无模型运行与冷却记录</div>
-              )}
+                {!modelsHealthExpanded && activeCooldownTotal > 0 && (
+                  <div className="jb-ctx-model-hint">
+                    当前 {String(activeCooldownTotal)} 个模型处于熔断冷却中，点击「展开」查看倒计时
+                  </div>
+                )}
 
-              {modelsHealthExpanded && modelsHealthAvailable && modelHealthEntries.length > 0 && (
-                <div className="jb-ctx-model-list">
-                  {modelHealthEntries.map((entry) => {
-                    const remainSec = computeModelCooldownSec(entry, healthNowMs);
-                    const isCooldown = entry.state === 'cooldown';
-                    let badgeClass = 'jb-ctx-badge jb-ctx-badge--done';
-                    let stateLabel = '健康';
-                    if (isCooldown && remainSec > 0) {
-                      badgeClass = 'jb-ctx-badge jb-ctx-badge--error';
-                      stateLabel = `冷却 ${String(remainSec)}s`;
-                    }
-                    if (isCooldown && remainSec === 0) {
-                      badgeClass = 'jb-ctx-badge jb-ctx-badge--muted';
-                      stateLabel = '待恢复';
-                    }
-                    const usageLabel = MODEL_USAGE_SOURCE_LABEL[entry.usageSource] ?? '估算';
-                    const tokenText = formatHealthTokenCount(entry.totalTokens);
+                {modelsHealthExpanded && loadingModelsHealth && modelsHealth === undefined && (
+                  <div className="jb-ctx-empty">正在读取模型运行态…</div>
+                )}
 
-                    return (
-                      <div key={entry.model} className="jb-ctx-model-row">
-                        <div className="jb-ctx-model-row__top">
-                          <span className="jb-ctx-model-row__name" title={entry.model}>
-                            {entry.model}
-                          </span>
-                          <span className={badgeClass}>{stateLabel}</span>
-                        </div>
-                        <div className="jb-ctx-model-row__meta">
-                          <span>
-                            调用 {String(entry.totalCalls)}（成功 {String(entry.successCount)} / 失败{' '}
-                            {String(entry.failureCount)}）
-                          </span>
-                          <span>
-                            Token {tokenText} · {usageLabel}
-                          </span>
-                        </div>
-                        {entry.lastError.trim().length > 0 && (
-                          <div className="jb-ctx-prog-card__err" title={entry.lastError}>
-                            {entry.lastError}
+                {modelsHealthExpanded && (!modelsHealthAvailable || modelHealthEntries.length === 0) && (
+                  <div className="jb-ctx-empty">暂无模型运行与冷却记录</div>
+                )}
+
+                {modelsHealthExpanded && modelsHealthAvailable && modelHealthEntries.length > 0 && (
+                  <div className="jb-ctx-model-list">
+                    {modelHealthEntries.map((entry) => {
+                      const remainSec = consoleCaps.computeModelCooldownSec(entry, healthNowMs);
+                      const isCooldown = entry.state === 'cooldown';
+                      let badgeClass = 'jb-ctx-badge jb-ctx-badge--done';
+                      let stateLabel = '健康';
+                      if (isCooldown && remainSec > 0) {
+                        badgeClass = 'jb-ctx-badge jb-ctx-badge--error';
+                        stateLabel = `冷却 ${String(remainSec)}s`;
+                      }
+                      if (isCooldown && remainSec === 0) {
+                        badgeClass = 'jb-ctx-badge jb-ctx-badge--muted';
+                        stateLabel = '待恢复';
+                      }
+                      const usageLabel = MODEL_USAGE_SOURCE_LABEL[entry.usageSource] ?? '估算';
+                      const tokenText = consoleCaps.formatHealthTokenCount(entry.totalTokens);
+
+                      return (
+                        <div key={entry.model} className="jb-ctx-model-row">
+                          <div className="jb-ctx-model-row__top">
+                            <span className="jb-ctx-model-row__name" title={entry.model}>
+                              {entry.model}
+                            </span>
+                            <span className={badgeClass}>{stateLabel}</span>
                           </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
+                          <div className="jb-ctx-model-row__meta">
+                            <span>
+                              调用 {String(entry.totalCalls)}（成功 {String(entry.successCount)} / 失败{' '}
+                              {String(entry.failureCount)}）
+                            </span>
+                            <span>
+                              Token {tokenText} · {usageLabel}
+                            </span>
+                          </div>
+                          {entry.lastError.trim().length > 0 && (
+                            <div className="jb-ctx-prog-card__err" title={entry.lastError}>
+                              {entry.lastError}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
 
             {/* 高级会话元数据（默认折叠保持清爽） */}
             <section className="jb-ctx-card" aria-label="高级会话元数据">

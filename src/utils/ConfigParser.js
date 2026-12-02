@@ -16,7 +16,7 @@ export function parseProviders(rawProviders) {
   if (!recordUtils.是否普通对象(rawProviders)) return {};
 
   /** @type {Record<string, import('../Types.ts').ProviderConfig>} */
-  const providers = {};  //M 供应商 ID → 规范配置映射
+  const providers = {};
   for (const [rawId, entry] of Object.entries(rawProviders)) {
     const providerId = rawId.trim();
     //G 忽略空 ID、原型污染保留键及非对象供应商项，防止配置污染对象原型。
@@ -27,13 +27,22 @@ export function parseProviders(rawProviders) {
     ) {
       continue;
     }
+    let apiType = recordUtils.readStringField(entry, ['api']);
+    if (apiType.length === 0) {
+      apiType = 'openai-completions';
+    }
+    let proxyUrl;
+    const rawProxy = recordUtils.readStringField(entry, ['proxy']);
+    if (rawProxy.length > 0) {
+      proxyUrl = rawProxy;
+    }
     providers[providerId] = {
-      id: providerId,                                                              /** 供应商唯一 ID */
-      api: recordUtils.readStringField(entry, ['api']) || 'openai-completions',    /** 协议标识 */
-      baseUrl: recordUtils.readStringField(entry, ['base_url', 'baseUrl']),        /** 上游 API 根地址 */
-      apiKey: recordUtils.readStringField(entry, ['api_key', 'apiKey']),           /** 上游访问密钥 */
-      models: recordUtils.readStringList(entry.models),                            /** 模型清单 */
-      proxy: recordUtils.readStringField(entry, ['proxy']) || undefined,           /** 可选代理策略 */
+      id: providerId,                                                     /** 供应商唯一 ID */
+      api: apiType,                                                       /** 协议标识 */
+      baseUrl: recordUtils.readStringField(entry, ['base_url', 'baseUrl']),  /** 上游 API 根地址 */
+      apiKey: recordUtils.readStringField(entry, ['api_key', 'apiKey']),     /** 上游访问密钥 */
+      models: recordUtils.readStringList(entry.models),                   /** 模型清单 */
+      proxy: proxyUrl,                                                    /** 可选代理策略 */
     };
   }
   return providers;
@@ -48,7 +57,7 @@ export function parseBots(rawBots) {
   if (!Array.isArray(rawBots)) return [];
 
   /** @type {import('../Types.ts').BotConfig[]} */
-  const bots = [];  //M 已解析的机器人清单
+  const bots = [];
   for (const item of rawBots) {
     if (!recordUtils.是否普通对象(item)) {
       continue;
@@ -57,19 +66,31 @@ export function parseBots(rawBots) {
     if (botName.length === 0) {
       continue;
     }
-    const fallbackModels = recordUtils.readStringList(item.fallbackModels ?? item.fallback_models);
+    let rawFallbackField = item.fallbackModels;
+    if (rawFallbackField === undefined) {
+      rawFallbackField = item.fallback_models;
+    }
+    const fallbackModels = recordUtils.readStringList(rawFallbackField);
     /** @type {readonly string[] | undefined} */
     let resolvedFallbacks;
     if (fallbackModels.length > 0) {
       resolvedFallbacks = fallbackModels;
     }
+    let botId = recordUtils.readStringField(item, ['id']);
+    if (botId.length === 0) {
+      botId = botName;
+    }
+    let workspace = recordUtils.readStringField(item, ['workspace']);
+    if (workspace.length === 0) {
+      workspace = 'default';
+    }
     bots.push({
-      id: recordUtils.readStringField(item, ['id']) || botName,                              /** 机器人配置唯一 ID */
-      name: botName,                                                                         /** 机器人显示名称 */
-      model: recordUtils.readStringField(item, ['model']),                                   /** 默认使用的模型标识 */
-      fallbackModels: resolvedFallbacks,                                                     /** 可选备用模型链 */
-      systemPrompt: recordUtils.readStringField(item, ['systemPrompt', 'system_prompt']),    /** 机器人专属系统提示词 */
-      workspace: recordUtils.readStringField(item, ['workspace']) || 'default',              /** 默认工作区名 */
+      id: botId,                                                                        /** 机器人配置唯一 ID */
+      name: botName,                                                                    /** 机器人显示名称 */
+      model: recordUtils.readStringField(item, ['model']),                              /** 默认使用的模型标识 */
+      fallbackModels: resolvedFallbacks,                                                /** 可选备用模型链 */
+      systemPrompt: recordUtils.readStringField(item, ['systemPrompt', 'system_prompt']), /** 机器人专属系统提示词 */
+      workspace,                                                                        /** 默认工作区名 */
     });
   }
   return bots;
@@ -84,7 +105,7 @@ export function parsePlugins(rawPlugins) {
   if (!Array.isArray(rawPlugins)) return [];
 
   /** @type {import('../Types.ts').PluginMountConfig[]} */
-  const plugins = [];  //M 插件挂载配置清单
+  const plugins = [];
   for (const item of rawPlugins) {
     //M 支持纯字符串简写（视为无参插件）与带 config 字段的对象完整声明两种格式。
     if (typeof item === 'string' && item.trim().length > 0) {

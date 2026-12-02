@@ -4,8 +4,7 @@
  */
 import * as cordis from 'cordis';
 import * as busMod from './Bus.ts';
-import * as eventTracePlugin from './plugins/EventTrace.js';
-import * as modelRunnerPlugin from './plugins/ModelRunner.js';
+import * as pluginsMod from './plugins/Index.js';
 import * as resourcesMod from './Resources.js';
 import * as sessionsMod from './Sessions.js';
 import * as toolsMod from './Tools.js';
@@ -20,28 +19,32 @@ export const APP_MANIFEST = {
   inject: ['resources', 'tools', 'sessions', 'model'],               /** 装配依赖的核心服务集合 */
   emits: [
     { event: 'app/ready', mode: 'emit', description: '所有骨架服务与插件装配完毕后广播开工通知' },
-  ],                                                                              /** 发出事件清单 */
-  listens: [],                                                                    /** 监听事件清单 */
-  exports: [],                                                                    /** 应用入口非 Service，不暴露上下文服务成员 */
+  ],                                                                 /** 发出事件清单 */
+  listens: [],                                                       /** 监听事件清单 */
+  exports: [],                                                       /** 应用入口非 Service，不暴露上下文服务成员 */
 };
 
 /** 默认数据目录名（与线上 jimubotsData 保持一致）。 */
 export const DEFAULT_DATA_DIR = 'jimubotsData';
 
 /**
- * 装配纯净 Cordis 4 骨架（Resources / Tools / Sessions）、Bus 门面与 ModelRunner 插件，并广播 app/ready。
+ * 装配纯净 Cordis 4 骨架（Resources / Tools / Sessions）、Bus 门面与内置插件，并广播 app/ready。
  * @param {import('./Types.ts').CreateAppOptions} [options] 启动目录、配置文件路径、日志开关与扩展插件参数。
  * @returns {Promise<import('./Bus.ts').JimuApp>} 已就绪的 JimuApp 控制句柄（含 ctx 与 bus）。
  */
 export async function createApp(options = {}) {
-  const dataDir = options.dataDir ?? DEFAULT_DATA_DIR;
-  const ctx = new cordis.Context();  //M Cordis 4 运行时总线容器
+  let dataDir = DEFAULT_DATA_DIR;
+  if (options.dataDir !== undefined && options.dataDir.length > 0) {
+    dataDir = options.dataDir;
+  }
+
+  const ctx = new cordis.Context();
   const bus = new busMod.Bus(ctx, {
-    dataDir,                           /** 数据目录（用于推导默认 logs 目录） */
-    logDir: options.logDir,            /** 可选显式日志目录 */
-    consoleLog: options.consoleLog,    /** 可选控制台输出开关 */
-    enableLog: options.enableLog,      /** 可选总线日志总开关 */
-    onLog: options.onLog,              /** 可选测试观察回调 */
+    dataDir,
+    logDir: options.logDir,
+    consoleLog: options.consoleLog,
+    enableLog: options.enableLog,
+    onLog: options.onLog,
   });
   if (bus.logFilePath.length > 0 && options.consoleLog !== false && options.enableLog !== false) {
     console.log(`[jimu] 日志落盘：${bus.logFilePath}`);
@@ -50,12 +53,7 @@ export async function createApp(options = {}) {
   try {
     await bus.mount({
       plugin: resourcesMod.Resources,
-      config: {
-        dir: dataDir,                      /** 数据目录路径 */
-        configPath: options.configPath,    /** 可选显式 config.yaml 路径 */
-        configYaml: options.configYaml,    /** 可选内联 YAML 文本 */
-        bus,                               /** 注入强类型总线门面 */
-      },
+      config: { dir: dataDir, configPath: options.configPath, configYaml: options.configYaml, bus },
       manifest: resourcesMod.Resources.manifest,
       reason: '挂载资源骨架服务并无损加载 config.yaml',
     });
@@ -80,46 +78,22 @@ export async function createApp(options = {}) {
       reason: '集中登记应用总装入口模块自声明能力清单',
     });
 
-    //M 仅在显式开启 traceEvents 时挂载可选独立 JSONL 观察插件（默认静默控制台避免与 Bus 竖线重复）。
-    if (options.traceEvents === true) {
-      await bus.mount({
-        plugin: eventTracePlugin.EventTrace,
-        config: {
-          filePath: options.traceFile,                   /** 可选事件 JSONL 落盘路径 */
-          silentConsole: options.traceSilent ?? true,    /** 默认静默终端避免重复输出 */
-          onRecord: options.onTraceRecord,               /** 可选测试观察回调 */
-        },
-        manifest: eventTracePlugin.EventTrace.manifest,
-        reason: '挂载可选独立 JSONL 事件旁听观察器',
-      });
-    }
-
-    await bus.mount({
-      plugin: modelRunnerPlugin.ModelRunner,
-      config: { bus },
-      manifest: modelRunnerPlugin.ModelRunner.manifest,
-      reason: '挂载事件驱动模型运行插件（响应 session/call-model）',
-    });
-
-    for (const extraPlugin of options.extraPlugins ?? []) {
-      await bus.mount({
-        plugin: extraPlugin.plugin,
-        config: extraPlugin.config,
-        manifest: extraPlugin.manifest,
-        reason: extraPlugin.reason,
-      });
-    }
+    await pluginsMod.装配内置插件(bus, options);
   } catch (startupError) {
     //G 启动阶段任一插件挂载失败时，释放已挂载的 Cordis 容器防止半初始化泄漏。
     await ctx.fiber.dispose();
     throw startupError;
   }
 
+  let readyArgv = /** @type {string[]} */ ([]);
+  if (options.argv !== undefined) {
+    readyArgv = [...options.argv];
+  }
   bus.emit({
     from: 'app',
     event: 'app/ready',
     mode: 'emit',
-    payload: { argv: [...(options.argv ?? [])] },
+    payload: { argv: readyArgv },
     reason: '全部骨架服务与内置插件装配完毕，广播开工通知',
   });
   return {

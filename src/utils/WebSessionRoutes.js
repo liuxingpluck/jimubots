@@ -1,0 +1,376 @@
+// @ts-check
+/**
+ * 积木 AI HTTP 渠道会话与对话路由注册模块：
+ * 提供会话列表、详情、消息流、SSE 实时推流、停止、同步对话与异步对话提交接口。
+ */
+import * as recordUtils from './RecordUtils.js';
+import * as webChatHelpers from './WebChatHelpers.js';
+
+/**
+ * 从未知请求体安全读取字符串字段（非字符串或空白返回 undefined）。
+ * @param {Record<string, unknown>} body 请求体键值对象。
+ * @param {string} key 字段键名。
+ * @returns {string | undefined} 非空字符串或 undefined。
+ */
+function readOptionalString(body, key) {
+  const value = body[key];
+  if (typeof value === 'string' && value.trim().length > 0) return value;
+
+  return undefined;
+}
+
+/**
+ * 核验请求鉴权状态，未授权时抛带 401 状态码的错误。
+ * @param {import('../Bus.ts').Bus} bus 总线门面。
+ * @param {import('fastify').FastifyRequest} req Fastify 请求。
+ */
+function assertSessionRequestAuthorized(bus, req) {
+  const config = bus.readVal({
+    from: 'ch_web_api',
+    plugin: 'resources',
+    key: 'config',
+    reason: '读取配置快照校验请求鉴权边界',
+  });
+  const auth = webChatHelpers.核验请求鉴权(req, config);
+  if (!auth.verified) {
+    const err = /** @type {Error & { statusCode?: number }} */ (new Error('未授权的远端请求'));
+    err.statusCode = 401;
+    throw err;
+  }
+}
+
+/**
+ * 构建内存会话兜底快照响应对象（用于刚创建尚未完成首次落库时的瞬间读取）。
+ * @param {import('../Types.ts').SessionInstance} memSession 内存会话实例。
+ * @returns {Record<string, unknown>} 兼容前端 StoredSessionRecord 的字典。
+ */
+function buildMemorySessionSnapshot(memSession) {
+  let botId = 'default';
+  const rawBotId = memSession.读取扩展数据('botId');
+  if (typeof rawBotId === 'string' && rawBotId.length > 0) {
+    botId = rawBotId;
+  }
+  let botName = '助手';
+  const rawBotName = memSession.读取扩展数据('botName');
+  if (typeof rawBotName === 'string' && rawBotName.length > 0) {
+    botName = rawBotName;
+  }
+  let workspace = 'default';
+  const rawWorkspace = memSession.读取扩展数据('workspace');
+  if (typeof rawWorkspace === 'string' && rawWorkspace.length > 0) {
+    workspace = rawWorkspace;
+  }
+  let channel = 'http';
+  const rawChannel = memSession.读取扩展数据('channel');
+  if (typeof rawChannel === 'string' && rawChannel.length > 0) {
+    channel = rawChannel;
+  }
+  const nowMs = Date.now();
+  return {
+    id: memSession.row.id,
+    botId,
+    botName,
+    workspace,
+    kind: memSession.row.kind,
+    channel,
+    model: memSession.row.model,
+    state: memSession.row.state,
+    steps: memSession.row.steps,
+    reply: memSession.row.reply,
+    transcript: memSession.messages,
+    meta: memSession.row.meta,
+    createdAt: nowMs,
+    updatedAt: nowMs,
+  };
+}
+
+/**
+ * 注册会话列表、详情、消息列表、SSE 推送、停止以及对话提交路由。
+ * 建议英文：registerSessionAndChatRoutes
+ * @param {{
+ *   readonly app: import('fastify').FastifyInstance,
+ *   readonly bus: import('../Bus.ts').Bus,
+ *   readonly sseHub: import('./WebSseHub.js').WebSseHub,
+ * }} deps Fastify 实例、总线与 SSE 推送管理器。
+ */
+export function 注册会话与对话路由(deps) {
+  const app = deps.app;
+  const bus = deps.bus;
+
+  app.get('/api/sessions', async (req) => {
+    assertSessionRequestAuthorized(bus, req);
+    const queryObj = recordUtils.转为普通对象(req.query);
+    const botId = readOptionalString(queryObj, 'botId');
+    let limit = 100;
+    const parsedLimit = Number(queryObj.limit);
+    if (Number.isInteger(parsedLimit) && parsedLimit > 0) {
+      limit = Math.min(parsedLimit, 500);
+    }
+
+    const storedList = await bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'sessionStore',
+      fn: '列出最近会话',
+      args: [{ botId, limit }],
+      reason: '从 SQLite 读取按 20 位时间 ID 倒序排列的最近会话列表',
+    });
+    return { ok: true, count: storedList.length, sessions: storedList };
+  });
+
+  app.get('/api/sessions/:id', async (req, reply) => {
+    assertSessionRequestAuthorized(bus, req);
+    const paramsObj = recordUtils.转为普通对象(req.params);
+    const sessionId = recordUtils.readStringField(paramsObj, ['id']);
+    if (sessionId.length === 0) {
+      await reply.code(400).send({ ok: false, error: 'sessionId 不能为空' });
+      return;
+    }
+
+    const detail = await bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'sessionStore',
+      fn: '读取会话详情',
+      args: [sessionId],
+      reason: '读取单个会话详情及历史消息轨迹',
+    });
+    const memSession = bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'sessions',
+      fn: 'get',
+      args: [sessionId],
+      reason: '同步合并内存中活跃会话最新运行状态',
+    });
+    if (detail === undefined && memSession === undefined) {
+      await reply.code(404).send({ ok: false, error: 'session_not_found' });
+      return;
+    }
+
+    if (detail !== undefined) {
+      let state = detail.state;
+      let steps = detail.steps;
+      let replyText = detail.reply;
+      if (memSession !== undefined && memSession.row.state === 'running') {
+        state = memSession.row.state;
+        steps = memSession.row.steps;
+        replyText = memSession.row.reply;
+      }
+      await reply.code(200).send({ ok: true, session: { ...detail, state, steps, reply: replyText } });
+      return;
+    }
+
+    if (memSession !== undefined) {
+      await reply.code(200).send({ ok: true, session: buildMemorySessionSnapshot(memSession) });
+    }
+  });
+
+  app.get('/api/sessions/:id/messages', async (req, reply) => {
+    assertSessionRequestAuthorized(bus, req);
+    const paramsObj = recordUtils.转为普通对象(req.params);
+    const sessionId = recordUtils.readStringField(paramsObj, ['id']);
+    if (sessionId.length === 0) {
+      await reply.code(400).send({ ok: false, error: 'sessionId 不能为空' });
+      return;
+    }
+
+    const messages = await bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'sessionStore',
+      fn: '读取会话消息',
+      args: [sessionId],
+      reason: '按时间顺序列出指定会话全部持久化消息',
+    });
+    await reply.code(200).send({ ok: true, sessionId, messages });
+  });
+
+  app.get('/api/sessions/:id/events', async (req, reply) => {
+    assertSessionRequestAuthorized(bus, req);
+    const paramsObj = recordUtils.转为普通对象(req.params);
+    const sessionId = recordUtils.readStringField(paramsObj, ['id']);
+    if (sessionId.length === 0) {
+      await reply.code(400).send({ ok: false, error: 'sessionId 不能为空' });
+      return;
+    }
+
+    const memSession = bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'sessions',
+      fn: 'get',
+      args: [sessionId],
+      reason: '订阅 SSE 流前读取内存会话实时状态',
+    });
+    const stored = await bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'sessionStore',
+      fn: '读取会话详情',
+      args: [sessionId],
+      reason: '订阅 SSE 流前兜底读取持久化会话状态',
+    });
+    if (memSession === undefined && stored === undefined) {
+      await reply.code(404).send({ ok: false, error: 'session_not_found' });
+      return;
+    }
+
+    let state = 'idle';
+    let steps = 0;
+    let replyText = '';
+    let botId = 'default';
+    let botName = '助手';
+    let model = '';
+    let kind = 'front';
+    if (stored !== undefined) {
+      state = stored.state;
+      steps = stored.steps;
+      replyText = stored.reply;
+      botId = stored.botId;
+      botName = stored.botName;
+      model = stored.model;
+      kind = stored.kind;
+    }
+    if (memSession !== undefined) {
+      state = memSession.row.state;
+      steps = memSession.row.steps;
+      replyText = memSession.row.reply;
+      model = memSession.row.model;
+      kind = memSession.row.kind;
+      const memBotId = memSession.读取扩展数据('botId');
+      const memBotName = memSession.读取扩展数据('botName');
+      if (typeof memBotId === 'string') {
+        botId = memBotId;
+      }
+      if (typeof memBotName === 'string') {
+        botName = memBotName;
+      }
+    }
+
+    deps.sseHub.attachStream(sessionId, req, reply, {
+      state,
+      steps,
+      reply: replyText,
+      botId,
+      botName,
+      model,
+      kind,
+    });
+  });
+
+  app.post('/api/sessions/:id/stop', async (req, reply) => {
+    assertSessionRequestAuthorized(bus, req);
+    const paramsObj = recordUtils.转为普通对象(req.params);
+    const sessionId = recordUtils.readStringField(paramsObj, ['id']);
+    const memSession = bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'sessions',
+      fn: 'get',
+      args: [sessionId],
+      reason: '查找活跃会话执行主动停止',
+    });
+    if (memSession === undefined) {
+      await reply.code(200).send({ ok: true, sessionId, stopped: false, state: 'idle' });
+      return;
+    }
+
+    const wasRunning = memSession.row.state === 'running';
+    if (wasRunning) {
+      memSession.stop('用户手动停止');
+    }
+    await reply.code(200).send({ ok: true, sessionId, stopped: wasRunning, state: memSession.row.state });
+  });
+
+  app.post('/api/chat', async (req, reply) => {
+    assertSessionRequestAuthorized(bus, req);
+    const body = recordUtils.转为普通对象(req.body);
+    const messageText = recordUtils.readStringField(body, ['message', 'text']);
+    if (messageText.length === 0) {
+      await reply.code(400).send({ ok: false, error: 'message 不能为空' });
+      return;
+    }
+
+    const prepared = await webChatHelpers.准备对话会话(bus, {
+      sessionId: readOptionalString(body, 'sessionId'),
+      botId: readOptionalString(body, 'botId'),
+      model: readOptionalString(body, 'model'),
+    });
+    prepared.session.send(messageText);
+    const finalRow = await prepared.session.run();
+    const logFile = bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'sessions',
+      fn: 'getLogPath',
+      args: [finalRow.id],
+      reason: '查询当前会话对应的切片日志文件路径',
+    });
+    await reply.code(200).send({
+      ok: finalRow.state === 'done',
+      sessionId: finalRow.id,
+      state: finalRow.state,
+      reply: finalRow.reply,
+      logFile,
+    });
+  });
+
+  app.post('/api/message', async (req, reply) => {
+    assertSessionRequestAuthorized(bus, req);
+    const body = recordUtils.转为普通对象(req.body);
+    const messageText = recordUtils.readStringField(body, ['text', 'message']);
+    if (messageText.length === 0) {
+      await reply.code(400).send({ ok: false, error: 'text 不能为空' });
+      return;
+    }
+
+    const prepared = await webChatHelpers.准备对话会话(bus, {
+      sessionId: readOptionalString(body, 'sessionId'),
+      botId: readOptionalString(body, 'bot'),
+      model: readOptionalString(body, 'model'),
+    });
+    prepared.session.send(messageText);
+    const finalRow = await prepared.session.run();
+    const logFile = bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'sessions',
+      fn: 'getLogPath',
+      args: [finalRow.id],
+      reason: '返回本次对话对应的切片日志路径',
+    });
+    await reply.code(200).send({
+      ok: finalRow.state === 'done',
+      messageId: recordUtils.generateId20(),
+      sessionId: finalRow.id,
+      bot: prepared.botName,
+      reply: finalRow.reply,
+      status: finalRow.state,
+      steps: finalRow.steps,
+      toolRecords: [],
+      logFile,
+    });
+  });
+
+  app.post('/api/message/async', async (req, reply) => {
+    assertSessionRequestAuthorized(bus, req);
+    const body = recordUtils.转为普通对象(req.body);
+    const messageText = recordUtils.readStringField(body, ['text', 'message']);
+    if (messageText.length === 0) {
+      await reply.code(400).send({ ok: false, error: 'text 不能为空' });
+      return;
+    }
+
+    const prepared = await webChatHelpers.准备对话会话(bus, {
+      sessionId: readOptionalString(body, 'sessionId'),
+      botId: readOptionalString(body, 'bot'),
+      model: readOptionalString(body, 'model'),
+    });
+    prepared.session.send(messageText);
+
+    //M 异步后台推进模型主循环，立即返回 202 Accepted 与 sessionId 供前端接 SSE 流。
+    void prepared.session.run();
+
+    await reply.code(202).send({
+      ok: true,
+      accepted: true,
+      sessionId: prepared.session.row.id,
+      botId: prepared.botId,
+      botName: prepared.botName,
+      status: 'running',
+      messageId: recordUtils.generateId20(),
+    });
+  });
+}

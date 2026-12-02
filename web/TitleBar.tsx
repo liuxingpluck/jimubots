@@ -425,6 +425,7 @@ export interface TitleBarProps {
   readonly replyAckEnabled?: boolean;                     /** 是否开启待阅回复人工确认模式 */
   readonly unackedReplyCount?: number;                    /** 当前未读 AI 回复条数 */
   readonly onOpenReplyAckDrawer?: () => void;             /** 点击打开「待阅回复」侧滑抽屉回调 */
+  readonly showProgramsPopover?: boolean;                 /** 是否展示顶栏外部程序下拉浮层 */
 }
 
 /**
@@ -511,9 +512,7 @@ export function TitleBar(props: TitleBarProps): react.JSX.Element | null {
       <header className="jb-titlebar" data-tauri-drag-region="">
         <div className="jb-titlebar__left" data-tauri-drag-region="deep">
           <span className="jb-titlebar__brand" data-tauri-drag-region="deep">
-            <span className="jb-titlebar__logo" aria-hidden="true">
-              积
-            </span>
+            <span className="jb-titlebar__logo" aria-hidden="true">积</span>
             <span className="jb-titlebar__name">积木AI</span>
             {displayVersion.length > 0 && <span className="jb-titlebar__ver">v{displayVersion}</span>}
           </span>
@@ -550,7 +549,7 @@ export function TitleBar(props: TitleBarProps): react.JSX.Element | null {
           </div>
         )}
 
-        {props.authenticated && (
+        {props.authenticated && props.showProgramsPopover !== false && (
           <div className="jb-titlebar__programs-slot">
             <ExternalProgramsPopover
               programs={props.programs ?? []}

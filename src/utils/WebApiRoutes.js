@@ -1,0 +1,238 @@
+// @ts-check
+/**
+ * 积木 AI HTTP 渠道系统与配置路由注册模块：
+ * 负责 /api/health、/api/auth/*、/api/bots 与 /api/settings/*（会话与对话路由见 WebSessionRoutes.js）。
+ */
+import * as path from 'node:path';
+import * as recordUtils from './RecordUtils.js';
+import * as webChatHelpers from './WebChatHelpers.js';
+
+/**
+ * 构造精简前端所需的模块与能力开关矩阵（先露出 Bots 对话、设置、主题、刷新与交互式引导）。
+ * 建议英文：buildWebCapabilities
+ * @returns {Record<string, boolean>} 能力布尔开关映射表。
+ */
+function 构造前端能力开关() {
+  return {
+    bots: true,
+    tasks: false,
+    workspace: false,
+    arch: false,
+    settings: true,
+    guide: true,
+    theme: true,
+    programs: false,
+    approvals: false,
+    trace: false,
+    replyAck: false,
+    modelsHealth: false,
+    subSessions: false,
+    ctlist: false,
+    peerNode: false,
+    userMgmt: false,
+    exportSession: false,
+  };
+}
+
+/**
+ * 核验请求鉴权状态，未授权时抛带 401 状态码的错误。
+ * @param {import('../Bus.ts').Bus} bus 总线门面。
+ * @param {import('fastify').FastifyRequest} req Fastify 请求。
+ */
+function assertAuthorized(bus, req) {
+  const config = bus.readVal({
+    from: 'ch_web_api',
+    plugin: 'resources',
+    key: 'config',
+    reason: '读取配置快照校验请求鉴权边界',
+  });
+  const auth = webChatHelpers.核验请求鉴权(req, config);
+  if (!auth.verified) {
+    const err = /** @type {Error & { statusCode?: number }} */ (new Error('未授权的远端请求'));
+    err.statusCode = 401;
+    throw err;
+  }
+}
+
+/**
+ * 注册健康探针、身份探测、偏好读写、机器人名单与配置快照路由。
+ * 建议英文：registerSystemAndConfigRoutes
+ * @param {{
+ *   readonly app: import('fastify').FastifyInstance,
+ *   readonly bus: import('../Bus.ts').Bus,
+ *   readonly getPort: () => number,
+ *   readonly appVersion: string,
+ * }} deps Fastify 实例与总线依赖。
+ */
+export function 注册系统与配置路由(deps) {
+  const app = deps.app;
+  const bus = deps.bus;
+
+  app.get('/api/health', async () => {
+    const rootDir = bus.readVal({
+      from: 'ch_web_api',
+      plugin: 'resources',
+      key: 'root',
+      reason: '读取数据根目录名称返回健康摘要',
+    });
+    const dbPath = bus.readVal({
+      from: 'ch_web_api',
+      plugin: 'store',
+      key: 'dbPath',
+      reason: '返回 SQLite 数据库文件路径',
+    });
+    const onlinePlugins = bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'resources',
+      fn: 'listOnlinePlugins',
+      args: [],
+      reason: '返回当前在线插件清单',
+    });
+    /** @type {string[]} */
+    const pluginNames = [];
+    for (const item of onlinePlugins) {
+      pluginNames.push(item.name);
+    }
+
+    return {
+      ok: true,
+      project: 'jimubots',
+      engine: 'fastify',
+      sourceDir: 'src',
+      dataDirName: path.basename(rootDir),
+      port: deps.getPort(),
+      version: deps.appVersion,
+      shellVersion: '',
+      dbPath,
+      plugins: pluginNames,
+      enabledNavs: ['bots'],
+      capabilities: 构造前端能力开关(),
+    };
+  });
+
+  app.get('/api/auth/me', async (req, reply) => {
+    const config = bus.readVal({
+      from: 'ch_web_api',
+      plugin: 'resources',
+      key: 'config',
+      reason: '探测当前请求登录态与身份',
+    });
+    const auth = webChatHelpers.核验请求鉴权(req, config);
+    if (!auth.verified) {
+      await reply.code(401).send({ ok: false, authenticated: false, error: 'unauthorized' });
+      return;
+    }
+    await reply.code(200).send({
+      ok: true,
+      authenticated: true,
+      role: 'boss_admin',
+      isLocal: auth.isLocal,
+      user: {
+        id: 'local-boss',
+        username: 'boss',
+        displayName: '本机老板',
+        role: 'boss_admin',
+        status: 'active',
+        allowedWorkspaces: [],
+      },
+    });
+  });
+
+  app.get('/api/auth/preferences', async (req) => {
+    assertAuthorized(bus, req);
+    const row = bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'store',
+      fn: '查询单行',
+      args: [{ sql: 'SELECT value_json FROM web_preferences WHERE pref_key = ?', params: ['default'] }],
+      reason: '读取界面引导完成进度偏好',
+    });
+    let prefs = {};
+    if (row !== undefined && typeof row.value_json === 'string') {
+      try {
+        prefs = recordUtils.转为普通对象(JSON.parse(row.value_json));
+      } catch {
+        prefs = {};
+      }
+    }
+    return { ok: true, persisted: true, username: 'boss', preferences: prefs };
+  });
+
+  app.patch('/api/auth/preferences', async (req) => {
+    assertAuthorized(bus, req);
+    const body = recordUtils.转为普通对象(req.body);
+    const patchPrefs = recordUtils.转为普通对象(body.preferences);
+    const existingRow = bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'store',
+      fn: '查询单行',
+      args: [{ sql: 'SELECT value_json FROM web_preferences WHERE pref_key = ?', params: ['default'] }],
+      reason: '增量合并前端引导进度偏好前读取现有记录',
+    });
+    let merged = {};
+    if (existingRow !== undefined && typeof existingRow.value_json === 'string') {
+      try {
+        merged = recordUtils.转为普通对象(JSON.parse(existingRow.value_json));
+      } catch {
+        merged = {};
+      }
+    }
+    merged = { ...merged, ...patchPrefs };
+    const upsertSql = [
+      'INSERT INTO web_preferences (pref_key, value_json, updated_at) VALUES (?, ?, ?)',
+      'ON CONFLICT(pref_key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at;',
+    ].join(' ');
+    bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'store',
+      fn: '执行语句',
+      args: [{ sql: upsertSql, params: ['default', JSON.stringify(merged), Date.now()] }],
+      reason: '持久化前端引导与界面偏好至 SQLite',
+    });
+    return { ok: true, persisted: true, username: 'boss', preferences: merged };
+  });
+
+  app.get('/api/bots', async (req) => {
+    assertAuthorized(bus, req);
+    const config = bus.readVal({
+      from: 'ch_web_api',
+      plugin: 'resources',
+      key: 'config',
+      reason: '读取 config.yaml 机器人配置清单',
+    });
+    /** @type {Array<{ id: string, name: string, model: string, workspace: string }>} */
+    const bots = [];
+    for (const bot of config.bots) {
+      bots.push({ id: bot.id, name: bot.name, model: bot.model, workspace: bot.workspace });
+    }
+    return { ok: true, bots };
+  });
+
+  app.get('/api/settings', async (req) => {
+    assertAuthorized(bus, req);
+    const config = bus.readVal({
+      from: 'ch_web_api',
+      plugin: 'resources',
+      key: 'config',
+      reason: '读取配置快照并脱敏返还给设置面板',
+    });
+    return { ok: true, settings: webChatHelpers.脱敏配置对象(config.raw) };
+  });
+
+  app.post('/api/settings/reload', async (req) => {
+    assertAuthorized(bus, req);
+    const nextConfig = bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'resources',
+      fn: 'reloadConfig',
+      args: [],
+      reason: '响应设置抽屉请求重读磁盘 config.yaml',
+    });
+    return {
+      ok: true,
+      reloaded: true,
+      written: false,
+      settings: webChatHelpers.脱敏配置对象(nextConfig.raw),
+    };
+  });
+}

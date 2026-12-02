@@ -6,6 +6,7 @@
 import * as antdIcons from '@ant-design/icons';
 import * as antd from 'antd';
 import * as react from 'react';
+import * as consoleCaps from './ConsoleCapabilities.ts';
 import * as guideData from './GuideData.ts';
 import type * as types from './Types.ts';
 
@@ -22,6 +23,7 @@ export interface GuideHubDrawerProps {
   readonly drawerSize: number | string;                                 /** 抽屉宽度（桌面 560 / 手机 100%） */
   readonly activeMode: types.PrimaryConsoleMode;                        /** 当前用户所在主工作模式（用于推荐置顶） */
   readonly completedTopicIds: readonly string[];                        /** 已完成的专题 ID 列表 */
+  readonly capabilities?: consoleCaps.ConsoleCapabilities;              /** 可选模块可见性能力开关 */
   readonly onClose: () => void;                                         /** 关闭目录抽屉回调 */
   readonly onStartTour: (topicId: string, stepIndex?: number) => void;  /** 启动专题或精准定位某一步回调 */
   readonly onResetProgress: () => void;                                 /** 重置全部学习进度回调 */
@@ -31,6 +33,7 @@ export interface GuideHubDrawerProps {
 export interface InteractiveTourOverlayProps {
   readonly activeTour: ActiveGuideTourState | undefined;             /** 当前激活的聚光灯状态（关闭时为 undefined） */
   readonly isCompactViewport: boolean;                               /** 是否为手机端窄屏（< 768px） */
+  readonly capabilities?: consoleCaps.ConsoleCapabilities;           /** 可选模块可见性能力开关 */
   readonly onPrepareStep: (step: guideData.GuideStepSpec) => void;   /** 切步前置动作（切模式/开抽屉/选任务/切页签） */
   readonly onChangeStep: (nextIndex: number) => void;                /** 步进切换回调 */
   readonly onFinishTopic: (topicId: string) => void;                 /** 走完最后一步标记专题完成回调 */
@@ -123,14 +126,27 @@ export function GuideHubDrawer(props: GuideHubDrawerProps): react.JSX.Element {
   const [searchQuery, setSearchQuery] = react.useState<string>('');
   const [manualExpandedIds, setManualExpandedIds] = react.useState<readonly string[]>([]);
 
-  const totalTopics = guideData.GUIDE_TOPICS.length;
-  const completedSet = react.useMemo(() => new Set(props.completedTopicIds), [props.completedTopicIds]);
+  const activeCaps = props.capabilities ?? consoleCaps.createDefaultCapabilities();
+  const visibleTopics = react.useMemo(
+    () => consoleCaps.filterGuideTopicsByCapabilities(guideData.GUIDE_TOPICS, activeCaps),
+    [activeCaps],
+  );
+  const totalTopics = visibleTopics.length;
+  let totalSteps = 0;
+  for (const visibleTopic of visibleTopics) {
+    totalSteps += visibleTopic.steps.length;
+  }
+  const visibleTopicIdSet = react.useMemo(() => new Set(visibleTopics.map((item) => item.id)), [visibleTopics]);
+  const completedSet = react.useMemo(
+    () => new Set(props.completedTopicIds.filter((topicId) => visibleTopicIdSet.has(topicId))),
+    [props.completedTopicIds, visibleTopicIdSet],
+  );
   const completedCount = completedSet.size;
   const progressPercent = Math.round((completedCount / Math.max(1, totalTopics)) * 100);
 
   const filteredMatches = react.useMemo(
-    () => guideData.filterGuideTopics(searchQuery, props.activeMode),
-    [searchQuery, props.activeMode],
+    () => consoleCaps.filterGuideMatchesByCapabilities(searchQuery, props.activeMode, activeCaps),
+    [searchQuery, props.activeMode, activeCaps],
   );
   const hasSearchQuery = searchQuery.trim().length > 0;
   const activeModeName = MODE_LABEL_MAP[props.activeMode] ?? '对话';
@@ -152,7 +168,7 @@ export function GuideHubDrawer(props: GuideHubDrawerProps): react.JSX.Element {
           <antdIcons.CompassOutlined className="jb-guide-drawer-title__icon" />
           <span>交互式功能引导中心</span>
           <antd.Tag color="blue" style={{ marginInlineEnd: 0 }}>
-            7 专题 · 34 步
+            {String(totalTopics)} 专题 · {String(totalSteps)} 步
           </antd.Tag>
         </div>
       }
@@ -400,11 +416,16 @@ export function GuideHubDrawer(props: GuideHubDrawerProps): react.JSX.Element {
  */
 export function InteractiveTourOverlay(props: InteractiveTourOverlayProps): react.JSX.Element | null {
   const { activeTour, isCompactViewport, onPrepareStep } = props;
+  const activeCaps = props.capabilities ?? consoleCaps.createDefaultCapabilities();
   const activeTopic = react.useMemo(() => {
     if (activeTour === undefined) return undefined;
 
+    const visibleTopics = consoleCaps.filterGuideTopicsByCapabilities(guideData.GUIDE_TOPICS, activeCaps);
+    const filteredHit = visibleTopics.find((topic) => topic.id === activeTour.topicId);
+    if (filteredHit !== undefined) return filteredHit;
+
     return guideData.getGuideTopicById(activeTour.topicId);
-  }, [activeTour]);
+  }, [activeTour, activeCaps]);
 
   let safeStepIndex = 0;
   if (activeTour !== undefined && activeTopic !== undefined && activeTopic.steps.length > 0) {

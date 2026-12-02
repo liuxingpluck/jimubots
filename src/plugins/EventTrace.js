@@ -26,7 +26,7 @@ export class EventTrace extends cordis.Service {
     listens: [],                                   /** 启动时按模块清单动态旁听 */
     exports: [
       { name: 'events', kind: 'readonly', description: '当前已挂载旁听的全部事件名只读列表' },
-    ],                                                                            /** 仅暴露只读订阅列表 */
+    ],                                             /** 仅暴露只读订阅列表 */
   };
 
   /**
@@ -44,7 +44,7 @@ export class EventTrace extends cordis.Service {
     }
 
     /** @type {Set<string>} */
-    const subscribed = new Set();  //M 去重收集全部模块声明发出的标准事件名
+    const subscribed = new Set();
     for (const manifest of ctx.resources.listModuleManifests()) {
       for (const emitSpec of manifest.emits) {
         subscribed.add(emitSpec.event);
@@ -73,7 +73,8 @@ export class EventTrace extends cordis.Service {
       console.log(line);
     }
     if (this.traceConfig.filePath !== undefined && this.traceConfig.filePath.length > 0) {
-      fs.appendFileSync(this.traceConfig.filePath, `${traceFormat.formatTraceJsonl(eventName, args, now)}\n`, 'utf8');
+      const jsonl = traceFormat.formatTraceJsonl(eventName, args, now);
+      fs.appendFileSync(this.traceConfig.filePath, `${jsonl}\n`, 'utf8');
     }
     if (this.traceConfig.onRecord !== undefined) {
       this.traceConfig.onRecord(line, eventName);

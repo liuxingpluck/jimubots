@@ -335,8 +335,12 @@ void test.describe('JM010 skeleton-boundary', () => {
     //G 统计其余 3 个骨架文件去注释纯代码总行数，验证 2 行纯代码 + 11 行注释/空行仅按 +2 计费。
     const repoRoot = path.resolve(import.meta.dirname, '../..');
     let otherThreePureLines = 0;
-    for (const coreFile of ['src/Resources.ts', 'src/Sessions.ts', 'src/Tools.ts']) {
-      otherThreePureLines += jimubotsPlugin.countPureCodeLines(fs.readFileSync(path.join(repoRoot, coreFile), 'utf8'));
+    for (const coreBase of ['src/Resources', 'src/Sessions', 'src/Tools']) {
+      let targetPath = path.join(repoRoot, `${coreBase}.ts`);
+      if (!fs.existsSync(targetPath)) {
+        targetPath = path.join(repoRoot, `${coreBase}.js`);
+      }
+      otherThreePureLines += jimubotsPlugin.countPureCodeLines(fs.readFileSync(targetPath, 'utf8'));
     }
 
     const commentHeavyMain = [

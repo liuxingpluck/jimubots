@@ -12,6 +12,7 @@ import * as fastifyMod from 'fastify';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import * as apiMod from '../Api.ts';
 import * as buildMod from '../Build_Web.ts';
+import * as consoleCaps from '../ConsoleCapabilities.ts';
 import * as guideMod from '../GuideData.ts';
 import * as nativeShellMod from '../NativeShell.ts';
 import * as themeMod from '../Theme.ts';
@@ -3395,7 +3396,7 @@ void test.describe('JimuBots v0.8 主聊天与控制台前端构建与联调测�
       'traceFetchSeqRef',
       'traceModeEpochRef',
       'rightItem.seq - leftItem.seq',
-      'enableDebugToggle={true}',
+      'enableDebugToggle={consoleCapabilities.trace}',
     ]) {
       assert.equal(mainSrc.includes(marker), true, `Main.tsx 必须包含 ${marker}`);
     }
@@ -3570,5 +3571,44 @@ void test.describe('JimuBots v0.8 主聊天与控制台前端构建与联调测�
         writable: true,
       });
     }
+  });
+
+  void test.it('ConsoleCapabilities 按 enabledNavs 与 capabilities 门控导航与 20 位有序会话 ID', () => {
+    const defaultCaps = consoleCaps.parseConsoleCapabilities(undefined);
+    assert.deepEqual(defaultCaps.enabledNavs, ['bots', 'tasks', 'workspace', 'tutorial']);
+    assert.equal(defaultCaps.tasks, true);
+    assert.equal(defaultCaps.trace, true);
+
+    const botsOnlyCaps = consoleCaps.parseConsoleCapabilities({
+      ok: true,
+      enabledNavs: ['bots'],
+      capabilities: {
+        bots: true,
+        tasks: false,
+        workspace: false,
+        arch: false,
+        settings: true,
+        guide: true,
+        theme: true,
+        trace: false,
+        approvals: false,
+        userMgmt: false,
+      },
+    } as unknown as types.HealthResponse);
+    assert.deepEqual(botsOnlyCaps.enabledNavs, ['bots']);
+    assert.equal(botsOnlyCaps.tasks, false);
+    assert.equal(botsOnlyCaps.workspace, false);
+    assert.equal(botsOnlyCaps.arch, false);
+    assert.equal(botsOnlyCaps.settings, true);
+    assert.equal(botsOnlyCaps.guide, true);
+    assert.equal(botsOnlyCaps.theme, true);
+    assert.equal(botsOnlyCaps.trace, false);
+
+    const visibleTopics = consoleCaps.filterGuideTopicsByCapabilities(guideMod.GUIDE_TOPICS, botsOnlyCaps);
+    assert.equal(visibleTopics.length > 0, true);
+    assert.equal(visibleTopics.every((item) => item.mode === 'bots'), true);
+
+    const sid = consoleCaps.createTimeOrderedSessionId();
+    assert.match(sid, /^\d{20}$/u);
   });
 });

@@ -3,6 +3,7 @@
  * 供 Bus.ts、骨架服务（Resources / Tools / Sessions）、插件与工具集经 JSDoc 共享。
  */
 import type * as cordis from 'cordis';
+import type * as sqliteProxy from 'drizzle-orm/sqlite-proxy';
 
 /** 会话生命周期运行状态（空闲 / 运行中 / 已完成 / 已停止 / 异常失败）。 */
 export type SessionState = 'idle' | 'running' | 'done' | 'stopped' | 'failed';
@@ -238,11 +239,22 @@ export interface ExtraPluginSpec {
   readonly reason: string;                    /** 挂载该扩展插件的业务理由 */
 }
 
+/** 可选 HTTP 渠道插件（ch_web_api）挂载参数。 */
+export interface WebApiMountConfig {
+  readonly enabled?: boolean;       /** 是否启用 HTTP 服务（默认 false，由 Serve.js 开启） */
+  readonly host?: string;           /** 监听主机地址（默认 127.0.0.1） */
+  readonly port?: number;           /** 监听端口（默认 30286，严禁撞 30186） */
+  readonly autoListen?: boolean;    /** 是否立即 listen（测试 inject 时可设为 false） */
+}
+
 /** 应用装配可选参数。 */
 export interface CreateAppOptions {
   readonly dataDir?: string;                                             /** 数据目录路径（默认 jimubotsData） */
   readonly configPath?: string;                                          /** 显式指定 config.yaml 路径（可选） */
   readonly configYaml?: string;                                          /** 内联 YAML 文本（测试用，优先于磁盘） */
+  readonly dbPath?: string;                                              /** 可选数据库文件覆盖（支持 :memory:） */
+  readonly enableStore?: boolean;                                        /** 是否默认挂载 Store 与 SessionStore */
+  readonly webApi?: WebApiMountConfig;                                   /** 可选 HTTP 渠道挂载配置 */
   readonly argv?: readonly string[];                                     /** 透传给 app/ready 事件的命令行参数切片 */
   readonly logDir?: string;                                              /** 日志目录路径（传空串禁用写盘） */
   readonly consoleLog?: boolean;                                         /** 是否在控制台输出总线竖线日志 */
@@ -262,6 +274,86 @@ export interface CliOptions {
   readonly botId?: string;         /** 指定使用的机器人 ID 或名称 */
   readonly model?: string;         /** 可选覆盖使用的模型标识（provider/model） */
   readonly message: string;        /** 待发送的对话文本 */
+}
+
+/** Store 注册业务数据表入参（建议英文：StoreRegisterTableInput）。 */
+export interface StoreRegisterTableInput {
+  readonly plugin: string;                 /** 所属业务插件名称 */
+  readonly name: string;                   /** 物理数据表名称 */
+  readonly createSql: string;              /** 幂等建表 DDL（CREATE TABLE IF NOT EXISTS ...） */
+  readonly indexes?: readonly string[];    /** 可选索引 DDL 语句列表 */
+}
+
+/** Store 原生参数化 SQL 执行入参。 */
+export interface StoreSqlInput {
+  readonly sql: string;                    /** 参数化 SQL 语句 */
+  readonly params?: readonly unknown[];    /** 绑定标量参数数组 */
+}
+
+/** Store 写语句执行结果摘要。 */
+export interface StoreSqlRunResult {
+  readonly changes: number;             /** 受影响行数 */
+  readonly lastInsertRowid: number;     /** 最近插入行主键值 */
+}
+
+/** Store 登记业务数据表返回结果。 */
+export interface StoreRegisterTableResult {
+  readonly plugin: string;         /** 登记归属插件名 */
+  readonly name: string;           /** 登记数据表名 */
+  readonly registered: boolean;    /** 建表与登记是否成功 */
+}
+
+/** Store 对外暴露的 Drizzle + SQLite 底座服务接口。 */
+export interface StoreApi {
+  readonly dbPath: string;                                            /** 当前 SQLite 文件路径 */
+  readonly db: sqliteProxy.SqliteRemoteDatabase;                      /** 共享 Drizzle ORM 实例 */
+  注册数据表(input: StoreRegisterTableInput): StoreRegisterTableResult;    /** 建议英文：registerTable */
+  执行语句(input: StoreSqlInput): StoreSqlRunResult;                      /** 建议英文：runSql */
+  查询多行(input: StoreSqlInput): Record<string, unknown>[];              /** 建议英文：queryAll */
+  查询单行(input: StoreSqlInput): Record<string, unknown> | undefined;    /** 建议英文：queryOne */
+}
+
+/** 会话摘要查询过滤条件。 */
+export interface SessionListQuery {
+  readonly botId?: string;    /** 可选按机器人 ID 筛选 */
+  readonly limit?: number;    /** 可选返回条数上限 */
+}
+
+/** 持久化会话列表项摘要结构。 */
+export interface StoredSessionSummary {
+  readonly id: string;                  /** 20 位时间有序会话主键 */
+  readonly botId: string;               /** 关联机器人 ID */
+  readonly botName: string;             /** 关联机器人名称 */
+  readonly workspace: string;           /** 绑定工作区名 */
+  readonly kind: string;                /** 会话类型 */
+  readonly channel: string;             /** 来源渠道标识 */
+  readonly model: string;               /** 模型标识 */
+  readonly state: SessionState;         /** 当前会话状态 */
+  readonly steps: number;               /** 累计推理步数 */
+  readonly reply: string;               /** 最近一轮回复摘要 */
+  readonly meta: SessionMeta;           /** 扩展元数据对象 */
+  readonly createdAt: number;           /** 创建毫秒时间戳 */
+  readonly updatedAt: number;           /** 更新毫秒时间戳 */
+}
+
+/** 持久化完整会话详情（含消息轨迹）。 */
+export interface StoredSessionDetail extends StoredSessionSummary {
+  readonly transcript: readonly SessionMessage[];    /** 按时间序排列的完整消息列表 */
+}
+
+/** SessionStore 会话持久化插件对外接口。 */
+export interface SessionStoreApi {
+  列出最近会话(query?: SessionListQuery): Promise<StoredSessionSummary[]>;             /** 建议英文：listRecentSessions */
+  读取会话详情(sessionId: string): Promise<StoredSessionDetail | undefined>;           /** 建议英文：getSessionDetail */
+  读取会话消息(sessionId: string, limit?: number): Promise<SessionMessage[]>;          /** 建议英文：listSessionMessages */
+}
+
+/** HTTP 渠道插件（ch_web_api）对外暴露的服务接口。 */
+export interface WebApiApi {
+  readonly host: string;       /** 实际绑定主机地址 */
+  readonly port: number;       /** 实际绑定端口号 */
+  readonly baseUrl: string;    /** 完整监听基址 */
+  启动监听(): Promise<void>;       /** 建议英文：startListening */
 }
 
 /** Resources 对外暴露的服务接口（与 manifest.exports 严格一致）。 */
@@ -297,6 +389,7 @@ export interface SessionsApi {
   create(options?: CreateSessionOptions): SessionInstance;    /** 创建或复用内存会话实例 */
   get(sessionId: string): SessionInstance | undefined;        /** 按会话 ID 获取会话实例 */
   list(): SessionRow[];                                       /** 列出全部会话状态行快照 */
+  getLogPath(sessionId: string): string;                      /** 查询指定会话的切片日志绝对路径 */
 }
 
 /** ModelRunner 对外暴露的服务接口（纯事件驱动，无外部可调成员）。 */
@@ -309,11 +402,14 @@ export interface EventTraceApi {
 
 /** 总线强类型服务键名到服务接口的映射表。 */
 export interface BusServiceMap {
-  readonly resources: ResourcesApi;      /** 资源骨架服务 */
-  readonly tools: ToolsApi;              /** 工具骨架服务 */
-  readonly sessions: SessionsApi;        /** 会话骨架服务 */
-  readonly model: ModelRunnerApi;        /** 模型运行服务 */
-  readonly trace: EventTraceApi;         /** 可选事件追踪服务 */
+  readonly resources: ResourcesApi;          /** 资源骨架服务 */
+  readonly tools: ToolsApi;                  /** 工具骨架服务 */
+  readonly sessions: SessionsApi;            /** 会话骨架服务 */
+  readonly store: StoreApi;                  /** Drizzle + SQLite 存储底座服务 */
+  readonly sessionStore: SessionStoreApi;    /** 会话消息自动落盘服务 */
+  readonly model: ModelRunnerApi;            /** 模型运行服务 */
+  readonly trace: EventTraceApi;             /** 可选事件追踪服务 */
+  readonly webApi: WebApiApi;                /** HTTP 渠道与前端托管服务 */
 }
 
 /** 总线强类型服务键名联合类型。 */
@@ -380,11 +476,14 @@ export type EventNamesByMode<M extends EventDispatchMode> = {
 
 declare module 'cordis' {
   interface Context {
-    resources: ResourcesApi;      /** 资源骨架服务实例 */
-    tools: ToolsApi;              /** 工具骨架服务实例 */
-    sessions: SessionsApi;        /** 会话骨架服务实例 */
-    model: ModelRunnerApi;        /** 模型运行服务实例 */
-    trace: EventTraceApi;         /** 可选事件追踪旁听服务实例 */
+    resources: ResourcesApi;          /** 资源骨架服务实例 */
+    tools: ToolsApi;                  /** 工具骨架服务实例 */
+    sessions: SessionsApi;            /** 会话骨架服务实例 */
+    store: StoreApi;                  /** 存储底座服务实例 */
+    sessionStore: SessionStoreApi;    /** 会话持久化服务实例 */
+    model: ModelRunnerApi;            /** 模型运行服务实例 */
+    trace: EventTraceApi;             /** 可选事件追踪旁听服务实例 */
+    webApi: WebApiApi;                /** HTTP 渠道服务实例 */
   }
   interface Events {
     'app/ready'(payload: AppReadyPayload): void;                                              /** 开工通知 */

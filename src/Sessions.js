@@ -43,7 +43,9 @@ export class Session {
    * @param {string} text 用户输入消息文本。
    */
   send(text) {
-    this.追加消息({ role: 'user', text, timestamp: Date.now() });
+    this.bus.runWithSession(this.row.id, () => {
+      this.追加消息({ role: 'user', text, timestamp: Date.now() });
+    });
   }
 
   /**
@@ -51,9 +53,13 @@ export class Session {
    * @param {string} reason 终止原因说明。
    */
   stop(reason) {
-    if (this.abortController !== undefined) { this.abortController.abort(); }
+    if (this.abortController !== undefined) {
+      this.abortController.abort();
+    }
     this.row.reply = reason;
-    this.切换状态('stopped');
+    this.bus.runWithSession(this.row.id, () => {
+      this.切换状态('stopped');
+    });
   }
 
   /**
@@ -91,24 +97,26 @@ export class Session {
     //G 防止同一会话实例并发重入主循环。
     if (this.row.state === 'running') return this.row;
 
-    this.abortController = new AbortController();
-    const abortSignal = this.abortController.signal;  //M 本轮运行中止信号
-    this.切换状态('running');
+    return this.bus.runWithSession(this.row.id, async () => {
+      this.abortController = new AbortController();
+      const abortSignal = this.abortController.signal;
+      this.切换状态('running');
 
-    try {
-      for (let step = 0; step < MAX_LOOP_STEPS; step += 1) {
-        const stepOutcome = await this.runOneStep(abortSignal);
-        if (stepOutcome === 'halt') return this.row;
+      try {
+        for (let step = 0; step < MAX_LOOP_STEPS; step += 1) {
+          const stepOutcome = await this.runOneStep(abortSignal);
+          if (stepOutcome === 'halt') return this.row;
+        }
+        this.row.reply = '停止：达到最大循环步数上限';
+        this.切换状态('stopped');
+        return this.row;
+      } catch (loopError) {
+        //G 捕获主循环未预料异常并收敛为 failed 状态，避免未处理拒绝拖垮进程。
+        this.row.reply = recordUtils.getErrorMessage(loopError);
+        this.切换状态('failed');
+        return this.row;
       }
-      this.row.reply = '停止：达到最大循环步数上限';
-      this.切换状态('stopped');
-      return this.row;
-    } catch (loopError) {
-      //G 捕获主循环未预料异常并收敛为 failed 状态，避免未处理拒绝拖垮进程。
-      this.row.reply = recordUtils.getErrorMessage(loopError);
-      this.切换状态('failed');
-      return this.row;
-    }
+    });
   }
 
   /**
@@ -185,7 +193,8 @@ export class Session {
       return 'halt';
     }
 
-    const { text: replyText, toolCalls } = answeredRequest.answer;
+    const replyText = answeredRequest.answer.text;
+    const toolCalls = answeredRequest.answer.toolCalls;
     this.追加消息({ role: 'assistant', text: replyText, toolCalls, timestamp: Date.now() });
     if (toolCalls.length === 0) {
       this.row.reply = replyText;
@@ -221,8 +230,11 @@ export class Session {
         reason: '关口四：工具执行后审查或改写输出',
       });
       this.追加消息({
-        role: 'toolResult', text: toolDone.outcome.text, toolCallId: toolCall.id,
-        isError: toolDone.outcome.isError, timestamp: Date.now(),
+        role: 'toolResult',
+        text: toolDone.outcome.text,
+        toolCallId: toolCall.id,
+        isError: toolDone.outcome.isError,
+        timestamp: Date.now(),
       });
       if (toolDone.stop !== undefined) {
         this.stop(toolDone.stop);
@@ -296,6 +308,7 @@ export class Sessions extends cordis.Service {
       { name: 'create', kind: 'method', description: '创建或按 ID 复用内存会话实例' },
       { name: 'get', kind: 'method', description: '按会话 ID 获取缓存中的会话实例' },
       { name: 'list', kind: 'method', description: '列出内存中全部会话的状态行快照' },
+      { name: 'getLogPath', kind: 'method', description: '查询指定会话对应的切片日志绝对路径' },
     ],                                                            /** 对外服务成员白名单 */
   };
 
@@ -310,8 +323,12 @@ export class Sessions extends cordis.Service {
     this.bus = options.bus;
     /** @private @readonly @type {Map<string, Session>} */
     this.sessionRecords = new Map();
+    let maxCached = DEFAULT_MAX_CACHED_SESSIONS;
+    if (options.maxCached !== undefined) {
+      maxCached = options.maxCached;
+    }
     /** @private @readonly @type {number} */
-    this.maxCachedSessions = options.maxCached ?? DEFAULT_MAX_CACHED_SESSIONS;
+    this.maxCachedSessions = maxCached;
   }
 
   /**
@@ -320,17 +337,28 @@ export class Sessions extends cordis.Service {
    * @returns {Session} 创建或复用的 Session 实例。
    */
   create(options) {
-    const sessionId = options?.id ?? recordUtils.generateId20();
+    let sessionId = '';
+    if (options !== undefined && options.id !== undefined) {
+      sessionId = options.id;
+    }
+    if (sessionId.length === 0) {
+      sessionId = recordUtils.generateId20();
+    }
+
     const existing = this.sessionRecords.get(sessionId);
     //M 命中已有会话时按需覆盖模型并刷新缓存顺序，避免重复创建同 ID 会话。
     if (existing !== undefined) {
-      if (options?.model !== undefined) { existing.row.model = options.model; }
+      if (options !== undefined && options.model !== undefined) {
+        existing.row.model = options.model;
+      }
       sessionUtils.刷新缓存顺序(this.sessionRecords, sessionId, existing);
       return existing;
     }
 
     const created = new Session(this.bus, sessionUtils.构造初始会话行(sessionId, options));
-    if (options?.seed?.messages !== undefined) { created.messages.push(...options.seed.messages); }
+    if (options !== undefined && options.seed !== undefined && options.seed.messages !== undefined) {
+      created.messages.push(...options.seed.messages);
+    }
     sessionUtils.刷新缓存顺序(this.sessionRecords, sessionId, created);
     this.清理多余空闲会话();
     return created;
@@ -343,7 +371,9 @@ export class Sessions extends cordis.Service {
    */
   get(sessionId) {
     const cached = this.sessionRecords.get(sessionId);
-    if (cached !== undefined) { sessionUtils.刷新缓存顺序(this.sessionRecords, sessionId, cached); }
+    if (cached !== undefined) {
+      sessionUtils.刷新缓存顺序(this.sessionRecords, sessionId, cached);
+    }
     return cached;
   }
 
@@ -352,7 +382,21 @@ export class Sessions extends cordis.Service {
    * @returns {import('./Types.ts').SessionRow[]} 内存会话状态行快照数组。
    */
   list() {
-    return [...this.sessionRecords.values()].map((item) => item.row);
+    /** @type {import('./Types.ts').SessionRow[]} */
+    const rows = [];
+    for (const item of this.sessionRecords.values()) {
+      rows.push(item.row);
+    }
+    return rows;
+  }
+
+  /**
+   * 查询指定会话对应的单会话切片日志文件绝对路径。
+   * @param {string} sessionId 会话编号。
+   * @returns {string} 切片日志绝对路径（禁用写盘或编号非法时为空串）。
+   */
+  getLogPath(sessionId) {
+    return this.bus.getSessionLogPath(sessionId);
   }
 
   /**
@@ -364,9 +408,13 @@ export class Sessions extends cordis.Service {
     if (this.sessionRecords.size <= this.maxCachedSessions) return;
 
     for (const [id, session] of this.sessionRecords.entries()) {
-      if (this.sessionRecords.size <= this.maxCachedSessions) { break; }
+      if (this.sessionRecords.size <= this.maxCachedSessions) {
+        break;
+      }
       //G 仅清理非 running 会话，避免驱逐正在推进主循环的活跃实例。
-      if (session.row.state !== 'running') { this.sessionRecords.delete(id); }
+      if (session.row.state !== 'running') {
+        this.sessionRecords.delete(id);
+      }
     }
   }
 }

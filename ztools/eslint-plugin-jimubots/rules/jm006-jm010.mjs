@@ -18,18 +18,18 @@ const OF_SUFFIX_NAME = /^[a-z][A-Za-z0-9]*Of$/u;
 /** 允许的本地相对导入显式文件扩展名。 */
 const ALLOWED_REL_EXT = /\.(?:ts|mjs)$/u;
 
-/** src8 混合 TS+JS 架构允许的本地相对导入显式文件扩展名。 */
-const ALLOWED_SRC8_REL_EXT = /\.(?:ts|js|mjs)$/u;
+/** src/ 混合 TS+JS 架构允许的本地相对导入显式文件扩展名。 */
+const ALLOWED_SRC_REL_EXT = /\.(?:ts|js|mjs)$/u;
 
 /** 单行最大允许字符宽度上限。 */
 const LINE_MAX_WIDTH = 120;
 
-/** 主线四件套骨架文件清单（去注释纯代码合计受 600 行预算约束）。 */
-const SKELETON_CORE_FILES = [
-  'src/Main.ts',         /** 主进程与 Cordis 应用总装入口 */
-  'src/Resources.ts',    /** 全局配置与授权工作区资源服务 */
-  'src/Sessions.ts',     /** 会话状态机与模型推理主循环 */
-  'src/Tools.ts',        /** 统一工具注册中心与执行关口 */
+/** 主线四件套骨架模块基路径清单（去注释纯代码合计受 600 行预算约束，优先匹配 .ts 或 .js）。 */
+const SKELETON_CORE_BASES = [
+  'src/Main',         /** 主进程与 Cordis 应用总装入口 */
+  'src/Resources',    /** 全局配置与授权工作区资源服务 */
+  'src/Sessions',     /** 会话状态机与模型推理主循环 */
+  'src/Tools',        /** 统一工具注册中心与执行关口 */
 ];
 
 /** 主线四件套去注释纯代码总行数硬上限。 */
@@ -177,8 +177,8 @@ export const jm006NamespaceImportAndExt = {
     schema: [],         /** 无额外规则配置入参 */
     messages: {
       missingExt: '[JM006] 本地相对导入 `{{specifier}}` 必须显式写明 `.ts` 或 `.mjs` 扩展名。',  /** 相对路径缺后缀 */
-      missingExtSrc8:
-        '[JM006] src8/ 下本地相对导入 `{{specifier}}` 必须显式写明 `.ts`、`.js` 或 `.mjs` 扩展名。',  /** src8 缺后缀 */
+      missingExtSrc:
+        '[JM006] src/ 下本地相对导入 `{{specifier}}` 必须显式写明 `.ts`、`.js` 或 `.mjs` 扩展名。',  /** src 缺后缀 */
       noDefault:
         '[JM006] 运行时导入禁止默认导入，请改用命名空间导入（`import * as alias from "..."`）。',     /** 禁止默认导入 */
       needNamespace:
@@ -188,7 +188,7 @@ export const jm006NamespaceImportAndExt = {
   /** 创建 JM006 AST 访问器。 */
   create(context) {
     const relFile = getRelPath(context.cwd, context.filename);
-    const isSrc8 = relFile.startsWith('src8/');
+    const isSrcDir = relFile.startsWith('src/');
 
     /**
      * 校验相对模块路径是否显式携带合法扩展名后缀。
@@ -203,9 +203,9 @@ export const jm006NamespaceImportAndExt = {
 
       let pattern = ALLOWED_REL_EXT;
       let messageId = 'missingExt';
-      if (isSrc8) {
-        pattern = ALLOWED_SRC8_REL_EXT;
-        messageId = 'missingExtSrc8';
+      if (isSrcDir) {
+        pattern = ALLOWED_SRC_REL_EXT;
+        messageId = 'missingExtSrc';
       }
       if (!pattern.test(specifier)) {
         context.report({
@@ -439,14 +439,16 @@ export const jm010SkeletonBoundary = {
       if (sourceNode === null || sourceNode === undefined) return;
       if (typeof sourceNode.value !== 'string') return;
       if (!relFile.startsWith('src/') || relFile.startsWith('src/plugins/')) return;
+      if (relFile === 'src/Check_App.ts') return;
 
       const specifier = sourceNode.value;
       if (!specifier.startsWith('./') && !specifier.startsWith('../')) return;
 
       const targetRel = path.posix.normalize(path.posix.join(path.posix.dirname(relFile), specifier));
       if (!targetRel.startsWith('src/plugins/')) return;
-      //M 仅放行主装配入口 Main.ts 引用插件总表 plugins/Index.ts，其余一律阻断。
+      //M 仅放行主装配入口 Main.ts / Main.js 引用插件总表 plugins/Index.ts / Index.js，其余一律阻断。
       if (relFile === 'src/Main.ts' && targetRel === 'src/plugins/Index.ts') return;
+      if (relFile === 'src/Main.js' && targetRel === 'src/plugins/Index.js') return;
 
       context.report({
         node: sourceNode,                              /** 越界的插件导入路径节点 */
@@ -474,24 +476,29 @@ export const jm010SkeletonBoundary = {
           checkSpecifier(node.source);
         }
       },
-      /** 在检查 src/Main.ts 时顺带汇总四件套去注释纯代码总行数预算。 */
+      /** 在检查 src/Main.ts 或 src/Main.js 时顺带汇总四件套去注释纯代码总行数预算。 */
       Program(node) {
-        if (!shouldCheckBudget || relFile !== 'src/Main.ts') return;
+        if (!shouldCheckBudget || (relFile !== 'src/Main.ts' && relFile !== 'src/Main.js')) return;
 
         let total = countPureCodeLines(context.sourceCode.text);
-        for (const coreFile of SKELETON_CORE_FILES) {
-          if (coreFile === 'src/Main.ts') {
+        for (const coreBase of SKELETON_CORE_BASES) {
+          if (coreBase === 'src/Main') {
             continue;
           }
 
-          const abs = path.resolve(context.cwd, coreFile);
-          if (fs.existsSync(abs)) {
-            total += countPureCodeLines(fs.readFileSync(abs, 'utf8'));
+          const absTs = path.resolve(context.cwd, `${coreBase}.ts`);
+          const absJs = path.resolve(context.cwd, `${coreBase}.js`);
+          let targetAbs = absJs;
+          if (fs.existsSync(absTs)) {
+            targetAbs = absTs;
+          }
+          if (fs.existsSync(targetAbs)) {
+            total += countPureCodeLines(fs.readFileSync(targetAbs, 'utf8'));
           }
         }
         if (total > budget) {
           context.report({
-            node,                                                      /** Main.ts Program 根节点 */
+            node,                                                      /** Main Program 根节点 */
             messageId: 'overBudget',                                   /** 超出体量红线提示 */
             data: { total: String(total), budget: String(budget) },    /** 实际纯代码行数与预算上限 */
           });

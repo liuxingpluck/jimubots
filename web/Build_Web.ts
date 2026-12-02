@@ -219,8 +219,10 @@ export async function buildChatWeb(options?: {
   readonly outDir: string;       /** 构建产物输出目录 */
   readonly fileCount: number;    /** 产物文件总数 */
 }> {
-  //M 构建前自动刷新骨架竖图源码行号与插件事件订阅快照，确保零漂移。
-  genSkeletonSpine.generateSkeletonSpineData(REPO_ROOT);
+  //M 仅当仓库存在旧版 TS 骨架（src/Main.ts）时重生成骨架竖图快照；切换至总线骨架（Main.js）后保留现有静态快照。
+  if (fs.existsSync(path.join(REPO_ROOT, 'src', 'Main.ts'))) {
+    genSkeletonSpine.generateSkeletonSpineData(REPO_ROOT);
+  }
 
   let targetOutDir = OUT_DIR;
   if (options?.outDir !== undefined && options.outDir.trim().length > 0) {

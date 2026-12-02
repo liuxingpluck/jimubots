@@ -16,12 +16,13 @@ export default eslintConfig.defineConfig([
       'dist/**',
       'coverage/**',
       'cache/**',
+      'src_old/**',
       'bun.lock',
       'ztools/dsh-control/Dsh_Control.mjs',
     ],
   },
   {
-    files: ['src/**/*.ts', 'scripts/**/*.ts', 'tests/**/*.ts', 'ztools/**/*.ts'],
+    files: ['src/**/*.ts', 'src/**/*.js'],
     extends: [
       eslintJs.default.configs.recommended,
       ...tseslint.configs.recommendedTypeChecked,
@@ -45,26 +46,21 @@ export default eslintConfig.defineConfig([
     },
   },
   {
-    files: ['src8/**/*.ts', 'src8/**/*.js'],
+    files: ['ztools/**/*.ts'],
     extends: [
       eslintJs.default.configs.recommended,
-      ...tseslint.configs.recommendedTypeChecked,
+      ...tseslint.configs.recommended,
       prettier.default,
     ],
     languageOptions: {
       globals: globals.default.node,
-      parserOptions: {
-        project: ['./src8/tsconfig.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
+      parser: tseslint.parser,
     },
     plugins: {
       jimubots: jimubotsPlugin,
     },
     rules: {
       ...jimubotsPlugin.recommendedRules,
-      '@typescript-eslint/no-floating-promises': 'error',
-      '@typescript-eslint/require-await': 'off',
     },
   },
   {

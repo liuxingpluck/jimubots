@@ -25,18 +25,23 @@ export function parseCliArgs(argv) {
   });
 
   /** @type {string[]} */
-  const parts = [];  //M 合并 --prompt 与位置参数作为最终对话正文
+  const parts = [];
   if (parsed.values.prompt !== undefined) {
     parts.push(parsed.values.prompt);
   }
   parts.push(...parsed.positionals);
 
+  let dataDir = mainMod.DEFAULT_DATA_DIR;
+  if (parsed.values.data !== undefined && parsed.values.data.length > 0) {
+    dataDir = parsed.values.data;
+  }
+
   return {
-    dataDir: parsed.values.data ?? mainMod.DEFAULT_DATA_DIR,    /** 数据目录路径 */
-    configPath: parsed.values.config,                           /** 可选显式 config.yaml 路径 */
-    botId: parsed.values.bot,                                   /** 指定机器人 ID */
-    model: parsed.values.model,                                 /** 可选模型覆盖 */
-    message: parts.join(' ').trim(),                            /** 待发送的对话文本 */
+    dataDir,                                /** 数据目录路径 */
+    configPath: parsed.values.config,       /** 可选显式 config.yaml 路径 */
+    botId: parsed.values.bot,               /** 指定机器人 ID */
+    model: parsed.values.model,             /** 可选模型覆盖 */
+    message: parts.join(' ').trim(),        /** 待发送的对话文本 */
   };
 }
 
@@ -67,13 +72,30 @@ export async function runCli(argv) {
       args: [options.botId],
       reason: '按命令行参数或默认配置定位机器人',
     });
-    const activeModel = options.model ?? selectedBot?.model ?? '';
+
+    let activeModel = '';
+    if (selectedBot !== undefined) {
+      activeModel = selectedBot.model;
+    }
+    if (options.model !== undefined && options.model.length > 0) {
+      activeModel = options.model;
+    }
     //G 未指定模型且机器人配置缺少 model 时直接显式报错，绝不回落假实现。
     if (activeModel.length === 0) {
       console.error('[jimu] 未指定模型且 config.yaml 对应机器人未配置 model 字段。');
       return 2;
     }
-    const systemPrompt = selectedBot?.systemPrompt ?? '';
+
+    let systemPrompt = '';
+    let botLabel = 'default';
+    let botId = 'default';
+    let botWorkspace = 'default';
+    if (selectedBot !== undefined) {
+      systemPrompt = selectedBot.systemPrompt;
+      botLabel = selectedBot.name;
+      botId = selectedBot.id;
+      botWorkspace = selectedBot.workspace;
+    }
 
     if (systemPrompt.length > 0) {
       app.bus.on({
@@ -91,9 +113,20 @@ export async function runCli(argv) {
       from: 'cli',
       plugin: 'sessions',
       fn: 'create',
-      args: [{ model: activeModel }],
+      args: [
+        {
+          model: activeModel,
+          meta: {
+            botId,
+            botName: botLabel,
+            workspace: botWorkspace,
+            channel: 'cli',
+          },
+        },
+      ],
       reason: '创建带 20 位时间有序编号的内存会话实例',
     });
+
     const loadedConfigPath = app.bus.readVal({
       from: 'cli',
       plugin: 'resources',
@@ -106,11 +139,21 @@ export async function runCli(argv) {
       key: 'config',
       reason: '读取当前生效的配置快照统计已加载供应商数量',
     });
-    const botLabel = selectedBot?.name ?? 'default';
+    const sessionLogPath = app.bus.callFn({
+      from: 'cli',
+      plugin: 'sessions',
+      fn: 'getLogPath',
+      args: [session.row.id],
+      reason: '获取当前会话的切片日志路径',
+    });
+    const providerCount = Object.keys(loadedConfig.providers).length;
     console.log(
       `[jimu] 已加载 ${loadedConfigPath} | id=${session.row.id} | bot=${botLabel}`
-        + ` | model=${activeModel} | providers=${String(Object.keys(loadedConfig.providers).length)}`,
+        + ` | model=${activeModel} | providers=${String(providerCount)}`,
     );
+    if (sessionLogPath.length > 0) {
+      console.log(`[jimu] 会话切片日志：${sessionLogPath}`);
+    }
 
     session.send(options.message);
     const row = await session.run();
