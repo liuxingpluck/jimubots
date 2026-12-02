@@ -919,29 +919,27 @@ export class KnowledgeServer {
 
     //G 未命中常规路由时仍检查原始 URL 是否携带目录穿越特征，确保 SEC-03 统一返回 403。
     this.fastifyApp.setNotFoundHandler((httpRequest, httpReply) => {
-      const rawUrl = httpRequest.raw.url ?? httpRequest.url;
-      const rawPathname = rawUrl.split('?')[0] ?? '';
+      const rawPathname = (httpRequest.raw.url ?? httpRequest.url).split('?')[0] ?? '';
       if (!rawPathname.startsWith('/api/') && hasRawTraversalPattern(rawPathname)) {
-        return httpReply.code(403).send({
-          ok: false,
-          code: 'SEC-03',
-          error: '禁止在静态资源路径中使用目录穿越片段',
-        });
+        return httpReply.code(403).send({ ok: false, code: 'SEC-03', error: '禁止在静态资源路径中使用目录穿越片段' });
       }
-      return httpReply.code(404).send({
-        ok: false,
-        code: 'NOT_FOUND',
-        error: '请求的接口或资源不存在',
-      });
+      return httpReply.code(404).send({ ok: false, code: 'NOT_FOUND', error: '请求的接口或资源不存在' });
     });
 
-    //G 入口级原始 URL 路径穿越守卫：在路由标准化 `..` 之前拦截静态资源越界探测。
+    //G 入口级守卫：本机回环 Host/Origin/Sec-Fetch-Site 核验（V2/V3 阻断 DNS Rebinding 与 CSRF）+ 静态路径穿越拦截（SEC-03）。
     this.fastifyApp.addHook('onRequest', async (httpRequest) => {
-      const rawUrl = httpRequest.raw.url ?? httpRequest.url;
-      const rawPathname = rawUrl.split('?')[0] ?? '';
-      if (rawPathname.startsWith('/api/')) return;
-
-      if (hasRawTraversalPattern(rawPathname)) {
+      const rawSocket = httpRequest.raw.socket as { readonly localPort?: number } | undefined;
+      securityMod.assertLoopbackRequestTrusted({
+        auth: this.getRequestAuth(httpRequest),
+        method: httpRequest.method,
+        hostHeader: getSingleHeaderValue(httpRequest.headers.host),
+        originHeader: getSingleHeaderValue(httpRequest.headers.origin),
+        fetchSiteHeader: getSingleHeaderValue(httpRequest.headers['sec-fetch-site']),
+        boundPort: this.boundPort,
+        allowSyntheticInjectHost: rawSocket?.localPort === undefined,
+      });
+      const rawPathname = (httpRequest.raw.url ?? httpRequest.url).split('?')[0] ?? '';
+      if (!rawPathname.startsWith('/api/') && hasRawTraversalPattern(rawPathname)) {
         throw new KnowledgeHttpError(403, 'SEC-03', '禁止在静态资源路径中使用目录穿越片段');
       }
     });

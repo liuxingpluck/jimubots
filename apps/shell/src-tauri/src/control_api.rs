@@ -502,10 +502,10 @@ pub fn is_trusted_shell_origin(raw_origin: &str, server_port: u16) -> bool {
 
 fn normalize_request_path(target: &str) -> String {
     let without_query = target.split(['?', '#']).next().unwrap_or(target);
-    let raw_path = if without_query.len() >= 7 && without_query[..7].eq_ignore_ascii_case("http://") {
+    let raw_path = if without_query.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) {
         let rest = &without_query[7..];
         rest.find('/').map(|idx| &rest[idx..]).unwrap_or("/")
-    } else if without_query.len() >= 8 && without_query[..8].eq_ignore_ascii_case("https://") {
+    } else if without_query.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
         let rest = &without_query[8..];
         rest.find('/').map(|idx| &rest[idx..]).unwrap_or("/")
     } else {

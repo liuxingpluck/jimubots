@@ -8,6 +8,7 @@ import * as react from 'react';
 import * as reactMarkdown from 'react-markdown';
 import type { Components as MarkdownComponents } from 'react-markdown';
 import * as remarkGfm from 'remark-gfm';
+import * as tiptapMarkdown from './TiptapMarkdown.ts';
 
 /**
  * 提取未知异常的可读中文描述文本。
@@ -209,14 +210,17 @@ const MARKDOWN_COMPONENTS: MarkdownComponents = {
 };
 
 /**
- * 基于 react-markdown + remark-gfm 渲染支持表格、任务清单与代码块的消息/文档内容。
+ * 基于 react-markdown + remark-gfm + remarkSoftBreaks 渲染支持表格、单换行、任务清单与代码块的消息/文档内容。
  * @param props 组件属性。
  * @returns Markdown 渲染视图。
  */
 export function MarkdownContent(props: MarkdownContentProps): react.JSX.Element {
   return (
     <div className="jb-markdown">
-      <reactMarkdown.default remarkPlugins={[remarkGfm.default]} components={MARKDOWN_COMPONENTS}>
+      <reactMarkdown.default
+        remarkPlugins={[remarkGfm.default, tiptapMarkdown.remarkSoftBreaks]}
+        components={MARKDOWN_COMPONENTS}
+      >
         {props.markdownText}
       </reactMarkdown.default>
     </div>

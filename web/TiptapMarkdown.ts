@@ -1,13 +1,14 @@
 /**
  * Tiptap Markdown 序列化净化辅助模块：
- * 1. 自动链接节点可视文本与 `href` 一致（裸 URL）时直接输出裸 URL，不再包裹 `[url](url)`；
- * 2. 还原 `@tiptap/markdown` 在 `http://` / `https://` 裸 URL 中插入的 `\_`、`\*`、`\~` 反斜杠转义；
- * 3. 完整跳过围栏代码块（``` / ~~~）与行内代码（`...`），保留具名链接与图片语法。
+ * 1. 还原 `@tiptap/markdown` 对非代码文本插入的 `&amp;` / `&lt;` / `&gt;` HTML 实体编码；
+ * 2. 自动链接节点可视文本与 `href` 一致（裸 URL）时直接输出裸 URL，不再包裹 `[url](url)`；
+ * 3. 还原裸 URL、`@path` 引用、Windows 盘符与 POSIX 路径中的 `\_` / `\*` / `\~` / `\\` 反斜杠转义；
+ * 4. 完整跳过围栏代码块（``` / ~~~）与行内代码（`...`），保留具名链接与图片语法。
  */
 import type * as tiptapReact from '@tiptap/react';
 
-/** 匹配裸 HTTP(S) URL 正则（排除空白与尖括号，保留内部可能被转义的 `\_` / `\*` / `\~`）。 */
-const BARE_HTTP_URL_RE = /https?:\/\/[^\s<>]+/giu;
+/** 需要在序列化后还原的路径/链接令牌（http(s) URL、@文件引用、Windows 盘符、POSIX 相对/绝对路径）。 */
+const PATH_LIKE_TOKEN_RE = /(?:https?:\/\/|@|[A-Za-z]:\\|~?\.{0,2}\/)[^\s<>]+/giu;
 
 /** 判断链接目标是否为 HTTP(S) URL。 */
 const HTTP_URL_PREFIX_RE = /^https?:\/\//iu;
@@ -15,8 +16,34 @@ const HTTP_URL_PREFIX_RE = /^https?:\/\//iu;
 /** 匹配 Markdown 文本中反斜杠转义的可转义符号。 */
 const MARKDOWN_ESCAPED_CHAR_RE = /\\([\\`*_[\]~])/gu;
 
-/** 匹配 URL 内部不应出现的下划线/星号/波浪号反斜杠转义。 */
-const URL_ESCAPED_INLINE_RE = /\\([_*~])/gu;
+/** 路径与 URL 令牌内部被误转义的 Markdown 字符。 */
+const PATH_ESCAPED_CHAR_RE = /\\([\\_*~[\]])/gu;
+
+/** 判断序列化文本是否需要净化（含 URL、Tiptap HTML 实体或路径反斜杠转义）。 */
+const NEEDS_CLEAN_RE = /:\/\/|&(?:amp|lt|gt);|\\[\\_*~[\]]/u;
+
+/** Tiptap encodeHtmlEntities 还原表（`&amp;` 必须最后还原，防止二次解码用户原文 `&lt;`）。 */
+const TIPTAP_ENTITY_RESTORES: readonly (readonly [RegExp, string])[] = [
+  [/&lt;/gu, '<'],
+  [/&gt;/gu, '>'],
+  [/&amp;/gu, '&'],
+];
+
+/**
+ * 还原 Tiptap 对非代码文本的 HTML 实体编码（`&lt;` / `&gt;` / `&amp;`），
+ * 保证 LLM 与 Relay 收到用户原文（渲染端 react-markdown 会把 raw HTML 转为纯文本）。
+ * @param encodedText 非代码 Markdown 文本片段。
+ * @returns 实体还原后的文本。
+ */
+export function decodeTiptapEntities(encodedText: string): string {
+  if (!encodedText.includes('&')) return encodedText;
+
+  let decodedText = encodedText;
+  for (const [entityRe, plainChar] of TIPTAP_ENTITY_RESTORES) {
+    decodedText = decodedText.replace(entityRe, plainChar);
+  }
+  return decodedText;
+}
 
 /** 匹配任意反引号行内代码片段的辅助函数。 */
 function countCharRun(text: string, startIdx: number, targetChar: string): number {
@@ -28,14 +55,13 @@ function countCharRun(text: string, startIdx: number, targetChar: string): numbe
 }
 
 /**
- * 仅对普通非代码文本中的裸 `http://` / `https://` URL 还原 `\_`、`\*`、`\~` 反斜杠转义。
+ * 对普通非代码文本还原 Tiptap HTML 实体，并消除裸 URL、`@path` 与本地路径内部的反斜杠转义。
  * @param plainText 不含代码块与已处理 Markdown 链接的普通文本。
- * @returns 裸 URL 反转义后的文本。
+ * @returns 实体解码与路径反转义后的文本。
  */
-function unescapeBareUrlsInPlainText(plainText: string): string {
-  if (!plainText.includes('://')) return plainText;
-
-  return plainText.replace(BARE_HTTP_URL_RE, (matchedUrl) => matchedUrl.replace(URL_ESCAPED_INLINE_RE, '$1'));
+function unescapePlainTextTokens(plainText: string): string {
+  const decodedText = decodeTiptapEntities(plainText);
+  return decodedText.replace(PATH_LIKE_TOKEN_RE, (matchedToken) => matchedToken.replace(PATH_ESCAPED_CHAR_RE, '$1'));
 }
 
 /**
@@ -98,7 +124,7 @@ function findMarkdownLinkBounds(
 }
 
 /**
- * 剥离非代码文本段中裸 URL 的 `[url](url)` 包裹，并还原普通文本中裸 URL 的 `\_` / `\*` / `\~` 转义。
+ * 剥离非代码文本段中裸 URL 的 `[url](url)` 包裹，解码 Tiptap HTML 实体，并还原裸 URL 与路径令牌中的反斜杠转义。
  * @param segment 不含围栏代码块或行内代码的纯 Markdown 文本段。
  * @returns 净化后的文本段。
  */
@@ -117,25 +143,27 @@ function cleanNonCodeMarkdownSegment(segment: string): string {
       pos += 1;
       continue;
     }
-    out += unescapeBareUrlsInPlainText(segment.slice(plainStart, pos));
+    out += unescapePlainTextTokens(segment.slice(plainStart, pos));
     const rawLabel = segment.slice(pos + 1, bounds.closeBracket);
     const rawDest = segment.slice(bounds.closeBracket + 2, bounds.linkEnd - 1);
+    const decodedLabel = decodeTiptapEntities(rawLabel);
+    const decodedDest = decodeTiptapEntities(rawDest);
     const isBareHttpLink =
-      rawDest.length > 0
-      && !/\s/u.test(rawDest)
-      && HTTP_URL_PREFIX_RE.test(rawDest)
-      && rawLabel.replace(MARKDOWN_ESCAPED_CHAR_RE, '$1') === rawDest;
+      decodedDest.length > 0
+      && !/\s/u.test(decodedDest)
+      && HTTP_URL_PREFIX_RE.test(decodedDest)
+      && decodedLabel.replace(MARKDOWN_ESCAPED_CHAR_RE, '$1') === decodedDest;
 
-    let replacement = segment.slice(pos, bounds.linkEnd);
+    let replacement = `[${decodedLabel}](${decodedDest})`;
     if (isBareHttpLink) {
-      replacement = rawDest;
+      replacement = decodedDest;
     }
     out += replacement;
     plainStart = bounds.linkEnd;
     pos = bounds.linkEnd;
   }
 
-  return out + unescapeBareUrlsInPlainText(segment.slice(plainStart));
+  return out + unescapePlainTextTokens(segment.slice(plainStart));
 }
 
 /**
@@ -181,13 +209,13 @@ function cleanInlineMarkdownKeepingCodeSpans(blockText: string): string {
 }
 
 /**
- * 净化 Tiptap 序列化产出的 Markdown：剥离裸 URL 的冗余 `[url](url)` 包裹，
- * 还原 URL 内部被误转义的 `\_` / `\*` / `\~`，并完整保留围栏代码块、行内代码与具名链接。
+ * 净化 Tiptap 序列化产出的 Markdown：解码 `&amp;` / `&lt;` / `&gt;` 实体、剥离裸 URL 的冗余 `[url](url)` 包裹、
+ * 还原 URL 与 `@path` / 本地路径内被误转义的反斜杠，并完整保留围栏代码块、行内代码与具名链接。
  * @param rawMarkdown Tiptap `getMarkdown()` 返回的原始 Markdown 文本。
  * @returns 适合直接发送与复制粘贴的干净 Markdown 文本。
  */
 export function cleanSerializedTiptapMarkdown(rawMarkdown: string): string {
-  if (rawMarkdown.length === 0 || !rawMarkdown.includes('://')) return rawMarkdown;
+  if (rawMarkdown.length === 0 || !NEEDS_CLEAN_RE.test(rawMarkdown)) return rawMarkdown;
 
   const outChunks: string[] = [];
   let normalBuffer: string[] = [];
@@ -240,4 +268,58 @@ export function extractEditorMarkdown(editorInstance: tiptapReact.Editor | null)
   }
 
   return editorInstance.getText().trim();
+}
+
+/** mdast 轻量节点结构（仅声明软换行插件用到的字段，避免新增 @types/mdast 依赖）。 */
+export interface MdastLiteNode {
+  type: string;                    /** 节点类型（text / code / inlineCode / break 等） */
+  value?: string;                  /** 文本节点内容 */
+  children?: MdastLiteNode[];      /** 子节点列表 */
+}
+
+/** 不拆分软换行的字面量节点类型集合（保留代码块、行内代码与原始 HTML 的原样换行）。 */
+const SOFT_BREAK_SKIP_TYPES = new Set<string>(['code', 'inlineCode', 'html']);
+
+/**
+ * 递归将 mdast 文本节点中的单个 `\n` 软换行拆分为 `break` 节点（等价 remark-breaks，零新增依赖），
+ * 完整跳过围栏代码块、行内代码与原始 HTML 节点，不影响表格与列表结构。
+ * @param parentNode 当前 mdast 父节点。
+ */
+export function splitSoftBreaks(parentNode: MdastLiteNode): void {
+  const childList = parentNode.children;
+  if (childList === undefined) return;
+
+  const nextChildren: MdastLiteNode[] = [];
+  for (const childNode of childList) {
+    if (SOFT_BREAK_SKIP_TYPES.has(childNode.type)) {
+      nextChildren.push(childNode);
+      continue;
+    }
+    if (childNode.type !== 'text' || childNode.value === undefined || !childNode.value.includes('\n')) {
+      splitSoftBreaks(childNode);
+      nextChildren.push(childNode);
+      continue;
+    }
+    childNode.value.replace(/\r\n/gu, '\n').split('\n').forEach((linePart, partIdx) => {
+      if (partIdx > 0) {
+        nextChildren.push({ type: 'break' });
+      }
+      if (linePart.length > 0) {
+        nextChildren.push({ type: 'text', value: linePart });
+      }
+    });
+  }
+  parentNode.children = nextChildren;
+}
+
+/**
+ * remark 软换行插件：让聊天气泡普通正文中的单个 `\n` 渲染为 `<br />`，保留代码块、表格与列表语义。
+ * @returns mdast 树变换函数。
+ */
+export function remarkSoftBreaks(): (treeRoot: unknown) => void {
+  return (treeRoot) => {
+    if (typeof treeRoot === 'object' && treeRoot !== null && !Array.isArray(treeRoot)) {
+      splitSoftBreaks(treeRoot as MdastLiteNode);
+    }
+  };
 }

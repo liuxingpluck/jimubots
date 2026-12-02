@@ -1671,16 +1671,13 @@ pub fn run(config: ShellConfig) {
 
     app.run(|app, event| match event {
         RunEvent::ExitRequested { api, code, .. } => {
-            let allow_exit = app
-                .try_state::<ShellState>()
-                .map(|s| s.allow_exit.load(Ordering::SeqCst))
-                .unwrap_or(false);
-            if !allow_exit && code.is_none() {
-                api.prevent_exit();
-            }
+            let allow_exit = app.try_state::<ShellState>().map(|s| s.allow_exit.load(Ordering::SeqCst)).unwrap_or(false);
+            if !allow_exit && code.is_none() { api.prevent_exit(); }
         }
-        RunEvent::Exit => {
-            perform_backend_and_api_shutdown(app);
+        RunEvent::Exit => perform_backend_and_api_shutdown(app),
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen { has_visible_windows, .. } => {
+            if !has_visible_windows { show_and_focus_main(app); }
         }
         _ => {}
     });

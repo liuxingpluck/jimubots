@@ -1537,15 +1537,15 @@ export class MemoryService extends cordis.Service {
   }
 
   /**
-   * 挂载受 SEC-01 `requireVerified` 保护的五条记忆与 `jimumem` 状态 REST 路由。
+   * 挂载受 SEC-01/SEC-02 `requireBossAdmin` 保护的五条记忆与 `jimumem` 状态 REST 路由。
    * @param server JimuHttpServer 实例。
    */
   registerRoutes(server: JimuHttpServer): void {
     const app = server.getFastify();
 
-    //M 0. GET /api/memory/jimumem/status：读取 jimumem 进程/HTTP 健康状态与 programs 配置范例（受 SEC-01 保护）。
+    //M 0. GET /api/memory/jimumem/status：读取 jimumem 进程/HTTP 健康状态与 programs 配置范例（受 SEC-01/SEC-02 保护）。
     app.get('/api/memory/jimumem/status', async (req, reply) => {
-      security.requireVerified(server.getRequestAuth(req));
+      security.requireBossAdmin(server.getRequestAuth(req));
 
       const rawQuery = (req.query ?? {}) as Record<string, unknown>;
       let shouldProbe: boolean;
@@ -1563,9 +1563,9 @@ export class MemoryService extends cordis.Service {
       });
     });
 
-    //M 1. GET /api/memory/search：按关键词/scope/tags 检索记忆（受 SEC-01 保护）。
+    //M 1. GET /api/memory/search：按关键词/scope/tags 检索记忆（受 SEC-01/SEC-02 保护）。
     app.get('/api/memory/search', async (req, reply) => {
-      security.requireVerified(server.getRequestAuth(req));
+      security.requireBossAdmin(server.getRequestAuth(req));
 
       const rawQuery = (req.query ?? {}) as Record<string, unknown>;
       let searchInput: MemorySearchInput;
@@ -1580,9 +1580,9 @@ export class MemoryService extends cordis.Service {
       await reply.code(200).send(result);
     });
 
-    //M 2. GET /api/memory/:docId：按主键读取单条记忆（兼容 %2F 编码路径键，受 SEC-01 保护）。
+    //M 2. GET /api/memory/:docId：按主键读取单条记忆（兼容 %2F 编码路径键，受 SEC-01/SEC-02 保护）。
     app.get<{ Params: { docId: string } }>('/api/memory/:docId', async (req, reply) => {
-      security.requireVerified(server.getRequestAuth(req));
+      security.requireBossAdmin(server.getRequestAuth(req));
 
       const rawDocId = req.params.docId.trim();
       if (rawDocId.length === 0) {
@@ -1611,9 +1611,9 @@ export class MemoryService extends cordis.Service {
       });
     });
 
-    //M 3. POST /api/memory/put：幂等写入或覆写升版记忆（受 SEC-01 保护）。
+    //M 3. POST /api/memory/put：幂等写入或覆写升版记忆（受 SEC-01/SEC-02 保护）。
     app.post('/api/memory/put', async (req, reply) => {
-      security.requireVerified(server.getRequestAuth(req));
+      security.requireBossAdmin(server.getRequestAuth(req));
 
       if (!checks.isRecord(req.body)) {
         await reply.code(400).send({ ok: false, error: '请求体必须为 JSON 对象' });
@@ -1643,9 +1643,9 @@ export class MemoryService extends cordis.Service {
       }
     });
 
-    //M 4. POST /api/memory/invalidate：逻辑失效记忆文档（受 SEC-01 保护）。
+    //M 4. POST /api/memory/invalidate：逻辑失效记忆文档（受 SEC-01/SEC-02 保护）。
     app.post('/api/memory/invalidate', async (req, reply) => {
-      security.requireVerified(server.getRequestAuth(req));
+      security.requireBossAdmin(server.getRequestAuth(req));
 
       if (!checks.isRecord(req.body)) {
         await reply.code(400).send({ ok: false, error: '请求体必须为 JSON 对象' });

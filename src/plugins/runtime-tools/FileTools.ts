@@ -657,15 +657,14 @@ export class FileToolsService extends cordis.Service {
 
     const resolvedTarget = resolveWriteTargetSafely(this.ctx, workspaceInfo, candidatePath);
 
-    //M 若挂载了 approval 服务且开启了写审批策略，写入前强制走 SEC-01 审批关口。
-    const approvalService = this.getApprovalService();
-    if (this.requireWriteApproval && approvalService !== undefined) {
-      const writeDetail = [
-        `workspace=${workspaceInfo.name}`,
-        `path=${candidatePath}`,
-        `mode=${writeMode}`,
-        `bytes=${String(incomingBytes)}`,
-      ].join('\n');
+    //G 开启写审批策略时必须 fail-closed：approval 服务未挂载则拒绝写入，绝不静默放行（SEC-01）。
+    if (this.requireWriteApproval) {
+      const approvalService = this.getApprovalService();
+      if (approvalService === undefined) {
+        throw new security.SecurityError('SEC-01', 503, 'approval 审批服务未挂载，拒绝执行 write_file');
+      }
+      const writeDetail =
+        `workspace=${workspaceInfo.name}\npath=${candidatePath}\nmode=${writeMode}\nbytes=${String(incomingBytes)}`;
       const approvalDecision = await approvalService.requestApproval({
         kind: 'write_file',
         summary: `写入工作区文件：${candidatePath}`,
