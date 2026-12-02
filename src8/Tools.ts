@@ -3,8 +3,9 @@
  * 管工具登记表与执行调度，执行前通过 ctx.serial('session/before-tool') 走关口三拦门。
  */
 import * as cordis from 'cordis';
+import * as contractMod from './Contract.ts';
 import type { Session } from './Sessions.ts';
-import type { ToolCall, ToolOutcome, ToolSummary } from './Types.ts';
+import type { ModuleManifest, ToolCall, ToolOutcome, ToolSummary } from './Types.ts';
 
 declare module 'cordis' {
   interface Context {
@@ -76,14 +77,32 @@ async function runToolSafely(
 
 /** Cordis 工具注册与执行服务。 */
 export class Tools extends cordis.Service {
+  /** 模块自声明能力清单：声明关口三事件与允许外部调用的工具管理方法白名单。 */
+  static readonly manifest: ModuleManifest = {
+    name: 'tools',                                                     /** 模块唯一名称 */
+    serviceKey: 'tools',                                               /** 挂载到 Cordis 上下文的服务键名 */
+    summary: '管理工具定义登记表并在执行前经 session/before-tool 关口三拦门',  /** 模块核心职责 */
+    inject: [],                                                        /** 无前置依赖服务 */
+    emits: [
+      { event: 'session/before-tool', mode: 'serial', description: '关口三：执行工具前串行审查 deny 或 stop' },
+    ],                                                                 /** 发出事件清单 */
+    listens: [],                                                       /** 监听事件清单 */
+    exports: [
+      { name: 'register', kind: 'method', description: '登记工具定义并随调用方插件卸载自动注销' },
+      { name: 'listForKind', kind: 'method', description: '按会话类型过滤并列出可见工具摘要' },
+      { name: 'execute', kind: 'method', description: '经关口三审查后安全执行单个工具调用' },
+    ],                                                                 /** 对外服务成员白名单 */
+  };
+
   private readonly toolSpecs = new Map<string, ToolSpec>();  /** 工具名 → 工具定义登记表 */
 
   /**
-   * 初始化工具注册与执行服务。
+   * 初始化工具注册与执行服务并安装边界防火墙。
    * @param ctx Cordis 上下文句柄。
    */
   constructor(ctx: cordis.Context) {
     super(ctx, 'tools');
+    contractMod.installServiceBoundary(ctx, this, Tools.manifest);
   }
 
   /**

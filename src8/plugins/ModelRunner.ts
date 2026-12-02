@@ -1,32 +1,52 @@
 /**
- * src8 模型服务插件（Cordis Service: model）：
- * 以标准 Service 类方式挂载，仅响应 session/call-model 事件，依据 Resources 中的 providers 配置调用上游模型并回写 request.answer。
+ * src8 模型运行服务插件（Cordis Service: model，模块名 model-runner）：
+ * 以标准 Service 类挂载，仅通过 session/call-model（first 语义）响应会话推理请求，
+ * 依据 Resources 中的 providers 配置调用上游 OpenAI 兼容接口并回写 request.answer。
  */
 import * as cordis from 'cordis';
+import * as contractMod from '../Contract.ts';
 import type { ChatRequest } from '../Sessions.ts';
-import type { ModelAnswer, ProviderConfig, SessionMessage, ToolCall, ToolSummary } from '../Types.ts';
+import type {
+  ModelAnswer,
+  ModuleManifest,
+  ProviderConfig,
+  SessionMessage,
+  ToolCall,
+  ToolSummary,
+} from '../Types.ts';
 
 declare module 'cordis' {
   interface Context {
-    model: ModelHttp;  /** 模型调用服务实例 */
+    model: ModelRunner;  /** 模型运行服务实例 */
   }
 }
 
-/** OpenAI 兼容聊天消息体结构。 */
-interface OpenAiMessagePayload {
-  readonly role: 'system' | 'user' | 'assistant' | 'tool';    /** 消息角色 */
-  readonly content: string;                                   /** 消息文本内容 */
-  readonly tool_call_id?: string;                             /** 工具结果对应的调用 ID */
+/** OpenAI 兼容助手消息携带的单条工具调用结构。 */
+export interface OpenAiToolCallPayload {
+  readonly id: string;           /** 工具调用唯一 ID */
+  readonly type: 'function';     /** 固定为 function 类型 */
+  readonly function: {
+    readonly name: string;       /** 目标工具名称 */
+    readonly arguments: string;  /** JSON 序列化后的工具入参字符串 */
+  };                             /** 工具函数调用体 */
+}
+
+/** OpenAI 兼容聊天消息体结构（完整保留助手 tool_calls 与工具回传 tool_call_id）。 */
+export interface OpenAiMessagePayload {
+  readonly role: 'system' | 'user' | 'assistant' | 'tool';  /** 消息角色 */
+  readonly content: string;                                 /** 消息文本内容 */
+  readonly tool_calls?: readonly OpenAiToolCallPayload[];   /** 助手消息发起的工具调用清单 */
+  readonly tool_call_id?: string;                           /** 工具结果对应的调用 ID */
 }
 
 /** OpenAI 兼容工具声明体结构。 */
 interface OpenAiToolPayload {
-  readonly type: 'function';                            /** 工具类型固定为 function */
+  readonly type: 'function';                          /** 工具类型固定为 function */
   readonly function: {
-    readonly name: string;                              /** 工具名称 */
-    readonly description: string;                       /** 工具说明 */
-    readonly parameters: Record<string, unknown>;       /** 入参 JSON Schema */
-  };                                                    /** 函数签名定义 */
+    readonly name: string;                            /** 工具名称 */
+    readonly description: string;                     /** 工具说明 */
+    readonly parameters: Record<string, unknown>;     /** 入参 JSON Schema */
+  };                                                  /** 函数签名定义 */
 }
 
 /**
@@ -43,22 +63,39 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 /**
  * 将 src8 会话消息列表与系统提示词转换为 OpenAI Chat Completions 消息数组。
+ * 关键不变量：序列化 assistant 消息时必须保留 tool_calls，确保多步工具调用上下文合法。
  * @param systemPrompts 系统提示词列表。
  * @param messages 会话历史消息列表。
  * @returns 标准 OpenAI messages 请求数组。
  */
-function buildOpenAiMessages(
+export function buildOpenAiMessages(
   systemPrompts: readonly string[],
   messages: readonly SessionMessage[],
 ): OpenAiMessagePayload[] {
   const result: OpenAiMessagePayload[] = [];  //M 待发送给上游的消息序列
-  const mergedSystem = systemPrompts.map((line) => line.trim()).filter((line) => line.length > 0).join('\n\n');
+  const mergedSystem = systemPrompts
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .join('\n\n');
   if (mergedSystem.length > 0) {
     result.push({ role: 'system', content: mergedSystem });
   }
   for (const item of messages) {
     if (item.role === 'toolResult') {
       result.push({ role: 'tool', content: item.text, tool_call_id: item.toolCallId ?? '' });
+      continue;
+    }
+    //M 保留助手消息的 tool_calls，避免后续 role=tool 消息因缺少前置 tool_calls 导致上游 400 报错。
+    if (item.role === 'assistant' && item.toolCalls !== undefined && item.toolCalls.length > 0) {
+      const serializedCalls: OpenAiToolCallPayload[] = item.toolCalls.map((call) => ({
+        id: call.id,                                /** 工具调用唯一 ID */
+        type: 'function',                           /** 工具调用类型固定为 function */
+        function: {
+          name: call.name,                          /** 目标工具名称 */
+          arguments: JSON.stringify(call.arguments),  /** JSON 序列化后的工具入参 */
+        },                                          /** 函数调用载荷 */
+      }));
+      result.push({ role: 'assistant', content: item.text, tool_calls: serializedCalls });
       continue;
     }
     result.push({ role: item.role, content: item.text });
@@ -186,31 +223,46 @@ async function callOpenAiCompatible(
   return parseOpenAiResponse(parsedJson);
 }
 
-/** Cordis 模型调用服务：响应 session/call-model 事件并把回复写回事件载荷。 */
-export class ModelHttp extends cordis.Service {
+/** Cordis 模型运行服务：响应 session/call-model 事件并把回复写回事件载荷后收口返回 true。 */
+export class ModelRunner extends cordis.Service {
   static readonly inject = ['resources'];  /** 声明前置依赖 resources 服务 */
 
+  /** 模块自声明能力清单：纯事件驱动服务，不对外暴露直接调用方法。 */
+  static readonly manifest: ModuleManifest = {
+    name: 'model-runner',                                                    /** 模块唯一名称 */
+    serviceKey: 'model',                                                     /** 挂载到 Cordis 上下文的服务键名 */
+    summary: '监听 session/call-model 并调用上游大模型接口回写 request.answer',  /** 模块核心职责 */
+    inject: ['resources'],                                                   /** 依赖 resources 服务解析供应商 */
+    emits: [],                                                               /** 本模块不主动发出事件 */
+    listens: [
+      {
+        event: 'session/call-model',                                         /** 监听的事件名称 */
+        handler: 'handleCallModel',                                          /** 内部响应方法名 */
+        description: '解析上游供应商并调用 OpenAI 兼容接口，回写 answer 后收口',   /** 响应职责说明 */
+      },
+    ],                                                                       /** 监听事件清单 */
+    exports: [],                                                             /** 纯事件驱动，禁止外部直调内部成员 */
+  };
+
   /**
-   * 构造并挂载模型服务，向事件总线注册 session/call-model 响应函数。
+   * 构造并挂载模型运行服务：安装边界防火墙、自登记清单并注册 session/call-model 响应函数。
    * @param ctx Cordis 上下文容器。
    */
   constructor(ctx: cordis.Context) {
     super(ctx, 'model');
-    ctx.resources.recordEventBinding({
-      event: 'session/call-model',  /** 响应模型调用事件 */
-      module: 'model-http',         /** 所属模块名称 */
-      handler: 'handleCallModel',   /** 响应方法名 */
-    });
+    contractMod.installServiceBoundary(ctx, this, ModelRunner.manifest);
+    contractMod.registerModuleManifest(ctx.resources, ModelRunner.manifest);
     ctx.on('session/call-model', (request: ChatRequest) => this.handleCallModel(request));
   }
 
   /**
-   * 响应 session/call-model 事件：按 Resources 解析供应商并请求上游模型，把结果写入 request.answer。
+   * 响应 session/call-model 事件：解析供应商并请求上游模型，写回 request.answer 后返回 true 立即收口。
    * @param request 会话传来的对话请求载荷。
+   * @returns 已处理并收口时返回 true。
    */
-  async handleCallModel(request: ChatRequest): Promise<void> {
-    //G 若前置或同级监听器已填充回复或写入 stop，直接跳过避免重复发起上游请求。
-    if (request.answer !== undefined || request.stop !== undefined) return;
+  private async handleCallModel(request: ChatRequest): Promise<boolean> {
+    //G 若前置或同级监听器已填充回复或写入 stop，直接返回 true 收口避免重复发起上游请求。
+    if (request.answer !== undefined || request.stop !== undefined) return true;
 
     const target = this.ctx.resources.resolveModel(request.model);
     if (target === undefined) {
@@ -220,5 +272,6 @@ export class ModelHttp extends cordis.Service {
       throw new Error(`供应商 ${target.provider.id} 缺少 base_url 配置`);
     }
     request.answer = await callOpenAiCompatible(target.provider, target.modelId, request);
+    return true;
   }
 }

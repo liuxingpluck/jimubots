@@ -104,10 +104,12 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
     const session = app.ctx.sessions.create({ model: activeModel });
     const botLabel = selectedBot?.name ?? 'default';
+    const providerCount = Object.keys(app.ctx.resources.config.providers).length;
+    const onlinePlugins = app.ctx.resources.listOnlinePlugins().map((p) => p.name).join(',');
+    const manifestCount = app.ctx.resources.listModuleManifests().length;
     console.log(
       `[src8] 已加载 ${app.ctx.resources.configPath} | bot=${botLabel} | model=${activeModel}`
-        + ` | providers=${String(Object.keys(app.ctx.resources.config.providers).length)}`
-        + ` | plugins=${app.ctx.resources.listOnlinePlugins().map((p) => p.name).join(',')}`,
+        + ` | providers=${String(providerCount)} | manifests=${String(manifestCount)} | plugins=${onlinePlugins}`,
     );
 
     session.send(options.message);

@@ -4,10 +4,12 @@
  */
 import * as crypto from 'node:crypto';
 import * as cordis from 'cordis';
+import * as contractMod from './Contract.ts';
 import type { ToolDone } from './Tools.ts';
 import type {
   CreateSessionOptions,
   ModelAnswer,
+  ModuleManifest,
   SessionMessage,
   SessionMeta,
   SessionRow,
@@ -21,12 +23,12 @@ declare module 'cordis' {
     sessions: Sessions;  /** 会话骨架服务实例 */
   }
   interface Events {
-    'session/before-model'(request: ChatRequest): void | Promise<void>;      /** 关口一：改写提示词/上下文或拦停 */
-    'session/call-model'(request: ChatRequest): void | Promise<void>;        /** 执行阶段：模型 Service 回写 answer */
-    'session/after-model'(request: AnsweredRequest): void | Promise<void>;   /** 关口二：模型返回后审查回答 */
-    'session/after-tool'(done: ToolDone): void | Promise<void>;              /** 关口四：工具执行后审查结果 */
-    'session/new-message'(session: Session, message: SessionMessage): void;  /** 通知：会话新增消息 */
-    'session/change'(session: Session, prevState: SessionState): void;       /** 通知：会话状态变更 */
+    'session/before-model'(request: ChatRequest): void | Promise<void>;                  /** 关口一：前置改写或拦停 */
+    'session/call-model'(request: ChatRequest): boolean | void | Promise<boolean | void>; /** 执行：首个模型回写收口 */
+    'session/after-model'(request: AnsweredRequest): void | Promise<void>;               /** 关口二：模型后审查回答 */
+    'session/after-tool'(done: ToolDone): void | Promise<void>;                          /** 关口四：工具后审查结果 */
+    'session/new-message'(session: Session, message: SessionMessage): void;              /** 通知：会话新增消息 */
+    'session/change'(session: Session, prevState: SessionState): void;                   /** 通知：会话状态变更 */
   }
 }
 
@@ -217,8 +219,8 @@ export class Session {
       return 'halt';
     }
 
-    //M 阶段二（模型执行）：触发 session/call-model 由模型 Service 响应并回写 answer。
-    await this.ctx.serial('session/call-model', chatRequest);
+    //M 阶段二（模型执行）：以 first 语义触发 session/call-model，首个回写并收口的模型服务立即结束。
+    await contractMod.dispatchFirst(this.ctx, 'session/call-model', chatRequest);
     if (chatRequest.stop !== undefined) {
       this.stop(chatRequest.stop);
       return 'halt';
@@ -262,11 +264,8 @@ export class Session {
       const toolDone: ToolDone = { session: this, call: toolCall, outcome: toolOutcome };
       await this.ctx.serial('session/after-tool', toolDone);
       this.append({
-        role: 'toolResult',                   /** 工具执行结果角色 */
-        text: toolDone.outcome.text,          /** 关口四审查后的输出文本 */
-        toolCallId: toolCall.id,              /** 关联的工具调用 ID */
-        isError: toolDone.outcome.isError,    /** 是否为报错结果 */
-        timestamp: Date.now(),                /** 毫秒时间戳 */
+        role: 'toolResult', text: toolDone.outcome.text, toolCallId: toolCall.id,
+        isError: toolDone.outcome.isError, timestamp: Date.now(),
       });
       if (toolDone.stop !== undefined) {
         this.stop(toolDone.stop);
@@ -301,17 +300,41 @@ export class Session {
 /** Cordis 会话管理服务：创建、复用、LRU 淘汰与索引会话实例。 */
 export class Sessions extends cordis.Service {
   static readonly inject = ['tools'];                              /** 声明前置依赖 tools 骨架服务 */
+
+  /** 模块自声明能力清单：声明模型/工具六大事件语义与允许外部调用的会话管理方法白名单。 */
+  static readonly manifest: ModuleManifest = {
+    name: 'sessions',                                                    /** 模块唯一名称 */
+    serviceKey: 'sessions',                                              /** 挂载到 Cordis 上下文的服务键名 */
+    summary: '管理会话状态机与模型/工具主循环，驱动 serial / first / emit 三类事件',  /** 模块核心职责 */
+    inject: ['tools'],                                                   /** 依赖 tools 骨架服务 */
+    emits: [
+      { event: 'session/before-model', mode: 'serial', description: '关口一：模型调用前改写上下文或拦停' },
+      { event: 'session/call-model', mode: 'first', description: '执行阶段：首个给出回复的模型服务立即收口' },
+      { event: 'session/after-model', mode: 'serial', description: '关口二：模型返回后审查或改写回答' },
+      { event: 'session/after-tool', mode: 'serial', description: '关口四：工具执行后审查或改写结果' },
+      { event: 'session/new-message', mode: 'emit', description: '通知：会话追加新消息后广播' },
+      { event: 'session/change', mode: 'emit', description: '通知：会话状态迁移后广播' },
+    ],                                                                   /** 发出事件清单 */
+    listens: [],                                                         /** 监听事件清单 */
+    exports: [
+      { name: 'create', kind: 'method', description: '创建或按 ID 复用内存会话实例' },
+      { name: 'get', kind: 'method', description: '按会话 ID 获取缓存中的会话实例' },
+      { name: 'list', kind: 'method', description: '列出内存中全部会话的状态行快照' },
+    ],                                                                   /** 对外服务成员白名单 */
+  };
+
   private readonly sessionRecords = new Map<string, Session>();    /** sessionId → 会话实例 LRU 表 */
   private readonly maxCachedSessions: number;                      /** 内存保留会话上限 */
 
   /**
-   * 初始化会话管理服务并配置 LRU 缓存上限。
+   * 初始化会话管理服务、配置 LRU 缓存上限并安装边界防火墙。
    * @param ctx Cordis 上下文句柄。
    * @param options 可选配置（如 maxCached）。
    */
   constructor(ctx: cordis.Context, options?: SessionsConfig) {
     super(ctx, 'sessions');
     this.maxCachedSessions = options?.maxCached ?? DEFAULT_MAX_CACHED_SESSIONS;
+    contractMod.installServiceBoundary(ctx, this, Sessions.manifest);
   }
 
   /**
@@ -330,8 +353,7 @@ export class Sessions extends cordis.Service {
       return existing;
     }
 
-    const row = buildInitialSessionRow(sessionId, options);
-    const created = new Session(this.ctx, row);
+    const created = new Session(this.ctx, buildInitialSessionRow(sessionId, options));
     if (options?.seed?.messages !== undefined) {
       created.messages.push(...options.seed.messages);
     }
@@ -353,17 +375,12 @@ export class Sessions extends cordis.Service {
     return cached;
   }
 
-  /**
-   * 列出当前内存缓存中全部会话的状态行快照。
-   * @returns 会话状态行数组。
-   */
+  /** 列出当前内存缓存中全部会话的状态行快照。 */
   list(): SessionRow[] {
     return [...this.sessionRecords.values()].map((item) => item.row);
   }
 
-  /**
-   * 当缓存超过上限时，从最旧条目开始淘汰非 running 会话。
-   */
+  /** 当缓存超过上限时，从最旧条目开始淘汰非 running 会话。 */
   private evictExcessIdle(): void {
     if (this.sessionRecords.size <= this.maxCachedSessions) return;
 
@@ -371,10 +388,9 @@ export class Sessions extends cordis.Service {
       if (this.sessionRecords.size <= this.maxCachedSessions) {
         break;
       }
-      if (session.row.state === 'running') {
-        continue;
+      if (session.row.state !== 'running') {
+        this.sessionRecords.delete(id);
       }
-      this.sessionRecords.delete(id);
     }
   }
 }

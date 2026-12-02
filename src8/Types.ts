@@ -130,3 +130,38 @@ export interface ResolvedModelTarget {
   readonly modelId: string;             /** 发送给上游接口的纯模型名称 */
   readonly fullModel: string;           /** 原始完整模型标识（provider/model） */
 }
+
+/** 事件投递语义：serial 顺序等待全部监听者，first 首个有效回复即收口，emit 纯广播通知。 */
+export type EventDispatchMode = 'serial' | 'first' | 'emit';
+
+/** 模块发出事件的能力声明项。 */
+export interface EventEmitSpec {
+  readonly event: string;             /** 发出的 Cordis 事件名称 */
+  readonly mode: EventDispatchMode;   /** 事件投递语义（serial / first / emit） */
+  readonly description: string;       /** 事件触发时机与职责说明 */
+}
+
+/** 模块监听事件的能力声明项。 */
+export interface EventListenSpec {
+  readonly event: string;          /** 监听的 Cordis 事件名称 */
+  readonly handler: string;        /** 负责响应该事件的方法或函数名称 */
+  readonly description: string;    /** 监听响应逻辑说明 */
+}
+
+/** 模块对外暴露服务成员的白名单声明项（未声明一律视为内部私有，禁止外部访问）。 */
+export interface ServiceExportSpec {
+  readonly name: string;                   /** 允许外部访问的方法名或只读属性名 */
+  readonly kind: 'method' | 'readonly';    /** 成员类别（method 可调用方法 / readonly 只读属性） */
+  readonly description: string;            /** 成员用途与调用契约说明 */
+}
+
+/** 每个 src8 模块必须自声明的能力清单（声明依赖、发出的事件、监听的事件与对外白名单）。 */
+export interface ModuleManifest {
+  readonly name: string;                           /** 模块唯一名称 */
+  readonly serviceKey?: string;                    /** 挂载到 Cordis 上下文的服务键名 */
+  readonly summary: string;                        /** 模块一句话核心职责说明 */
+  readonly inject: readonly string[];              /** 依赖的前置服务键名列表 */
+  readonly emits: readonly EventEmitSpec[];        /** 本模块会发出的事件及投递语义清单 */
+  readonly listens: readonly EventListenSpec[];    /** 本模块监听的事件与响应方法清单 */
+  readonly exports: readonly ServiceExportSpec[];  /** 允许外部模块调用的服务成员白名单 */
+}

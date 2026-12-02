@@ -6,10 +6,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as cordis from 'cordis';
 import * as yaml from 'yaml';
+import * as contractMod from './Contract.ts';
 import type {
   BotConfig,
   ConfigSnapshot,
   EventBinding,
+  ModuleManifest,
   PluginMountConfig,
   PluginStatus,
   ProviderConfig,
@@ -66,6 +68,23 @@ function readStringField(record: Record<string, unknown>, keys: readonly string[
 }
 
 /**
+ * 从未知数组字段中提取非空字符串列表（忽略非字符串或空白项）。
+ * @param rawList 原始字段值。
+ * @returns 规整后的非空字符串数组。
+ */
+function readStringList(rawList: unknown): string[] {
+  if (!Array.isArray(rawList)) return [];
+
+  const items: string[] = [];  //M 过滤后的有效字符串集合
+  for (const item of rawList) {
+    if (typeof item === 'string' && item.trim().length > 0) {
+      items.push(item.trim());
+    }
+  }
+  return items;
+}
+
+/**
  * 从原始 config.yaml 对象中提取 providers 供应商配置表。
  * @param rawProviders 原始 providers 字段。
  * @returns 规整后的供应商映射表。
@@ -79,25 +98,13 @@ function parseProviders(rawProviders: unknown): Record<string, ProviderConfig> {
     if (providerId.length === 0 || RESERVED_PROTO_KEYS.has(providerId) || !isPlainRecord(entry)) {
       continue;
     }
-    const api = readStringField(entry, ['api']) || 'openai-completions';
-    const baseUrl = readStringField(entry, ['base_url', 'baseUrl']);
-    const apiKey = readStringField(entry, ['api_key', 'apiKey']);
-    const proxy = readStringField(entry, ['proxy']) || undefined;
-    const models: string[] = [];  //M 预声明模型名称清单
-    if (Array.isArray(entry.models)) {
-      for (const modelItem of entry.models) {
-        if (typeof modelItem === 'string' && modelItem.trim().length > 0) {
-          models.push(modelItem.trim());
-        }
-      }
-    }
     providers[providerId] = {
-      id: providerId,    /** 供应商唯一 ID */
-      api,               /** 协议标识 */
-      baseUrl,           /** 上游 API 根地址 */
-      apiKey,            /** 上游访问密钥 */
-      models,            /** 模型清单 */
-      proxy,             /** 可选代理策略 */
+      id: providerId,                                            /** 供应商唯一 ID */
+      api: readStringField(entry, ['api']) || 'openai-completions',  /** 协议标识 */
+      baseUrl: readStringField(entry, ['base_url', 'baseUrl']),  /** 上游 API 根地址 */
+      apiKey: readStringField(entry, ['api_key', 'apiKey']),     /** 上游访问密钥 */
+      models: readStringList(entry.models),                      /** 模型清单 */
+      proxy: readStringField(entry, ['proxy']) || undefined,     /** 可选代理策略 */
     };
   }
   return providers;
@@ -120,30 +127,18 @@ function parseBots(rawBots: unknown): BotConfig[] {
     if (botName.length === 0) {
       continue;
     }
-    const id = readStringField(item, ['id']) || botName;
-    const model = readStringField(item, ['model']);
-    const systemPrompt = readStringField(item, ['systemPrompt', 'system_prompt']);
-    const workspace = readStringField(item, ['workspace']) || 'default';
-    const rawFallbacks = item.fallbackModels ?? item.fallback_models;
-    const fallbackModels: string[] = [];  //M 可选备用模型链
-    if (Array.isArray(rawFallbacks)) {
-      for (const candidate of rawFallbacks) {
-        if (typeof candidate === 'string' && candidate.trim().length > 0) {
-          fallbackModels.push(candidate.trim());
-        }
-      }
-    }
+    const fallbackModels = readStringList(item.fallbackModels ?? item.fallback_models);
     let resolvedFallbacks: readonly string[] | undefined;
     if (fallbackModels.length > 0) {
       resolvedFallbacks = fallbackModels;
     }
     bots.push({
-      id,                                 /** 机器人配置唯一 ID */
-      name: botName,                      /** 机器人显示名称 */
-      model,                              /** 默认使用的模型标识 */
-      fallbackModels: resolvedFallbacks,  /** 可选备用模型链 */
-      systemPrompt,                       /** 机器人专属系统提示词 */
-      workspace,                          /** 默认工作区名 */
+      id: readStringField(item, ['id']) || botName,               /** 机器人配置唯一 ID */
+      name: botName,                                              /** 机器人显示名称 */
+      model: readStringField(item, ['model']),                    /** 默认使用的模型标识 */
+      fallbackModels: resolvedFallbacks,                          /** 可选备用模型链 */
+      systemPrompt: readStringField(item, ['systemPrompt', 'system_prompt']),  /** 机器人专属系统提示词 */
+      workspace: readStringField(item, ['workspace']) || 'default',            /** 默认工作区名 */
     });
   }
   return bots;
@@ -198,16 +193,64 @@ function parseConfigYaml(yamlText: string): ConfigSnapshot {
   };
 }
 
-/** Cordis 资源服务：直读 config.yaml、提供供应商/机器人/在线插件查询及运行目录管理。 */
+/**
+ * 按优先级加载初始配置快照：内联 YAML > 磁盘 config.yaml > 空配置。
+ * @param options Resources 启动选项。
+ * @param configPath 已解析的 config.yaml 完整路径。
+ * @returns 初始只读配置快照。
+ */
+function loadInitialConfig(options: ResourcesConfig, configPath: string): ConfigSnapshot {
+  //M 优先级 1：显式注入的内联 YAML 文本。
+  if (options.configYaml !== undefined) return parseConfigYaml(options.configYaml);
+
+  //M 优先级 2：直接从磁盘无损读取 config.yaml。
+  if (fs.existsSync(configPath)) return parseConfigYaml(fs.readFileSync(configPath, 'utf8'));
+
+  //G 优先级 3：尚无配置文件时回落为空配置快照。
+  return parseConfigYaml('');
+}
+
+/** Cordis 资源服务：直读 config.yaml、提供供应商/机器人/在线插件与模块清单查询及运行目录管理。 */
 export class Resources extends cordis.Service {
-  readonly root: string;                         /** 数据根目录绝对路径 */
-  readonly configPath: string;                   /** config.yaml 完整磁盘路径 */
-  config: ConfigSnapshot;                        /** 当前只读加载的配置快照 */
-  readonly pluginStatus: PluginStatus[] = [];    /** 已挂载插件状态表 */
-  readonly eventBindings: EventBinding[] = [];   /** 事件 → 响应模块/函数登记表 */
+  /** 模块自声明能力清单：声明配置广播事件与全部允许外部调用的成员白名单。 */
+  static readonly manifest: ModuleManifest = {
+    name: 'resources',                                                   /** 模块唯一名称 */
+    serviceKey: 'resources',                                             /** 挂载到 Cordis 上下文的服务键名 */
+    summary: '无损加载 config.yaml，提供配置解析、目录管理与模块/事件清单查询',  /** 模块核心职责 */
+    inject: [],                                                          /** 无前置依赖服务 */
+    emits: [
+      { event: 'config/reloaded', mode: 'emit', description: '磁盘配置重载完成后广播最新配置快照' },
+    ],                                                                   /** 发出事件清单 */
+    listens: [],                                                         /** 监听事件清单 */
+    exports: [
+      { name: 'root', kind: 'readonly', description: '数据根目录绝对路径' },
+      { name: 'configPath', kind: 'readonly', description: 'config.yaml 完整磁盘路径' },
+      { name: 'config', kind: 'readonly', description: '当前只读加载的配置快照' },
+      { name: 'pluginStatus', kind: 'readonly', description: '已挂载插件状态表' },
+      { name: 'eventBindings', kind: 'readonly', description: '事件与响应函数实时登记表' },
+      { name: 'moduleManifests', kind: 'readonly', description: '已挂载模块自声明清单表' },
+      { name: 'reloadConfig', kind: 'method', description: '重载磁盘 config.yaml 并广播通知' },
+      { name: 'resolveModel', kind: 'method', description: '按 provider/model 解析供应商与纯模型名' },
+      { name: 'pickBot', kind: 'method', description: '按 ID 或名称定位机器人配置' },
+      { name: 'recordPluginStatus', kind: 'method', description: '登记已挂载插件的在线或失败状态' },
+      { name: 'recordModuleManifest', kind: 'method', description: '登记模块自声明清单并绑定卸载清理' },
+      { name: 'listModuleManifests', kind: 'method', description: '查询全部已挂载模块的自声明清单' },
+      { name: 'recordEventBinding', kind: 'method', description: '登记模块对指定事件的响应函数' },
+      { name: 'listEventBindings', kind: 'method', description: '查询指定事件或全部事件的响应清单' },
+      { name: 'listOnlinePlugins', kind: 'method', description: '单函数查询全部在线插件状态列表' },
+      { name: 'getRuntimeDir', kind: 'method', description: '校验并按需创建运行时子目录' },
+    ],                                                                   /** 对外服务成员白名单 */
+  };
+
+  readonly root: string;                              /** 数据根目录绝对路径 */
+  readonly configPath: string;                        /** config.yaml 完整磁盘路径 */
+  config: ConfigSnapshot;                             /** 当前只读加载的配置快照 */
+  readonly pluginStatus: PluginStatus[] = [];         /** 已挂载插件状态表 */
+  readonly eventBindings: EventBinding[] = [];        /** 事件 → 响应模块/函数登记表 */
+  readonly moduleManifests: ModuleManifest[] = [];    /** 已挂载模块自声明能力清单表 */
 
   /**
-   * 初始化资源骨架服务：直接按优先级加载内联 YAML、磁盘 config.yaml 或空默认配置（绝不改动原文件）。
+   * 初始化资源骨架服务：无损加载配置、安装边界防火墙并自登记模块能力清单。
    * @param ctx Cordis 上下文句柄。
    * @param options 数据目录与可选配置路径参数。
    */
@@ -219,21 +262,9 @@ export class Resources extends cordis.Service {
       resolvedConfigPath = path.resolve(options.configPath);
     }
     this.configPath = resolvedConfigPath;
-
-    //M 优先级 1：显式注入的内联 YAML 文本。
-    if (options.configYaml !== undefined) {
-      this.config = parseConfigYaml(options.configYaml);
-      return;
-    }
-
-    //M 优先级 2：直接从磁盘无损读取 config.yaml。
-    if (fs.existsSync(this.configPath)) {
-      this.config = parseConfigYaml(fs.readFileSync(this.configPath, 'utf8'));
-      return;
-    }
-
-    //G 优先级 3：尚无配置文件时回落为空配置快照。
-    this.config = parseConfigYaml('');
+    this.config = loadInitialConfig(options, this.configPath);
+    contractMod.installServiceBoundary(ctx, this, Resources.manifest);
+    contractMod.registerModuleManifest(this, Resources.manifest);
   }
 
   /**
@@ -281,7 +312,44 @@ export class Resources extends cordis.Service {
   }
 
   /**
-   * 登记某模块对指定事件的响应函数（随调用方 ctx.effect 卸载自动注销，方便随时追踪事件流向）。
+   * 登记已挂载插件的在线或失败状态（同名插件覆盖原记录，防止重复堆积）。
+   * @param status 插件挂载状态记录。
+   */
+  recordPluginStatus(status: PluginStatus): void {
+    const existingIndex = this.pluginStatus.findIndex((entry) => entry.name === status.name);
+    if (existingIndex >= 0) {
+      this.pluginStatus[existingIndex] = status;
+      return;
+    }
+    this.pluginStatus.push(status);
+  }
+
+  /**
+   * 登记模块自声明能力清单（按模块名幂等去重，并随调用方 ctx.effect 卸载自动注销）。
+   * @param manifest 模块自声明能力清单。
+   * @returns 首次登记成功返回 true；已存在同名清单返回 false。
+   */
+  recordModuleManifest(manifest: ModuleManifest): boolean {
+    if (this.moduleManifests.some((entry) => entry.name === manifest.name)) return false;
+
+    const manifests = this.moduleManifests;  //M 供卸载回调捕获清单数组引用
+    this.ctx.effect(() => {
+      manifests.push(manifest);
+      return () => {
+        const index = manifests.indexOf(manifest);
+        if (index >= 0) { manifests.splice(index, 1); }
+      };
+    });
+    return true;
+  }
+
+  /** 查询全部已挂载模块的自声明能力清单（含 emits / listens / exports）。 */
+  listModuleManifests(): readonly ModuleManifest[] {
+    return [...this.moduleManifests];
+  }
+
+  /**
+   * 登记某模块对指定事件的响应函数（随调用方 ctx.effect 卸载自动注销）。
    * @param binding 事件名、所属模块名与响应函数名。
    */
   recordEventBinding(binding: EventBinding): void {
@@ -290,9 +358,7 @@ export class Resources extends cordis.Service {
       bindings.push(binding);
       return () => {
         const index = bindings.indexOf(binding);
-        if (index >= 0) {
-          bindings.splice(index, 1);
-        }
+        if (index >= 0) { bindings.splice(index, 1); }
       };
     });
   }
@@ -309,10 +375,7 @@ export class Resources extends cordis.Service {
     return [...this.eventBindings];
   }
 
-  /**
-   * 单函数查询当前在线插件状态列表（供外部渠道一次读取）。
-   * @returns 当前状态为 ok 的在线插件列表。
-   */
+  /** 单函数查询当前在线插件状态列表（供外部渠道一次读取）。 */
   listOnlinePlugins(): readonly PluginStatus[] {
     return this.pluginStatus.filter((entry) => entry.state === 'ok');
   }
