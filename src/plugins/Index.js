@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * 积木 AI 插件导出与内置插件装配总表（供 Main.js 唯一合法装配，遵守 JM010 单向依赖边界）。
+ * 积木 AI 插件导出与内置插件装配总表（供 Main.js 统一装配，保持单向依赖边界）。
  */
 import * as eventTraceMod from './EventTrace.js';
 import * as modelRunnerMod from './ModelRunner.js';
