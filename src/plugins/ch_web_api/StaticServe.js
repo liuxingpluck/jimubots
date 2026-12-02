@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * 积木 AI 静态前端文件托管工具：
+ * 积木 AI 静态前端文件托管工具（归属 ch_web_api 插件目录）：
  * 仅安全托管由 `npm run build:web` 构建输出到仓库 `dist/web/` 的前端静态资源（绝不触碰线上 runtime/web）。
  */
 import * as fsSync from 'node:fs';
@@ -30,13 +30,12 @@ const STATIC_MIME_MAP = /** @type {Readonly<Record<string, string>>} */ ({
 const MODULE_DIR = path.dirname(url.fileURLToPath(import.meta.url));
 
 /**
- * 定位仓库根目录下 `dist/web/` 构建产物目录（存在 `index.html` 时返回绝对路径）。
- * 建议英文：resolveWebDistDir
+ * 解析前端静态目录：定位仓库根目录下 `dist/web/` 构建产物目录（存在 `index.html` 时返回绝对路径）。
  * @returns {string | undefined} 存在 `index.html` 的目录绝对路径，缺失返回 undefined。
  */
-export function 解析前端静态目录() {
+export function findWebDir() {
   const candidates = [
-    path.resolve(MODULE_DIR, '..', '..', 'dist', 'web'),
+    path.resolve(MODULE_DIR, '..', '..', '..', 'dist', 'web'),
     path.resolve(process.cwd(), 'dist', 'web'),
   ];
   for (const dirPath of candidates) {
@@ -60,14 +59,18 @@ function getStaticMimeType(filePath) {
 }
 
 /**
- * 校验并发送 `dist/web/` 目录内单个静态文件（含防 `..` 与 `realpath` 越权守卫）。
- * 建议英文：sendDistWebFile
- * @param {string | undefined} webDistDir `dist/web/` 根目录。
- * @param {string} relativePath 相对静态根目录的路径。
- * @param {import('fastify').FastifyReply} reply Fastify 响应对象。
+ * 发送前端静态文件：校验并发送 `dist/web/` 目录内单个静态文件（含防 `..` 与 `realpath` 越权守卫）。
+ * @param {{
+ *   readonly webDistDir: string | undefined,
+ *   readonly relativePath: string,
+ *   readonly reply: import('fastify').FastifyReply,
+ * }} input 静态根目录、相对路径与 Fastify 响应对象。
  * @returns {Promise<boolean>} 成功发送或拦截返回 true，文件不存在返回 false。
  */
-export async function 发送前端静态文件(webDistDir, relativePath, reply) {
+export async function sendWebFile(input) {
+  const webDistDir = input.webDistDir;
+  const relativePath = input.relativePath;
+  const reply = input.reply;
   if (webDistDir === undefined) return false;
 
   // 拦截空字节、父级目录穿越与反斜杠路径，防止任意本地文件读取。
@@ -117,18 +120,20 @@ export async function 发送前端静态文件(webDistDir, relativePath, reply) 
 /**
  * 向 Fastify 实例挂载 `/`、`/index.html`、`/assets/*` 与 `/SKILL.md` 静态资源路由。
  * 建议英文：registerStaticWebRoutes
- * @param {import('fastify').FastifyInstance} app Fastify 实例。
- * @param {string | undefined} webDistDir 前端构建静态目录绝对路径。
+ * @param {{
+ *   readonly app: import('fastify').FastifyInstance,
+ *   readonly webDistDir: string | undefined,
+ * }} deps Fastify 实例与前端构建静态目录绝对路径。
  * @returns {void} 无返回值。
  */
-export function 挂载前端静态路由(app, webDistDir) {
+export function 挂载前端静态路由(deps) {
   /**
    * 统一响应前端入口 HTML，缺少构建产物时返回 503 构建引导提示。
    * @param {import('fastify').FastifyReply} reply Fastify 响应对象。
    * @returns {Promise<void>} 响应发送完成承诺。
    */
   const serveIndexPage = async (reply) => {
-    const served = await 发送前端静态文件(webDistDir, 'index.html', reply);
+    const served = await sendWebFile({ webDistDir: deps.webDistDir, relativePath: 'index.html', reply });
     if (served) return;
 
     await reply
@@ -137,28 +142,32 @@ export function 挂载前端静态路由(app, webDistDir) {
       .send('<!doctype html><html><body><h3>未检测到 dist/web/ 构建产物，请先运行 npm run build:web</h3></body></html>');
   };
 
-  app.get('/', async (_req, reply) => {
+  deps.app.get('/', async (_req, reply) => {
     await serveIndexPage(reply);
   });
 
-  app.get('/index.html', async (_req, reply) => {
+  deps.app.get('/index.html', async (_req, reply) => {
     await serveIndexPage(reply);
   });
 
-  app.get('/SKILL.md', async (_req, reply) => {
-    const served = await 发送前端静态文件(webDistDir, 'SKILL.md', reply);
+  deps.app.get('/SKILL.md', async (_req, reply) => {
+    const served = await sendWebFile({ webDistDir: deps.webDistDir, relativePath: 'SKILL.md', reply });
     if (!served) {
       await reply.code(404).send({ ok: false, error: 'not_found' });
     }
   });
 
-  app.get('/assets/*', async (req, reply) => {
+  deps.app.get('/assets/*', async (req, reply) => {
     const rawParams = /** @type {Record<string, unknown>} */ (req.params);
     let assetSubPath = '';
     if (typeof rawParams['*'] === 'string') {
       assetSubPath = rawParams['*'];
     }
-    const served = await 发送前端静态文件(webDistDir, `assets/${assetSubPath}`, reply);
+    const served = await sendWebFile({
+      webDistDir: deps.webDistDir,
+      relativePath: `assets/${assetSubPath}`,
+      reply,
+    });
     if (!served) {
       await reply.code(404).send({ ok: false, error: 'asset_not_found' });
     }

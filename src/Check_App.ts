@@ -1,5 +1,5 @@
 /**
- * 积木 AI 架构与边界自检门禁（同时支持 node 与 bun 直接执行）：
+ * 积木 AI 架构与边界自检门禁（纯 Bun 运行时直跑：`bun src/Check_App.ts`）：
  * 1. 全目录（.ts + .js）零假桩词扫描与全部 Service manifest 合法性校验；
  * 2. 架构硬门禁：业务文件禁止裸 ctx.<service>.<member> 与裸 ctx.emit/serial/bail/parallel/on；
  * 3. 运行时校验：20 位 ID、Bus 越权拦截、first 短路、两级会话日志、Store+SessionStore、ch_web_api 与 tool_calls。
@@ -12,11 +12,11 @@ import * as cordis from 'cordis';
 import type * as fastifyMod from 'fastify';
 import * as busMod from './Bus.ts';
 import * as mainMod from './Main.js';
-import * as eventTraceMod from './plugins/EventTrace.js';
-import * as modelRunnerMod from './plugins/ModelRunner.js';
-import * as sessionStoreMod from './plugins/SessionStore.js';
-import * as storeMod from './plugins/Store.js';
-import * as webApiMod from './plugins/ch_web_api.js';
+import * as webApiMod from './plugins/ch_web_api/Index.js';
+import * as eventTraceMod from './plugins/event-trace/Index.js';
+import * as modelRunnerMod from './plugins/model-runner/Index.js';
+import * as sessionStoreMod from './plugins/session-store/Index.js';
+import * as storeMod from './plugins/store/Index.js';
 import * as resourcesMod from './Resources.js';
 import * as sessionsMod from './Sessions.js';
 import * as toolsMod from './Tools.js';
@@ -34,9 +34,9 @@ const APP_DIR = path.dirname(url.fileURLToPath(import.meta.url));
 
 /** 允许直接使用底层 ctx 原语的基础设施/自检文件白名单。 */
 const RAW_CTX_EXEMPT_FILES = new Set<string>([
-  'Bus.ts',                   /** 总线显式门面本身封装 Cordis 原语 */
-  'Check_App.ts',             /** 自检门禁脚本自身执行边界测试 */
-  'plugins/EventTrace.js',    /** 可选独立旁听插件 */
+  'Bus.ts',                          /** 总线显式门面本身封装 Cordis 原语 */
+  'Check_App.ts',                    /** 自检门禁脚本自身执行边界测试 */
+  'plugins/event-trace/Index.js',    /** 可选独立旁听插件 */
 ]);
 
 /**
@@ -109,22 +109,22 @@ function stripCommentsKeepLines(source: string): string {
 
 /**
  * 根据零基字符偏移计算 1 基源码行号字符串。
- * @param text 源码全文。
- * @param index 字符偏移索引。
+ * @param params 源码全文与字符偏移索引。
  * @returns 1 基源码行号字符串。
  */
-function getLineNumberAt(text: string, index: number): string {
-  const prefix = text.slice(0, index);
+function getLineNumberAt(params: { readonly text: string; readonly index: number }): string {
+  const prefix = params.text.slice(0, params.index);
   return String(prefix.split('\n').length);
 }
 
 /**
  * 校验单份 ModuleManifest 的字段完整性与枚举合法性。
- * @param manifest 待校验的模块自声明能力清单。
- * @param errors 违规错误消息收集数组。
+ * @param params 待校验的模块清单与错误收集数组。
  * @returns 无返回值，发现不合法条目时追加错误信息至 errors。
  */
-function validateManifest(manifest: ModuleManifest, errors: string[]): void {
+function validateManifest(params: { readonly manifest: ModuleManifest; readonly errors: string[] }): void {
+  const manifest = params.manifest;
+  const errors = params.errors;
   if (manifest.name.trim().length === 0) { errors.push('存在空 name 的 ModuleManifest'); }
   if (manifest.summary.trim().length === 0) { errors.push(`模块 ${manifest.name} 缺少 summary`); }
   if (manifest.emits.length + manifest.listens.length + manifest.exports.length === 0) {
@@ -144,40 +144,36 @@ function validateManifest(manifest: ModuleManifest, errors: string[]): void {
 
 /**
  * 扫描单个文件中的总线调用（bus.callFn / bus.readVal / bus.emit）并与 manifest 清单静态对账。
- * @param relPath 相对 src/ 的正斜杠文件路径。
- * @param cleanText 已剥离注释但保留行号的源码文本。
- * @param serviceExports 服务键名到合法导出成员集合的映射表。
- * @param fileEmits 源码相对路径到该模块声明发出事件集合的映射表。
- * @param errors 静态扫描违例消息收集数组。
+ * @param params 相对路径、纯代码文本、导出白名单映射、事件映射与错误数组。
  * @returns 无返回值，发现未声明事件或越界访问时追加错误信息至 errors。
  */
-function scanBusUsages(
-  relPath: string,
-  cleanText: string,
-  serviceExports: ReadonlyMap<string, ReadonlySet<string>>,
-  fileEmits: ReadonlyMap<string, ReadonlySet<string>>,
-  errors: string[],
-): void {
-  let declaredEmits = fileEmits.get(relPath);
+function scanBusUsages(params: {
+  readonly relPath: string;                                             /** 相对 src/ 的正斜杠路径 */
+  readonly cleanText: string;                                           /** 已剥离注释保留行号的源码 */
+  readonly serviceExports: ReadonlyMap<string, ReadonlySet<string>>;    /** 服务导出成员白名单映射 */
+  readonly fileEmits: ReadonlyMap<string, ReadonlySet<string>>;         /** 文件声明发出事件映射 */
+  readonly errors: string[];                                            /** 静态扫描违例收集数组 */
+}): void {
+  let declaredEmits = params.fileEmits.get(params.relPath);
   if (declaredEmits === undefined) {
     declaredEmits = new Set<string>();
   }
   // 核对模块内所有 bus.emit 调用的事件名是否已在该模块的 manifest.emits 中登记。
   const emitBlockRe = /\bbus\.emit\(\s*\{([\s\S]*?)\}\s*\)/gu;
-  for (const match of cleanText.matchAll(emitBlockRe)) {
+  for (const match of params.cleanText.matchAll(emitBlockRe)) {
     const eventMatch = /\bevent:\s*['"]([^'"]+)['"]/u.exec(readCaptureText(match[1]));
     if (eventMatch !== null) {
       const eventName = readCaptureText(eventMatch[1]);
       if (!declaredEmits.has(eventName)) {
-        const lineNo = getLineNumberAt(cleanText, readMatchIndex(match.index));
-        errors.push(`[事件未声明] ${relPath}:${lineNo} bus.emit ${eventName}`);
+        const lineNo = getLineNumberAt({ text: params.cleanText, index: readMatchIndex(match.index) });
+        params.errors.push(`[事件未声明] ${params.relPath}:${lineNo} bus.emit ${eventName}`);
       }
     }
   }
 
   // 核对所有跨模块 bus.callFn / bus.readVal 访问的成员是否列在目标服务 manifest.exports 白名单。
   const callBlockRe = /\bbus\.(callFn|readVal)\(\s*\{([\s\S]*?)\}\s*\)/gu;
-  for (const match of cleanText.matchAll(callBlockRe)) {
+  for (const match of params.cleanText.matchAll(callBlockRe)) {
     const body = readCaptureText(match[2]);
     const pluginMatch = /\bplugin:\s*['"]([\p{L}\p{N}_$-]+)['"]/u.exec(body);
     let memberKey = 'key';
@@ -192,40 +188,39 @@ function scanBusUsages(
 
     const pluginName = readCaptureText(pluginMatch[1]);
     const memberName = readCaptureText(memberMatch[1]);
-    const allowSet = serviceExports.get(pluginName);
+    const allowSet = params.serviceExports.get(pluginName);
     if (allowSet === undefined || !allowSet.has(memberName)) {
-      const lineNo = getLineNumberAt(cleanText, readMatchIndex(match.index));
-      errors.push(`[静态边界违例] ${relPath}:${lineNo} 通过 bus 访问未导出成员 ${pluginName}.${memberName}`);
+      const lineNo = getLineNumberAt({ text: params.cleanText, index: readMatchIndex(match.index) });
+      params.errors.push(
+        `[静态边界违例] ${params.relPath}:${lineNo} 通过 bus 访问未导出成员 ${pluginName}.${memberName}`,
+      );
     }
   }
 }
 
 /**
  * 执行全部静态扫描：零假桩词校验、禁止业务文件裸调 ctx、bus 静态导出与事件对账。
- * @param sourceFiles 待扫描的全部源码文件绝对路径列表。
- * @param serviceExports 服务键名到合法导出成员集合的映射表。
- * @param fileEmits 源码相对路径到模块声明发出事件集合的映射表。
- * @param errors 静态扫描违例消息收集数组。
+ * @param params 源码文件列表、导出白名单映射、事件映射与错误收集数组。
  * @returns 无返回值，违规明细写入 errors。
  */
-function runStaticScans(
-  sourceFiles: readonly string[],
-  serviceExports: ReadonlyMap<string, ReadonlySet<string>>,
-  fileEmits: ReadonlyMap<string, ReadonlySet<string>>,
-  errors: string[],
-): void {
+function runStaticScans(params: {
+  readonly sourceFiles: readonly string[];                              /** 源码文件绝对路径列表 */
+  readonly serviceExports: ReadonlyMap<string, ReadonlySet<string>>;    /** 服务导出白名单映射 */
+  readonly fileEmits: ReadonlyMap<string, ReadonlySet<string>>;         /** 文件声明发出事件映射 */
+  readonly errors: string[];                                            /** 静态扫描违例收集数组 */
+}): void {
   // 运行时拼装禁止词正则，避免自身源码文本误触零假桩静态扫描。
   const forbiddenWord = new RegExp(`\\b${'mo'}${'ck'}\\b`, 'iu');
   const bareServiceRe = /\bctx\.(resources|tools|sessions|model|trace|store|sessionStore|webApi)\.([\p{L}\p{N}_$]+)/gu;
   const bareEventRe = /\bctx\.(emit|serial|bail|parallel|on|once)\s*\(/gu;
 
-  for (const filePath of sourceFiles) {
+  for (const filePath of params.sourceFiles) {
     const relPath = path.relative(APP_DIR, filePath).split(path.sep).join('/');
     const rawText = fs.readFileSync(filePath, 'utf8');
     const rawLines = rawText.split(/\r?\n/u);
     for (let index = 0; index < rawLines.length; index += 1) {
       if (forbiddenWord.test(readCaptureText(rawLines[index]))) {
-        errors.push(`[禁区违例] ${relPath}:${String(index + 1)} 命中禁止词`);
+        params.errors.push(`[禁区违例] ${relPath}:${String(index + 1)} 命中禁止词`);
       }
     }
     // 放行底层基础设施与自检脚本自身使用 ctx 原语，其余业务与插件文件一律严格拦截。
@@ -241,32 +236,42 @@ function runStaticScans(
       for (const match of lineText.matchAll(bareServiceRe)) {
         const svcName = readCaptureText(match[1]);
         const memName = readCaptureText(match[2]);
-        errors.push(`[硬门禁违例] ${relPath}:${lineNo} 禁止裸访问 ctx.${svcName}.${memName}，必须走 bus`);
+        params.errors.push(`[硬门禁违例] ${relPath}:${lineNo} 禁止裸访问 ctx.${svcName}.${memName}，必须走 bus`);
       }
       for (const match of lineText.matchAll(bareEventRe)) {
-        errors.push(`[硬门禁违例] ${relPath}:${lineNo} 禁止裸调用 ctx.${readCaptureText(match[1])}，必须走 bus`);
+        params.errors.push(`[硬门禁违例] ${relPath}:${lineNo} 禁止裸调用 ctx.${readCaptureText(match[1])}，必须走 bus`);
       }
     }
-    scanBusUsages(relPath, cleanText, serviceExports, fileEmits, errors);
+    scanBusUsages({
+      relPath,
+      cleanText,
+      serviceExports: params.serviceExports,
+      fileEmits: params.fileEmits,
+      errors: params.errors,
+    });
   }
 }
 
 /**
  * 断言给定同步动作抛出含期望文本的错误，未抛出或消息不符时记录违例。
- * @param label 负测检查项可读名称。
- * @param expectedFragment 期望抛错消息中必须包含的子串。
- * @param action 待执行并预期抛出越权异常的同步回调。
- * @param errors 契约违例消息收集数组。
+ * @param params 检查项标签、期望子串、同步动作与错误收集数组。
  * @returns 无返回值，断言失败时追加错误信息至 errors。
  */
-function assertThrowsExpected(label: string, expectedFragment: string, action: () => unknown, errors: string[]): void {
+function assertThrowsExpected(params: {
+  readonly label: string;               /** 负测检查项可读名称 */
+  readonly expectedFragment: string;    /** 期望抛错消息必须包含的子串 */
+  readonly action: () => unknown;       /** 待执行且预期抛错的同步回调 */
+  readonly errors: string[];            /** 契约违例消息收集数组 */
+}): void {
   try {
-    action();
-    errors.push(`[越权未拦截] ${label} 预期抛错但实际放行`);
+    params.action();
+    params.errors.push(`[越权未拦截] ${params.label} 预期抛错但实际放行`);
   } catch (caught: unknown) {
     let message = String(caught);
     if (caught instanceof Error) { message = caught.message; }
-    if (!message.includes(expectedFragment)) { errors.push(`[拦截文案不符] ${label} 实际错误：${message}`); }
+    if (!message.includes(params.expectedFragment)) {
+      params.errors.push(`[拦截文案不符] ${params.label} 实际错误：${message}`);
+    }
   }
 }
 
@@ -311,24 +316,39 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
       errors.push(`[ID 规范违例] 默认会话 ID 必须为 20 位数字，实际：${probeSession.row.id}`);
     }
 
-    assertThrowsExpected('bus.callFn 调用未导出私有方法', '拒绝访问未导出成员', () => {
-      app.bus.callFn({
-        from: 'check', plugin: 'sessions', fn: '清理多余空闲会话' as never,
-        args: [] as never, reason: '边界负测：调用私有方法应被拒绝',
-      });
-    }, errors);
-    assertThrowsExpected('bus.readVal 读取未导出私有属性', '拒绝访问未导出成员', () => {
-      app.bus.readVal({
-        from: 'check', plugin: 'sessions', key: 'sessionRecords' as never,
-        reason: '边界负测：读取私有状态应被拒绝',
-      });
-    }, errors);
-    assertThrowsExpected('bus.emit 发出未声明事件', '拒绝发出未声明事件', () => {
-      app.bus.emit({
-        from: 'tools', event: 'app/ready' as never, mode: 'emit',
-        payload: { argv: [] } as never, reason: '边界负测：发出未声明事件应被拒绝',
-      });
-    }, errors);
+    assertThrowsExpected({
+      label: 'bus.callFn 调用未导出私有方法',
+      expectedFragment: '拒绝访问未导出成员',
+      action: () => {
+        app.bus.callFn({
+          from: 'check', plugin: 'sessions', fn: '清理多余空闲会话' as never,
+          args: [] as never, reason: '边界负测：调用私有方法应被拒绝',
+        });
+      },
+      errors,
+    });
+    assertThrowsExpected({
+      label: 'bus.readVal 读取未导出私有属性',
+      expectedFragment: '拒绝访问未导出成员',
+      action: () => {
+        app.bus.readVal({
+          from: 'check', plugin: 'sessions', key: 'sessionRecords' as never,
+          reason: '边界负测：读取私有状态应被拒绝',
+        });
+      },
+      errors,
+    });
+    assertThrowsExpected({
+      label: 'bus.emit 发出未声明事件',
+      expectedFragment: '拒绝发出未声明事件',
+      action: () => {
+        app.bus.emit({
+          from: 'tools', event: 'app/ready' as never, mode: 'emit',
+          payload: { argv: [] } as never, reason: '边界负测：发出未声明事件应被拒绝',
+        });
+      },
+      errors,
+    });
   } finally {
     await app.close();
     fs.rmSync(tempCheckDir, { recursive: true, force: true });
@@ -336,16 +356,16 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
 
   await checkBusFirstAndLogFile(errors);
   await checkProbes.检查两级会话日志(errors);
-  await checkProbes.检查存储与HTTP渠道(errors, resolveWebApiFastify);
+  await checkProbes.检查存储与HTTP渠道({ errors, getFastify: resolveWebApiFastify });
 
-  // 验证 P0 修复：多步工具历史序列化必须保留 assistant.tool_calls。
+  // 验证多步工具历史序列化必须保留 assistant.tool_calls。
   const pingCall = { id: 'tc_1', name: 'ping', arguments: { host: 'local' } };
   const history: SessionMessage[] = [
     { role: 'user', text: '查一下状态', timestamp: 1 },
     { role: 'assistant', text: '', toolCalls: [pingCall], timestamp: 2 },
     { role: 'toolResult', text: 'ok', toolCallId: 'tc_1', timestamp: 3 },
   ];
-  const serialized = modelRunnerMod.buildOpenAiMessages([], history);
+  const serialized = modelRunnerMod.buildOpenAiMessages({ systemPrompts: [], messages: history });
   const assistantMsg = serialized[1];
   if (assistantMsg === undefined || assistantMsg.role !== 'assistant' || assistantMsg.tool_calls === undefined) {
     errors.push('[tool_calls 修复失效] buildOpenAiMessages 未保留 assistant.tool_calls');
@@ -439,7 +459,7 @@ export async function runChecks(): Promise<number> {
   ];
   const serviceExports = new Map<string, ReadonlySet<string>>();
   for (const manifest of manifests) {
-    validateManifest(manifest, errors);
+    validateManifest({ manifest, errors });
     if (manifest.serviceKey !== undefined) {
       serviceExports.set(manifest.serviceKey, new Set(manifest.exports.map((spec) => spec.name)));
     }
@@ -448,15 +468,15 @@ export async function runChecks(): Promise<number> {
     ['Resources.js', new Set(resourcesMod.Resources.manifest.emits.map((spec) => spec.event))],
     ['Tools.js', new Set(toolsMod.Tools.manifest.emits.map((spec) => spec.event))],
     ['Sessions.js', new Set(sessionsMod.Sessions.manifest.emits.map((spec) => spec.event))],
-    ['plugins/Store.js', new Set(storeMod.Store.manifest.emits.map((spec) => spec.event))],
-    ['plugins/SessionStore.js', new Set(sessionStoreMod.SessionStore.manifest.emits.map((spec) => spec.event))],
-    ['plugins/ModelRunner.js', new Set(modelRunnerMod.ModelRunner.manifest.emits.map((spec) => spec.event))],
-    ['plugins/EventTrace.js', new Set(eventTraceMod.EventTrace.manifest.emits.map((spec) => spec.event))],
-    ['plugins/ch_web_api.js', new Set(webApiMod.WebApiChannel.manifest.emits.map((spec) => spec.event))],
+    ['plugins/store/Index.js', new Set(storeMod.Store.manifest.emits.map((spec) => spec.event))],
+    ['plugins/session-store/Index.js', new Set(sessionStoreMod.SessionStore.manifest.emits.map((spec) => spec.event))],
+    ['plugins/model-runner/Index.js', new Set(modelRunnerMod.ModelRunner.manifest.emits.map((spec) => spec.event))],
+    ['plugins/event-trace/Index.js', new Set(eventTraceMod.EventTrace.manifest.emits.map((spec) => spec.event))],
+    ['plugins/ch_web_api/Index.js', new Set(webApiMod.WebApiChannel.manifest.emits.map((spec) => spec.event))],
     ['Main.js', new Set(mainMod.APP_MANIFEST.emits.map((spec) => spec.event))],
   ]);
 
-  runStaticScans(sourceFiles, serviceExports, fileEmits, errors);
+  runStaticScans({ sourceFiles, serviceExports, fileEmits, errors });
   await checkRuntimeContracts(errors);
   if (errors.length > 0) {
     for (const issue of errors) {

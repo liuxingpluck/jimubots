@@ -27,22 +27,22 @@ export function parseProviders(rawProviders) {
     ) {
       continue;
     }
-    let apiType = recordUtils.readStringField(entry, ['api']);
+    let apiType = recordUtils.readStringField({ record: entry, keys: ['api'] });
     if (apiType.length === 0) {
       apiType = 'openai-completions';
     }
     let proxyUrl;
-    const rawProxy = recordUtils.readStringField(entry, ['proxy']);
+    const rawProxy = recordUtils.readStringField({ record: entry, keys: ['proxy'] });
     if (rawProxy.length > 0) {
       proxyUrl = rawProxy;
     }
     providers[providerId] = {
-      id: providerId,                                                     /** 供应商唯一 ID */
-      api: apiType,                                                       /** 协议标识 */
-      baseUrl: recordUtils.readStringField(entry, ['base_url', 'baseUrl']),  /** 上游 API 根地址 */
-      apiKey: recordUtils.readStringField(entry, ['api_key', 'apiKey']),     /** 上游访问密钥 */
-      models: recordUtils.readStringList(entry.models),                   /** 模型清单 */
-      proxy: proxyUrl,                                                    /** 可选代理策略 */
+      id: providerId,                                                                 /** 供应商唯一 ID */
+      api: apiType,                                                                   /** 协议标识 */
+      baseUrl: recordUtils.readStringField({ record: entry, keys: ['base_url', 'baseUrl'] }),
+      apiKey: recordUtils.readStringField({ record: entry, keys: ['api_key', 'apiKey'] }),
+      models: recordUtils.readStringList(entry.models),                               /** 模型清单 */
+      proxy: proxyUrl,                                                                /** 可选代理策略 */
     };
   }
   return providers;
@@ -62,7 +62,7 @@ export function parseBots(rawBots) {
     if (!recordUtils.是否普通对象(item)) {
       continue;
     }
-    const botName = recordUtils.readStringField(item, ['name', 'id']);
+    const botName = recordUtils.readStringField({ record: item, keys: ['name', 'id'] });
     if (botName.length === 0) {
       continue;
     }
@@ -76,21 +76,21 @@ export function parseBots(rawBots) {
     if (fallbackModels.length > 0) {
       resolvedFallbacks = fallbackModels;
     }
-    let botId = recordUtils.readStringField(item, ['id']);
+    let botId = recordUtils.readStringField({ record: item, keys: ['id'] });
     if (botId.length === 0) {
       botId = botName;
     }
-    let workspace = recordUtils.readStringField(item, ['workspace']);
+    let workspace = recordUtils.readStringField({ record: item, keys: ['workspace'] });
     if (workspace.length === 0) {
       workspace = 'default';
     }
     bots.push({
-      id: botId,                                                                        /** 机器人配置唯一 ID */
-      name: botName,                                                                    /** 机器人显示名称 */
-      model: recordUtils.readStringField(item, ['model']),                              /** 默认使用的模型标识 */
-      fallbackModels: resolvedFallbacks,                                                /** 可选备用模型链 */
-      systemPrompt: recordUtils.readStringField(item, ['systemPrompt', 'system_prompt']), /** 机器人专属系统提示词 */
-      workspace,                                                                        /** 默认工作区名 */
+      id: botId,                                                                                  /** 机器人配置唯一 ID */
+      name: botName,                                                                              /** 机器人显示名称 */
+      model: recordUtils.readStringField({ record: item, keys: ['model'] }),                      /** 默认模型标识 */
+      fallbackModels: resolvedFallbacks,                                                          /** 可选备用模型链 */
+      systemPrompt: recordUtils.readStringField({ record: item, keys: ['systemPrompt', 'system_prompt'] }),
+      workspace,                                                                                  /** 默认工作区名 */
     });
   }
   return bots;
@@ -115,7 +115,7 @@ export function parsePlugins(rawPlugins) {
     if (!recordUtils.是否普通对象(item)) {
       continue;
     }
-    const name = recordUtils.readStringField(item, ['name']);
+    const name = recordUtils.readStringField({ record: item, keys: ['name'] });
     if (name.length === 0) {
       continue;
     }

@@ -1,12 +1,12 @@
 // @ts-check
 /**
- * 积木 AI HTTP 渠道对话编排与配置脱敏辅助工具：
- * 负责配置敏感键脱敏、请求鉴权校验以及跨请求会话创建/从 SQLite 恢复（SSE 推流已拆分至 WebSseHub.js）。
+ * 积木 AI HTTP 渠道对话编排与配置脱敏辅助工具（归属 ch_web_api 插件目录）：
+ * 负责配置敏感键脱敏、请求鉴权校验以及跨请求会话创建/从 SQLite 恢复（SSE 推流已拆分至 SseHub.js）。
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as url from 'node:url';
-import * as recordUtils from './RecordUtils.js';
+import * as recordUtils from '../../utils/RecordUtils.js';
 
 /** 敏感配置字段匹配正则（api_key / apiKey / token / secret / password）。 */
 const SECRET_KEY_RE = /(?:api[-_]?key|token|secret|password)/iu;
@@ -19,7 +19,7 @@ const MODULE_DIR = path.dirname(url.fileURLToPath(import.meta.url));
  * @returns {string} 语义化版本号字符串。
  */
 export function readPackageVersion() {
-  const pkgPath = path.resolve(MODULE_DIR, '..', '..', 'package.json');
+  const pkgPath = path.resolve(MODULE_DIR, '..', '..', '..', 'package.json');
   try {
     const parsed = recordUtils.转为普通对象(JSON.parse(fs.readFileSync(pkgPath, 'utf8')));
     if (typeof parsed.version === 'string' && parsed.version.trim().length > 0) {
@@ -34,11 +34,15 @@ export function readPackageVersion() {
 /**
  * 递归脱敏配置快照对象中的所有密钥与令牌字段（绝不外泄明文凭证）。
  * 建议英文：maskSecretConfig
- * @param {unknown} value 原始配置对象或值。
- * @param {string} [parentKey] 父级字段名称。
+ * @param {{ readonly value: unknown, readonly parentKey?: string }} input 原始配置对象与可选父级键名。
  * @returns {unknown} 脱敏后的只读结构副本。
  */
-export function 脱敏配置对象(value, parentKey = '') {
+export function 脱敏配置对象(input) {
+  let parentKey = '';
+  if (input.parentKey !== undefined) {
+    parentKey = input.parentKey;
+  }
+  const value = input.value;
   if (typeof value === 'string') {
     if (parentKey.length > 0 && SECRET_KEY_RE.test(parentKey) && value.length > 0) return '***';
 
@@ -48,7 +52,7 @@ export function 脱敏配置对象(value, parentKey = '') {
     /** @type {unknown[]} */
     const maskedList = [];
     for (const item of value) {
-      maskedList.push(脱敏配置对象(item, ''));
+      maskedList.push(脱敏配置对象({ value: item, parentKey: '' }));
     }
     return maskedList;
   }
@@ -57,7 +61,7 @@ export function 脱敏配置对象(value, parentKey = '') {
   /** @type {Record<string, unknown>} */
   const cloned = {};
   for (const [key, itemVal] of Object.entries(value)) {
-    cloned[key] = 脱敏配置对象(itemVal, key);
+    cloned[key] = 脱敏配置对象({ value: itemVal, parentKey: key });
   }
   return cloned;
 }
@@ -76,17 +80,18 @@ export function 是否本机回环地址(rawIp) {
 }
 
 /**
- * 核验 HTTP 请求鉴权：本机回环访问默认放行；非本机需与 config.server.token 严格匹配。
- * 建议英文：verifyHttpRequestAuth
- * @param {import('fastify').FastifyRequest} req Fastify 请求对象。
- * @param {import('../Types.ts').ConfigSnapshot} config 当前配置快照。
+ * 核验请求鉴权：本机回环访问默认放行，非本机需与 config.server.token 严格匹配。
+ * @param {{
+ *   readonly req: import('fastify').FastifyRequest,
+ *   readonly config: import('../../Types.ts').ConfigSnapshot,
+ * }} input Fastify 请求与当前配置快照。
  * @returns {{ readonly verified: boolean, readonly isLocal: boolean }} 鉴权核验结果。
  */
-export function 核验请求鉴权(req, config) {
-  const isLocal = 是否本机回环地址(req.ip);
-  const serverObj = recordUtils.转为普通对象(config.raw.server);
-  const expectedToken = recordUtils.readStringField(serverObj, ['token']);
-  const authHeader = req.headers.authorization;
+export function checkHttpAuth(input) {
+  const isLocal = 是否本机回环地址(input.req.ip);
+  const serverObj = recordUtils.转为普通对象(input.config.raw.server);
+  const expectedToken = recordUtils.readStringField({ record: serverObj, keys: ['token'] });
+  const authHeader = input.req.headers.authorization;
   let suppliedToken = '';
   if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
     suppliedToken = authHeader.slice(7).trim();
@@ -102,38 +107,39 @@ export function 核验请求鉴权(req, config) {
 /**
  * 解析目标机器人、模型并创建或从 SQLite 恢复内存 Session 实例。
  * 建议英文：prepareChatSession
- * @param {import('../Bus.ts').Bus} bus 总线显式门面。
  * @param {{
+ *   readonly bus: import('../../Bus.ts').Bus,
  *   readonly sessionId?: string,
  *   readonly botId?: string,
  *   readonly model?: string,
- * }} input 对话启动参数。
+ * }} params 总线门面及可选会话/机器人/模型参数。
  * @returns {Promise<{
- *   readonly session: import('../Types.ts').SessionInstance,
+ *   readonly session: import('../../Types.ts').SessionInstance,
  *   readonly botId: string,
  *   readonly botName: string,
  *   readonly workspace: string,
  * }>} 准备就绪的会话及机器人摘要。
  */
-export async function 准备对话会话(bus, input) {
+export async function 准备对话会话(params) {
+  const bus = params.bus;
   let cleanSessionId = '';
-  if (input.sessionId !== undefined) {
-    cleanSessionId = input.sessionId.trim();
+  if (params.sessionId !== undefined) {
+    cleanSessionId = params.sessionId.trim();
   }
 
-  /** @type {import('../Types.ts').StoredSessionDetail | undefined} */
+  /** @type {import('../../Types.ts').StoredSessionDetail | undefined} */
   let storedDetail;
   if (cleanSessionId.length > 0) {
     storedDetail = await bus.callFn({
       from: 'ch_web_api',
       plugin: 'sessionStore',
-      fn: '读取会话详情',
-      args: [cleanSessionId],
+      fn: 'getSessionDetail',
+      args: [{ sessionId: cleanSessionId }],
       reason: '按会话 ID 从数据库恢复历史消息上下文',
     });
   }
 
-  let lookupBotKey = input.botId;
+  let lookupBotKey = params.botId;
   if (lookupBotKey === undefined && storedDetail !== undefined && storedDetail.botId.length > 0) {
     lookupBotKey = storedDetail.botId;
   }
@@ -158,7 +164,7 @@ export async function 准备对话会话(bus, input) {
     activeModel = selectedBot.model;
   }
   if (storedDetail !== undefined) {
-    if (input.botId === undefined && storedDetail.botId.length > 0) {
+    if (params.botId === undefined && storedDetail.botId.length > 0) {
       botId = storedDetail.botId;
       botName = storedDetail.botName;
       workspace = storedDetail.workspace;
@@ -168,8 +174,8 @@ export async function 准备对话会话(bus, input) {
     }
   }
   // 模型解析优先级：显式入参 model > 选中机器人默认 model > 历史会话残留 model > 全局 default_model。
-  if (input.model !== undefined && input.model.trim().length > 0) {
-    activeModel = input.model.trim();
+  if (params.model !== undefined && params.model.trim().length > 0) {
+    activeModel = params.model.trim();
   }
   if (activeModel.length === 0) {
     const config = bus.readVal({
@@ -178,19 +184,19 @@ export async function 准备对话会话(bus, input) {
       key: 'config',
       reason: '读取全局 default_model 兜底模型配置',
     });
-    activeModel = recordUtils.readStringField(config.raw, ['default_model', 'defaultModel']);
+    activeModel = recordUtils.readStringField({ record: config.raw, keys: ['default_model', 'defaultModel'] });
   }
   if (activeModel.length === 0) {
     throw new Error('未指定模型且机器人配置缺少 model 字段');
   }
 
-  /** @type {import('../Types.ts').CreateSessionOptions} */
+  /** @type {import('../../Types.ts').CreateSessionOptions} */
   let createOpts = {
     model: activeModel,
     meta: { botId, botName, workspace, channel: 'http' },
   };
   if (cleanSessionId.length > 0) {
-    /** @type {import('../Types.ts').SessionSeed | undefined} */
+    /** @type {import('../../Types.ts').SessionSeed | undefined} */
     let seedData;
     if (storedDetail !== undefined) {
       seedData = {
@@ -216,12 +222,12 @@ export async function 准备对话会话(bus, input) {
     args: [createOpts],
     reason: '创建或恢复 20 位时间有序会话实例',
   });
-  session.写入扩展数据('botId', botId);
-  session.写入扩展数据('botName', botName);
-  session.写入扩展数据('workspace', workspace);
-  session.写入扩展数据('channel', 'http');
+  session.写入扩展数据({ key: 'botId', value: botId });
+  session.写入扩展数据({ key: 'botName', value: botName });
+  session.写入扩展数据({ key: 'workspace', value: workspace });
+  session.写入扩展数据({ key: 'channel', value: 'http' });
   if (systemPrompt.length > 0) {
-    session.写入扩展数据('systemPrompt', systemPrompt);
+    session.写入扩展数据({ key: 'systemPrompt', value: systemPrompt });
   }
 
   return { session, botId, botName, workspace };

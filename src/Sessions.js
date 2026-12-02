@@ -43,8 +43,11 @@ export class Session {
    * @param {string} text 用户输入消息文本。
    */
   send(text) {
-    this.bus.runWithSession(this.row.id, () => {
-      this.追加消息({ role: 'user', text, timestamp: Date.now() });
+    this.bus.runWithSession({
+      sessionId: this.row.id,
+      fn: () => {
+        this.追加消息({ role: 'user', text, timestamp: Date.now() });
+      },
     });
   }
 
@@ -57,8 +60,11 @@ export class Session {
       this.abortController.abort();
     }
     this.row.reply = reason;
-    this.bus.runWithSession(this.row.id, () => {
-      this.切换状态('stopped');
+    this.bus.runWithSession({
+      sessionId: this.row.id,
+      fn: () => {
+        this.切换状态('stopped');
+      },
     });
   }
 
@@ -78,15 +84,14 @@ export class Session {
   /**
    * 向 session.row.meta 写入插件自定义扩展键值对（禁止原型污染保留键）。
    * 建议英文：setExtraData
-   * @param {string} key 扩展数据键名。
-   * @param {unknown} value 可序列化的扩展数据。
+   * @param {import('./Types.ts').SessionExtraDataInput} input 扩展键名与可序列化值。
    */
-  写入扩展数据(key, value) {
+  写入扩展数据(input) {
     // 拒绝写入原型污染保留键，确保会话扩展字典安全。
-    if (recordUtils.RESERVED_PROTO_KEYS.has(key)) {
-      throw new Error(`非法会话扩展键名：${key}`);
+    if (recordUtils.RESERVED_PROTO_KEYS.has(input.key)) {
+      throw new Error(`非法会话扩展键名：${input.key}`);
     }
-    this.row.meta[key] = value;
+    this.row.meta[input.key] = input.value;
   }
 
   /**
@@ -97,25 +102,28 @@ export class Session {
     // 防止同一会话实例并发重入主循环。
     if (this.row.state === 'running') return this.row;
 
-    return this.bus.runWithSession(this.row.id, async () => {
-      this.abortController = new AbortController();
-      const abortSignal = this.abortController.signal;
-      this.切换状态('running');
+    return this.bus.runWithSession({
+      sessionId: this.row.id,
+      fn: async () => {
+        this.abortController = new AbortController();
+        const abortSignal = this.abortController.signal;
+        this.切换状态('running');
 
-      try {
-        for (let step = 0; step < MAX_LOOP_STEPS; step += 1) {
-          const stepOutcome = await this.runOneStep(abortSignal);
-          if (stepOutcome === 'halt') return this.row;
+        try {
+          for (let step = 0; step < MAX_LOOP_STEPS; step += 1) {
+            const stepOutcome = await this.runOneStep(abortSignal);
+            if (stepOutcome === 'halt') return this.row;
+          }
+          this.row.reply = '停止：达到最大循环步数上限';
+          this.切换状态('stopped');
+          return this.row;
+        } catch (loopError) {
+          // 捕获主循环未预料异常并收敛为 failed 状态，避免未处理拒绝拖垮进程。
+          this.row.reply = recordUtils.getErrorMessage(loopError);
+          this.切换状态('failed');
+          return this.row;
         }
-        this.row.reply = '停止：达到最大循环步数上限';
-        this.切换状态('stopped');
-        return this.row;
-      } catch (loopError) {
-        // 捕获主循环未预料异常并收敛为 failed 状态，避免未处理拒绝拖垮进程。
-        this.row.reply = recordUtils.getErrorMessage(loopError);
-        this.切换状态('failed');
-        return this.row;
-      }
+      },
     });
   }
 
@@ -201,24 +209,26 @@ export class Session {
       this.切换状态('done');
       return 'halt';
     }
-    return this.executeToolCalls(toolCalls, abortSignal);
+    return this.executeToolCalls({ toolCalls, signal: abortSignal });
   }
 
   /**
    * 顺序执行模型请求的工具调用，逐个经关口三/关口四审查并写入历史。
    * @private
-   * @param {readonly import('./Types.ts').ToolCall[]} toolCalls 模型本步发起的工具调用列表。
-   * @param {AbortSignal} abortSignal 本轮运行的中止控制信号。
+   * @param {{
+   *   readonly toolCalls: readonly import('./Types.ts').ToolCall[],
+   *   readonly signal: AbortSignal,
+   * }} input 工具调用列表与中止控制信号。
    * @returns {Promise<'continue' | 'halt'>} 关口四喊停返回 `'halt'`，否则返回 `'continue'`。
    */
-  async executeToolCalls(toolCalls, abortSignal) {
-    for (const toolCall of toolCalls) {
+  async executeToolCalls(input) {
+    for (const toolCall of input.toolCalls) {
       // 经 Tools.execute 过关口三执行单个工具，再过关口四审查或改写结果后追加进历史。
       const toolOutcome = await this.bus.callFn({
         from: 'sessions',
         plugin: 'tools',
         fn: 'execute',
-        args: [toolCall, this, abortSignal],
+        args: [{ call: toolCall, session: this, signal: input.signal }],
         reason: '经关口三审查并执行单次工具调用',
       });
       /** @type {import('./Types.ts').ToolDone} */
@@ -352,15 +362,15 @@ export class Sessions extends cordis.Service {
       if (options !== undefined && options.model !== undefined) {
         existing.row.model = options.model;
       }
-      sessionUtils.刷新缓存顺序(this.sessionRecords, sessionId, existing);
+      sessionUtils.刷新缓存顺序({ map: this.sessionRecords, key: sessionId, value: existing });
       return existing;
     }
 
-    const created = new Session(this.bus, sessionUtils.构造初始会话行(sessionId, options));
+    const created = new Session(this.bus, sessionUtils.构造初始会话行({ id: sessionId, options }));
     if (options !== undefined && options.seed !== undefined && options.seed.messages !== undefined) {
       created.messages.push(...options.seed.messages);
     }
-    sessionUtils.刷新缓存顺序(this.sessionRecords, sessionId, created);
+    sessionUtils.刷新缓存顺序({ map: this.sessionRecords, key: sessionId, value: created });
     this.清理多余空闲会话();
     return created;
   }
@@ -373,7 +383,7 @@ export class Sessions extends cordis.Service {
   get(sessionId) {
     const cached = this.sessionRecords.get(sessionId);
     if (cached !== undefined) {
-      sessionUtils.刷新缓存顺序(this.sessionRecords, sessionId, cached);
+      sessionUtils.刷新缓存顺序({ map: this.sessionRecords, key: sessionId, value: cached });
     }
     return cached;
   }

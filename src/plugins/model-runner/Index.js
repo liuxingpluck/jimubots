@@ -5,19 +5,23 @@
  * 经 bus.callFn 调用 Resources.resolveModel 解析供应商并请求上游 OpenAI 兼容接口回写 request.answer。
  */
 import * as cordis from 'cordis';
-import * as openAiCodec from '../utils/OpenAiCodec.js';
+import * as openAiCodec from './OpenAiCodec.js';
 
-export { buildOpenAiMessages } from '../utils/OpenAiCodec.js';
+export { buildOpenAiMessages } from './OpenAiCodec.js';
 
 /**
  * 向 OpenAI 兼容供应商发起一次非流式 Chat Completions 请求。
  * 建议英文：callOpenAiCompatible
- * @param {import('../Types.ts').ProviderConfig} provider 命中的上游供应商配置。
- * @param {string} modelId 上游纯模型名称。
- * @param {import('../Types.ts').ChatRequest} request 当前会话的对话请求载荷。
- * @returns {Promise<import('../Types.ts').ModelAnswer>} 模型回复结果。
+ * @param {{
+ *   readonly provider: import('../../Types.ts').ProviderConfig,
+ *   readonly modelId: string,
+ *   readonly request: import('../../Types.ts').ChatRequest,
+ * }} input 上游供应商配置、纯模型名称与对话请求载荷。
+ * @returns {Promise<import('../../Types.ts').ModelAnswer>} 模型回复结果。
  */
-async function 请求兼容模型接口(provider, modelId, request) {
+async function 请求兼容模型接口(input) {
+  const provider = input.provider;
+  const request = input.request;
   const cleanBase = provider.baseUrl.replace(/\/+$/u, '');
   let endpoint = `${cleanBase}/chat/completions`;
   // 兼容配置中已包含完整 /chat/completions 路径的上游供应商地址。
@@ -33,9 +37,12 @@ async function 请求兼容模型接口(provider, modelId, request) {
   }
   /** @type {Record<string, unknown>} */
   const bodyPayload = {
-    model: modelId,                                                                 /** 上游纯模型 ID */
-    messages: openAiCodec.buildOpenAiMessages(request.system, request.messages),    /** 完整对话上下文 */
-    stream: false,                                                                  /** 首版采用非流式直返 */
+    model: input.modelId,                                                                 /** 上游纯模型 ID */
+    messages: openAiCodec.buildOpenAiMessages({
+      systemPrompts: request.system,
+      messages: request.messages,
+    }),                                                                                   /** 完整对话上下文 */
+    stream: false,                                                                        /** 首版采用非流式直返 */
   };
   if (request.tools.length > 0) {
     bodyPayload.tools = openAiCodec.buildOpenAiTools(request.tools);
@@ -62,7 +69,7 @@ export class ModelRunner extends cordis.Service {
 
   /**
    * 模块自声明能力清单：纯事件驱动服务，不对外暴露直接调用方法。
-   * @type {import('../Types.ts').ModuleManifest}
+   * @type {import('../../Types.ts').ModuleManifest}
    */
   static manifest = {
     name: 'model-runner',                                            /** 模块唯一名称 */
@@ -83,11 +90,11 @@ export class ModelRunner extends cordis.Service {
   /**
    * 构造并挂载模型运行服务：通过 bus.on 注册 session/call-model 响应函数。
    * @param {import('cordis').Context} ctx Cordis 上下文容器。
-   * @param {{ readonly bus: import('../Bus.ts').Bus }} config 总线依赖配置对象。
+   * @param {{ readonly bus: import('../../Bus.ts').Bus }} config 总线依赖配置对象。
    */
   constructor(ctx, config) {
     super(ctx, 'model');
-    /** @private @readonly @type {import('../Bus.ts').Bus} */
+    /** @private @readonly @type {import('../../Bus.ts').Bus} */
     this.bus = config.bus;
     this.bus.on({
       module: 'model-runner',
@@ -101,7 +108,7 @@ export class ModelRunner extends cordis.Service {
   /**
    * 响应 session/call-model 事件：解析供应商并请求上游模型，写回 request.answer 后返回 true 立即收口。
    * @private
-   * @param {import('../Types.ts').ChatRequest} request 会话传来的对话请求载荷。
+   * @param {import('../../Types.ts').ChatRequest} request 会话传来的对话请求载荷。
    * @returns {Promise<boolean>} 已处理并收口时返回 true。
    */
   async handleCallModel(request) {
@@ -122,7 +129,11 @@ export class ModelRunner extends cordis.Service {
     if (target.provider.baseUrl.length === 0) {
       throw new Error(`供应商 ${target.provider.id} 缺少 base_url 配置`);
     }
-    request.answer = await 请求兼容模型接口(target.provider, target.modelId, request);
+    request.answer = await 请求兼容模型接口({
+      provider: target.provider,
+      modelId: target.modelId,
+      request,
+    });
     return true;
   }
 }

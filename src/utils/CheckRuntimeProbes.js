@@ -1,35 +1,34 @@
 // @ts-check
 /**
  * 积木 AI 扩展运行时自检探针模块（供 Check_App.ts 调用）：
- * 实测两级日志文件与 AsyncLocalStorage 自动切片、SQLite + Drizzle Store/SessionStore 落盘，
- * 以及 ch_web_api 全量 HTTP/鉴权/脱敏路由（Node v24 与 Bun 双运行时均 0 假桩直跑）。
+ * 实测两级日志文件与 AsyncLocalStorage 自动切片、bun:sqlite + Drizzle Store/SessionStore 落盘，
+ * 以及 ch_web_api 全量 HTTP/鉴权/脱敏路由（Bun 1.3.14 运行时 0 假桩直跑）。
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as drizzle from 'drizzle-orm';
 import * as mainMod from '../Main.js';
+import * as sessionSchema from '../plugins/session-store/Schema.js';
 import * as recordUtils from './RecordUtils.js';
-import * as sessionSchema from './SessionSchema.js';
 
 /**
  * 统计字符串中精确子串出现的次数。
  * 建议英文：countSubstring
- * @param {string} text 原文本。
- * @param {string} needle 待查找子串。
+ * @param {{ readonly text: string, readonly needle: string }} input 原文本与待查找子串。
  * @returns {number} 命中次数。
  */
-function 统计子串次数(text, needle) {
+function 统计子串次数(input) {
   let count = 0;
   let offset = 0;
-  while (offset < text.length) {
-    const foundAt = text.indexOf(needle, offset);
+  while (offset < input.text.length) {
+    const foundAt = input.text.indexOf(input.needle, offset);
     if (foundAt === -1) {
       break;
     }
 
     count += 1;
-    offset = foundAt + needle.length;
+    offset = foundAt + input.needle.length;
   }
   return count;
 }
@@ -74,15 +73,18 @@ export async function 检查两级会话日志(errors) {
     }
 
     const asyncReason = '验证 ALS 异步上下文自动归属切片日志';
-    await app.bus.runWithSession(sessionId, async () => {
-      await Promise.resolve();
-      app.bus.callFn({
-        from: 'check',
-        plugin: 'resources',
-        fn: 'resolveModel',
-        args: ['xiaomi/mimo-v2.6-flash'],
-        reason: asyncReason,
-      });
+    await app.bus.runWithSession({
+      sessionId,
+      fn: async () => {
+        await Promise.resolve();
+        app.bus.callFn({
+          from: 'check',
+          plugin: 'resources',
+          fn: 'resolveModel',
+          args: ['xiaomi/mimo-v2.6-flash'],
+          reason: asyncReason,
+        });
+      },
     });
 
     session.send('两级日志切片测试消息');
@@ -93,7 +95,7 @@ export async function 检查两级会话日志(errors) {
     if (!masterText.includes(`[SESSION] ${sessionId}`) || !masterText.includes(pointerTarget)) {
       errors.push('[总日志指针缺失] jimu-YYYYMMDD.log 未登记 [SESSION] 切片指针行');
     }
-    if (统计子串次数(masterText, `[SESSION] ${sessionId}`) !== 1) {
+    if (统计子串次数({ text: masterText, needle: `[SESSION] ${sessionId}` }) !== 1) {
       errors.push('[总日志指针重复] 同一会话不应在总日志重复登记多条指针行');
     }
     if (masterText.includes(asyncReason) || masterText.includes('两级日志切片测试消息')) {
@@ -116,13 +118,15 @@ export async function 检查两级会话日志(errors) {
 }
 
 /**
- * 实测 Store + SessionStore（Drizzle + SQLite 双运行时）以及 ch_web_api 全量核心路由与脱敏鉴权。
+ * 实测 Store + SessionStore（Drizzle + bun:sqlite）以及 ch_web_api 全量核心路由与脱敏鉴权。
  * 建议英文：checkStoreAndWebApi
- * @param {string[]} errors 错误收集数组。
- * @param {(ctx: unknown) => import('fastify').FastifyInstance} getFastify 提取 Fastify 测试实例的回调。
+ * @param {{
+ *   readonly errors: string[],
+ *   readonly getFastify: (ctx: unknown) => import('fastify').FastifyInstance,
+ * }} input 错误收集数组与提取 Fastify 测试实例回调。
  * @returns {Promise<void>} 校验完成承诺。
  */
-export async function 检查存储与HTTP渠道(errors, getFastify) {
+export async function 检查存储与HTTP渠道(input) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jimu-store-http-'));
   const secretApiKey = 'demo-secret-key-should-mask';
   const secretToken = 'demo-server-token-should-mask';
@@ -151,8 +155,14 @@ export async function 检查存储与HTTP渠道(errors, getFastify) {
   });
 
   try {
-    await 检查Store与会话落盘(app, errors);
-    await 检查HTTP渠道接口(app, getFastify, secretApiKey, secretToken, errors);
+    await 检查Store与会话落盘({ app, errors: input.errors });
+    await 检查HTTP渠道接口({
+      app,
+      getFastify: input.getFastify,
+      secretApiKey,
+      secretToken,
+      errors: input.errors,
+    });
   } finally {
     await app.close();
     fs.rmSync(tempDir, { recursive: true, force: true });
@@ -162,11 +172,12 @@ export async function 检查存储与HTTP渠道(errors, getFastify) {
 /**
  * 验证 Store 建表台账、Drizzle 强类型查询与 SessionStore 自动落盘链路。
  * 建议英文：checkStoreAndSessionPersistence
- * @param {import('../Bus.ts').JimuApp} app 已启动的应用句柄。
- * @param {string[]} errors 错误收集数组。
+ * @param {{ readonly app: import('../Bus.ts').JimuApp, readonly errors: string[] }} input 应用句柄与错误列表。
  * @returns {Promise<void>} 校验完成承诺。
  */
-async function 检查Store与会话落盘(app, errors) {
+async function 检查Store与会话落盘(input) {
+  const app = input.app;
+  const errors = input.errors;
   const dbPath = app.bus.readVal({
     from: 'check',
     plugin: 'store',
@@ -180,7 +191,7 @@ async function 检查Store与会话落盘(app, errors) {
   const ledgerRows = app.bus.callFn({
     from: 'check',
     plugin: 'store',
-    fn: '查询多行',
+    fn: 'queryAll',
     args: [{ sql: 'SELECT table_name FROM _store_tables ORDER BY table_name' }],
     reason: '核验 _store_tables 登记账本',
   });
@@ -200,15 +211,16 @@ async function 检查Store与会话落盘(app, errors) {
   app.bus.callFn({
     from: 'check',
     plugin: 'store',
-    fn: '注册数据表',
+    fn: 'registerTable',
     args: [
       {
         plugin: 'check',
         name: 'check_probe_items',
         createSql: `
 CREATE TABLE IF NOT EXISTS check_probe_items (
-  id          TEXT    PRIMARY KEY,       -- 探针测试记录主键
-  label       TEXT    NOT NULL           -- 探针测试标签文本
+  id          TEXT    PRIMARY KEY,                    -- 探针测试记录主键
+  label       TEXT    NOT NULL,                       -- 探针测试标签文本
+  ext_json    TEXT    NOT NULL DEFAULT '{}'           -- 预留扩展字段 JSON，未知新字段先落此列避免频繁改表
 );`.trim(),
       },
     ],
@@ -217,7 +229,7 @@ CREATE TABLE IF NOT EXISTS check_probe_items (
   app.bus.callFn({
     from: 'check',
     plugin: 'store',
-    fn: '执行语句',
+    fn: 'runSql',
     args: [
       {
         sql: 'INSERT INTO check_probe_items (id, label) VALUES (?, ?)',
@@ -229,7 +241,7 @@ CREATE TABLE IF NOT EXISTS check_probe_items (
   const inserted = app.bus.callFn({
     from: 'check',
     plugin: 'store',
-    fn: '查询单行',
+    fn: 'queryOne',
     args: [{ sql: 'SELECT id, label FROM check_probe_items WHERE id = ?', params: ['k1'] }],
     reason: '验证参数化 SQL 读取',
   });
@@ -250,7 +262,7 @@ CREATE TABLE IF NOT EXISTS check_probe_items (
   const recentList = await app.bus.callFn({
     from: 'check',
     plugin: 'sessionStore',
-    fn: '列出最近会话',
+    fn: 'listRecentSessions',
     args: [{ botId: 'demo-bot', limit: 20 }],
     reason: '查询持久化会话列表核验落盘结果',
   });
@@ -261,12 +273,22 @@ CREATE TABLE IF NOT EXISTS check_probe_items (
   const detail = await app.bus.callFn({
     from: 'check',
     plugin: 'sessionStore',
-    fn: '读取会话详情',
-    args: [probeSession.row.id],
+    fn: 'getSessionDetail',
+    args: [{ sessionId: probeSession.row.id }],
     reason: '读取持久化会话详情与消息轨迹',
   });
   if (detail === undefined || detail.transcript.length !== 1 || detail.transcript[0].text !== '持久化自检第一条消息') {
     errors.push('[SessionStore 详情缺失] 会话消息未完整持久化');
+  }
+  const msgList = await app.bus.callFn({
+    from: 'check',
+    plugin: 'sessionStore',
+    fn: 'getSessionMessages',
+    args: [{ sessionId: probeSession.row.id }],
+    reason: '读取持久化会话消息列表',
+  });
+  if (msgList.length !== 1 || msgList[0].text !== '持久化自检第一条消息') {
+    errors.push('[SessionStore 消息缺失] getSessionMessages 未返回完整消息');
   }
 
   const sharedDb = app.bus.readVal({
@@ -275,10 +297,11 @@ CREATE TABLE IF NOT EXISTS check_probe_items (
     key: 'db',
     reason: '使用共享 Drizzle ORM 实例直接验证强类型查询',
   });
-  const drizzleRows = await sharedDb
+  const drizzleRows = sharedDb
     .select()
     .from(sessionSchema.sessionsTable)
-    .where(drizzle.eq(sessionSchema.sessionsTable.id, probeSession.row.id));
+    .where(drizzle.eq(sessionSchema.sessionsTable.id, probeSession.row.id))
+    .all();
   if (drizzleRows.length !== 1) {
     errors.push('[Drizzle 直查失败] 通过 store.db 查询 sessions 表行数不等于 1');
   }
@@ -287,15 +310,18 @@ CREATE TABLE IF NOT EXISTS check_probe_items (
 /**
  * 使用 Fastify inject 验证 ch_web_api 核心接口、精简能力门控、配置脱敏与远端 401 鉴权边界。
  * 建议英文：checkWebApiRoutes
- * @param {import('../Bus.ts').JimuApp} app 已启动的应用句柄。
- * @param {(ctx: unknown) => import('fastify').FastifyInstance} getFastify 提取 Fastify 实例的回调。
- * @param {string} secretApiKey 测试配置的密钥文本。
- * @param {string} secretToken 测试配置的令牌文本。
- * @param {string[]} errors 错误收集数组。
+ * @param {{
+ *   readonly app: import('../Bus.ts').JimuApp,
+ *   readonly getFastify: (ctx: unknown) => import('fastify').FastifyInstance,
+ *   readonly secretApiKey: string,
+ *   readonly secretToken: string,
+ *   readonly errors: string[],
+ * }} input 应用句柄、提取 Fastify 回调、测试密钥与错误数组。
  * @returns {Promise<void>} 校验完成承诺。
  */
-async function 检查HTTP渠道接口(app, getFastify, secretApiKey, secretToken, errors) {
-  const fastify = getFastify(app.ctx);
+async function 检查HTTP渠道接口(input) {
+  const fastify = input.getFastify(input.app.ctx);
+  const errors = input.errors;
 
   const healthRes = await fastify.inject({ method: 'GET', url: '/api/health' });
   if (healthRes.statusCode !== 200) {
@@ -332,7 +358,7 @@ async function 检查HTTP渠道接口(app, getFastify, secretApiKey, secretToken
     method: 'GET',
     url: '/api/auth/me',
     remoteAddress: '10.20.30.40',
-    headers: { authorization: `Bearer ${secretToken}` },
+    headers: { authorization: `Bearer ${input.secretToken}` },
   });
   if (authRemotePass.statusCode !== 200) {
     errors.push(`[HTTP 令牌失效] 远端持有效令牌预期 200，实际=${String(authRemotePass.statusCode)}`);
@@ -347,7 +373,7 @@ async function 检查HTTP渠道接口(app, getFastify, secretApiKey, secretToken
   if (settingsRes.statusCode !== 200 || !settingsRes.body.includes('***')) {
     errors.push('[HTTP 脱敏失败] /api/settings 未返回脱敏后的 *** 占位');
   }
-  if (settingsRes.body.includes(secretApiKey) || settingsRes.body.includes(secretToken)) {
+  if (settingsRes.body.includes(input.secretApiKey) || settingsRes.body.includes(input.secretToken)) {
     errors.push('[HTTP 密钥泄漏] /api/settings 响应正文包含明文 api_key 或 token');
   }
 

@@ -56,19 +56,19 @@ export async function createApp(options = {}) {
       plugin: resourcesMod.Resources,
       config: { dir: dataDir, configPath: options.configPath, configYaml: options.configYaml, bus },
       manifest: resourcesMod.Resources.manifest,
-      reason: '挂载资源骨架服务并无损加载 config.yaml',
+      reason: '初始化：挂载资源骨架服务并无损加载 config.yaml',
     });
     await bus.mount({
       plugin: toolsMod.Tools,
       config: { bus },
       manifest: toolsMod.Tools.manifest,
-      reason: '挂载工具登记与前置关口（before-tool）骨架服务',
+      reason: '初始化：挂载工具登记与前置关口骨架服务',
     });
     await bus.mount({
       plugin: sessionsMod.Sessions,
       config: { bus },
       manifest: sessionsMod.Sessions.manifest,
-      reason: '挂载会话状态机与模型/工具三段式循环骨架服务',
+      reason: '初始化：挂载会话状态机与主循环骨架服务',
     });
 
     bus.callFn({
@@ -76,11 +76,11 @@ export async function createApp(options = {}) {
       plugin: 'resources',
       fn: 'recordModuleManifest',
       args: [APP_MANIFEST],
-      reason: '集中登记应用总装入口模块自声明能力清单',
+      reason: '初始化：集中登记应用总装入口模块自声明能力清单',
     });
 
     // 委托插件总表挂载内置存储、模型运行器与可选 HTTP 渠道等业务插件。
-    await pluginsMod.装配内置插件(bus, options);
+    await pluginsMod.mountBuiltinPlugins({ bus, options });
   } catch (startupError) {
     // 启动阶段任一插件挂载失败时，释放已挂载的 Cordis 容器防止半初始化泄漏。
     await ctx.fiber.dispose();
@@ -96,7 +96,7 @@ export async function createApp(options = {}) {
     event: 'app/ready',
     mode: 'emit',
     payload: { argv: readyArgv },
-    reason: '全部骨架服务与内置插件装配完毕，广播开工通知',
+    reason: '初始化：全部骨架服务与内置插件装配完毕，广播开工通知',
   });
   return {
     ctx,    /** 已装配完成的 Cordis 4 容器实例 */

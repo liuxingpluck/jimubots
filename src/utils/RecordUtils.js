@@ -52,13 +52,12 @@ export function 转为普通对象(value) {
 
 /**
  * 安全读取字符串字段（支持多别名兼容蛇形与驼峰，未命中返回空串）。
- * @param {Record<string, unknown>} record 原始键值对象。
- * @param {readonly string[]} keys 按优先级排列的候选字段名列表。
+ * @param {{ readonly record: Record<string, unknown>, readonly keys: readonly string[] }} input 目标对象与候选键名列表。
  * @returns {string} 去除首尾空白后的字符串。
  */
-export function readStringField(record, keys) {
-  for (const key of keys) {
-    const rawValue = record[key];
+export function readStringField(input) {
+  for (const key of input.keys) {
+    const rawValue = input.record[key];
     if (typeof rawValue === 'string' && rawValue.trim().length > 0) return rawValue.trim();
   }
   return '';
@@ -97,28 +96,30 @@ export function getErrorMessage(error) {
  * 统一观察同步或 PromiseLike 异步执行结果并回调结束钩子，原样透传返回值与异常。
  * 建议英文：observeExecution
  * @template T
- * @param {() => T} runner 待执行的动作回调。
- * @param {(result?: unknown, error?: string) => void} onDone 结束时回调（成功传 result，失败传 error）。
+ * @param {{
+ *   readonly runner: () => T,
+ *   readonly onDone: (result?: unknown, error?: string) => void,
+ * }} input 待执行动作回调与结束钩子。
  * @returns {T} 原样返回值或 Promise。
  */
-export function 观察执行结果(runner, onDone) {
+export function 观察执行结果(input) {
   try {
-    const raw = runner();
+    const raw = input.runner();
     // 按鸭子类型识别 PromiseLike 异步结果：异步挂接 .then 回调，同步立即执行 onDone。
     const isAsync = (typeof raw === 'object' || typeof raw === 'function')
       && raw !== null && typeof (/** @type {{ readonly then?: unknown }} */ (raw)).then === 'function';
     if (isAsync) {
       const promise = /** @type {PromiseLike<unknown>} */ (/** @type {unknown} */ (raw));
       return /** @type {T} */ (promise.then(
-        (resolved) => { onDone(resolved); return resolved; },
-        (/** @type {unknown} */ err) => { onDone(undefined, getErrorMessage(err)); throw err; },
+        (resolved) => { input.onDone(resolved); return resolved; },
+        (/** @type {unknown} */ err) => { input.onDone(undefined, getErrorMessage(err)); throw err; },
       ));
     }
 
-    onDone(raw);
+    input.onDone(raw);
     return raw;
   } catch (syncError) {
-    onDone(undefined, getErrorMessage(syncError));
+    input.onDone(undefined, getErrorMessage(syncError));
     throw syncError;
   }
 }

@@ -3,7 +3,7 @@
  * 供 Bus.ts、骨架服务（Resources / Tools / Sessions）、插件与工具集经 JSDoc 共享。
  */
 import type * as cordis from 'cordis';
-import type * as sqliteProxy from 'drizzle-orm/sqlite-proxy';
+import type * as bunDrizzle from 'drizzle-orm/bun-sqlite';
 
 /** 会话生命周期运行状态（空闲 / 运行中 / 已完成 / 已停止 / 异常失败）。 */
 export type SessionState = 'idle' | 'running' | 'done' | 'stopped' | 'failed';
@@ -169,6 +169,12 @@ export interface ModuleManifest {
   readonly exports: readonly ServiceExportSpec[];    /** 允许外部模块调用的服务成员白名单 */
 }
 
+/** 写入会话扩展数据入参。 */
+export interface SessionExtraDataInput {
+  readonly key: string;       /** 扩展数据键名 */
+  readonly value: unknown;    /** 可序列化的扩展数据 */
+}
+
 /** 单场会话对外暴露的运行接口契约。 */
 export interface SessionInstance {
   readonly row: SessionRow;                           /** 当前会话状态行快照 */
@@ -176,7 +182,7 @@ export interface SessionInstance {
   send(text: string): void;                           /** 追加用户消息并广播通知 */
   stop(reason: string): void;                         /** 主动喊停本轮会话 */
   读取扩展数据<T = unknown>(key: string): T | undefined;    /** 读取扩展数据（建议英文：getExtraData） */
-  写入扩展数据(key: string, value: unknown): void;          /** 写入扩展数据（建议英文：setExtraData） */
+  写入扩展数据(input: SessionExtraDataInput): void;         /** 写入扩展数据（建议英文：setExtraData） */
   run(): Promise<SessionRow>;                         /** 推进会话主循环直到收工或终止 */
 }
 
@@ -197,15 +203,21 @@ export interface AnsweredRequest extends ChatRequest {
   answer: ModelAnswer;    /** 执行阶段（session/call-model）已回写确认的模型回复结果 */
 }
 
+/** 工具执行回调单对象入参。 */
+export interface ToolRunInput {
+  readonly args: Record<string, unknown>;    /** 结构化工具入参对象 */
+  readonly session: SessionInstance;         /** 当前所属会话实例 */
+  readonly signal: AbortSignal;              /** 本轮运行中止控制信号 */
+}
+
 /** 单个已注册工具的元数据、入参 Schema 与执行回调契约。 */
 export interface ToolSpec {
-  readonly name: string;                                                       /** 工具唯一名称 */
-  readonly description: string;                                                /** 工具功能说明（透传给模型） */
-  readonly parameters?: Record<string, unknown>;                               /** 工具入参 JSON Schema */
-  readonly requiredParams?: readonly string[];                                 /** 必填参数名称列表 */
-  readonly sessionKinds: readonly string[];                                    /** 允许调用该工具的会话类型列表 */
-  /** 工具执行回调函数 */
-  run(args: Record<string, unknown>, session: SessionInstance, signal: AbortSignal): Promise<string> | string;
+  readonly name: string;                                  /** 工具唯一名称 */
+  readonly description: string;                           /** 工具功能说明（透传给模型） */
+  readonly parameters?: Record<string, unknown>;          /** 工具入参 JSON Schema */
+  readonly requiredParams?: readonly string[];            /** 必填参数名称列表 */
+  readonly sessionKinds: readonly string[];               /** 允许调用该工具的会话类型列表 */
+  run(input: ToolRunInput): Promise<string> | string;     /** 工具执行回调函数 */
 }
 
 /** 关口三（session/before-tool）传递给插件的拦截审查载荷。 */
@@ -276,7 +288,7 @@ export interface CliOptions {
   readonly message: string;        /** 待发送的对话文本 */
 }
 
-/** Store 注册业务数据表入参（建议英文：StoreRegisterTableInput）。 */
+/** Store 注册业务数据表入参。 */
 export interface StoreRegisterTableInput {
   readonly plugin: string;                 /** 所属业务插件名称 */
   readonly name: string;                   /** 物理数据表名称 */
@@ -303,14 +315,14 @@ export interface StoreRegisterTableResult {
   readonly registered: boolean;    /** 建表与登记是否成功 */
 }
 
-/** Store 对外暴露的 Drizzle + SQLite 底座服务接口。 */
+/** Store 对外暴露的 Drizzle + bun:sqlite 底座服务接口。 */
 export interface StoreApi {
-  readonly dbPath: string;                                            /** 当前 SQLite 文件路径 */
-  readonly db: sqliteProxy.SqliteRemoteDatabase;                      /** 共享 Drizzle ORM 实例 */
-  注册数据表(input: StoreRegisterTableInput): StoreRegisterTableResult;    /** 建议英文：registerTable */
-  执行语句(input: StoreSqlInput): StoreSqlRunResult;                      /** 建议英文：runSql */
-  查询多行(input: StoreSqlInput): Record<string, unknown>[];              /** 建议英文：queryAll */
-  查询单行(input: StoreSqlInput): Record<string, unknown> | undefined;    /** 建议英文：queryOne */
+  readonly dbPath: string;                                                      /** 当前 SQLite 文件路径 */
+  readonly db: bunDrizzle.BunSQLiteDatabase;                                    /** 共享 Drizzle ORM 实例 */
+  registerTable(input: StoreRegisterTableInput): StoreRegisterTableResult;      /** 注册数据表：登记并幂等建表 */
+  runSql(input: StoreSqlInput): StoreSqlRunResult;                              /** 执行语句：执行参数化 SQL 写语句 */
+  queryAll(input: StoreSqlInput): Record<string, unknown>[];                    /** 查询多行：执行参数化 SQL 查询多行 */
+  queryOne(input: StoreSqlInput): Record<string, unknown> | undefined;          /** 查询单行：执行参数化 SQL 查询单行 */
 }
 
 /** 会话摘要查询过滤条件。 */
@@ -341,19 +353,30 @@ export interface StoredSessionDetail extends StoredSessionSummary {
   readonly transcript: readonly SessionMessage[];    /** 按时间序排列的完整消息列表 */
 }
 
+/** 读取单场会话详情查询入参。 */
+export interface SessionDetailQuery {
+  readonly sessionId: string;    /** 20 位会话唯一编号 */
+}
+
+/** 读取单场会话消息查询入参。 */
+export interface SessionMessagesQuery {
+  readonly sessionId: string;    /** 20 位会话唯一编号 */
+  readonly limit?: number;       /** 可选返回条数上限 */
+}
+
 /** SessionStore 会话持久化插件对外接口。 */
 export interface SessionStoreApi {
-  列出最近会话(query?: SessionListQuery): Promise<StoredSessionSummary[]>;             /** 建议英文：listRecentSessions */
-  读取会话详情(sessionId: string): Promise<StoredSessionDetail | undefined>;           /** 建议英文：getSessionDetail */
-  读取会话消息(sessionId: string, limit?: number): Promise<SessionMessage[]>;          /** 建议英文：listSessionMessages */
+  listRecentSessions(query?: SessionListQuery): Promise<StoredSessionSummary[]>;            /** 列出最近会话：查询最近摘要 */
+  getSessionDetail(query: SessionDetailQuery): Promise<StoredSessionDetail | undefined>;    /** 读取会话详情：读取详情与轨迹 */
+  getSessionMessages(query: SessionMessagesQuery): Promise<SessionMessage[]>;               /** 读取会话消息：按序读取消息 */
 }
 
 /** HTTP 渠道插件（ch_web_api）对外暴露的服务接口。 */
 export interface WebApiApi {
-  readonly host: string;       /** 实际绑定主机地址 */
-  readonly port: number;       /** 实际绑定端口号 */
-  readonly baseUrl: string;    /** 完整监听基址 */
-  启动监听(): Promise<void>;       /** 建议英文：startListening */
+  readonly host: string;              /** 实际绑定主机地址 */
+  readonly port: number;              /** 实际绑定端口号 */
+  readonly baseUrl: string;           /** 完整监听基址 */
+  startListening(): Promise<void>;    /** 启动监听：绑定并启动端口监听 */
 }
 
 /** Resources 对外暴露的服务接口（与 manifest.exports 严格一致）。 */
@@ -376,12 +399,18 @@ export interface ResourcesApi {
   getRuntimeDir(subDir: string): string;                               /** 校验并创建运行时子目录 */
 }
 
+/** Tools.execute 安全执行工具单对象入参。 */
+export interface ToolExecuteInput {
+  readonly call: ToolCall;              /** 待执行的工具调用载荷 */
+  readonly session: SessionInstance;    /** 发起工具调用的会话实例 */
+  readonly signal: AbortSignal;         /** 本轮运行的中止控制信号 */
+}
+
 /** Tools 对外暴露的服务接口（与 manifest.exports 严格一致）。 */
 export interface ToolsApi {
-  register(toolSpec: ToolSpec): void;                 /** 登记工具定义 */
-  listForKind(sessionKind: string): ToolSummary[];    /** 按会话类型列出工具摘要 */
-  /** 经关口三审查后安全执行工具调用 */
-  execute(toolCall: ToolCall, session: SessionInstance, abortSignal: AbortSignal): Promise<ToolOutcome>;
+  register(toolSpec: ToolSpec): void;                        /** 登记工具定义 */
+  listForKind(sessionKind: string): ToolSummary[];           /** 按会话类型列出工具摘要 */
+  execute(input: ToolExecuteInput): Promise<ToolOutcome>;    /** 经关口三审查后安全执行工具调用 */
 }
 
 /** Sessions 对外暴露的服务接口（与 manifest.exports 严格一致）。 */
@@ -405,7 +434,7 @@ export interface BusServiceMap {
   readonly resources: ResourcesApi;          /** 资源骨架服务 */
   readonly tools: ToolsApi;                  /** 工具骨架服务 */
   readonly sessions: SessionsApi;            /** 会话骨架服务 */
-  readonly store: StoreApi;                  /** Drizzle + SQLite 存储底座服务 */
+  readonly store: StoreApi;                  /** Drizzle + bun:sqlite 存储底座服务 */
   readonly sessionStore: SessionStoreApi;    /** 会话消息自动落盘服务 */
   readonly model: ModelRunnerApi;            /** 模型运行服务 */
   readonly trace: EventTraceApi;             /** 可选事件追踪服务 */

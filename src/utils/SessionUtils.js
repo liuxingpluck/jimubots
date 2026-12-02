@@ -7,11 +7,15 @@ import * as recordUtils from './RecordUtils.js';
 /**
  * 依据 CreateSessionOptions 构建初始 SessionRow（过滤原型污染键并归一初始状态）。
  * 建议英文：buildInitialSessionRow
- * @param {string} id 会话唯一 ID。
- * @param {import('../Types.ts').CreateSessionOptions} [options] 创建与恢复选项。
+ * @param {{
+ *   readonly id: string,
+ *   readonly options?: import('../Types.ts').CreateSessionOptions,
+ * }} input 会话唯一 ID 与可选创建/恢复参数。
  * @returns {import('../Types.ts').SessionRow} 初始会话状态行快照。
  */
-export function 构造初始会话行(id, options) {
+export function 构造初始会话行(input) {
+  const id = input.id;
+  const options = input.options;
   /** @type {import('../Types.ts').SessionState} */
   let initialState = 'idle';
   if (options !== undefined && options.seed !== undefined && options.seed.state !== undefined) {
@@ -75,34 +79,34 @@ export function 构造初始会话行(id, options) {
  * 刷新 Map 条目的最近使用缓存顺序（删后重插移到队尾）。
  * 建议英文：refreshCacheOrder
  * @template K, V
- * @param {Map<K, V>} map 目标 Map 容器。
- * @param {K} key 键。
- * @param {V} value 值。
+ * @param {{ readonly map: Map<K, V>, readonly key: K, readonly value: V }} input 目标 Map 容器与键值对。
  */
-export function 刷新缓存顺序(map, key, value) {
-  map.delete(key);
-  map.set(key, value);
+export function 刷新缓存顺序(input) {
+  input.map.delete(input.key);
+  input.map.set(input.key, input.value);
 }
 
 /**
  * 校验工具必填参数并安全执行工具回调，异常收敛为 isError 结果。
  * 建议英文：runToolSafely
- * @param {readonly string[] | undefined} requiredParams 必填参数名列表。
- * @param {import('../Types.ts').ToolCall} toolCall 工具调用载荷。
- * @param {() => Promise<string> | string} runner 工具实际执行回调。
+ * @param {{
+ *   readonly requiredParams: readonly string[] | undefined,
+ *   readonly toolCall: import('../Types.ts').ToolCall,
+ *   readonly runner: () => Promise<string> | string,
+ * }} input 必填参数列表、工具调用载荷与执行回调。
  * @returns {Promise<import('../Types.ts').ToolOutcome>} 收敛后的工具执行结果。
  */
-export async function 安全执行工具(requiredParams, toolCall, runner) {
-  if (requiredParams !== undefined) {
-    for (const paramName of requiredParams) {
+export async function 安全执行工具(input) {
+  if (input.requiredParams !== undefined) {
+    for (const paramName of input.requiredParams) {
       // 缺失必填参数时直接收敛为错误结果，避免进入工具本体抛出未校验异常。
-      if (toolCall.arguments[paramName] === undefined) {
+      if (input.toolCall.arguments[paramName] === undefined) {
         return { text: `参数校验失败：缺少必填字段 ${paramName}`, isError: true };
       }
     }
   }
   try {
-    const outputText = await runner();
+    const outputText = await input.runner();
     return { text: outputText, isError: false };
   } catch (error) {
     // 工具本体抛出的异常统一收敛为 isError，防止单个工具故障拖垮会话主循环。

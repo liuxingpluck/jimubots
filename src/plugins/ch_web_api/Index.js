@@ -6,12 +6,12 @@
  */
 import * as cordis from 'cordis';
 import * as fastifyMod from 'fastify';
-import * as webApiRoutes from '../utils/WebApiRoutes.js';
-import * as webChatHelpers from '../utils/WebChatHelpers.js';
-import * as webHttpTrace from '../utils/WebHttpTrace.js';
-import * as webSessionRoutes from '../utils/WebSessionRoutes.js';
-import * as webSseHub from '../utils/WebSseHub.js';
-import * as webStaticServe from '../utils/WebStaticServe.js';
+import * as apiRoutes from './ApiRoutes.js';
+import * as chatHelpers from './ChatHelpers.js';
+import * as httpTrace from './HttpTrace.js';
+import * as sessionRoutes from './SessionRoutes.js';
+import * as sseHubMod from './SseHub.js';
+import * as staticServe from './StaticServe.js';
 
 /** 默认绑定主机地址。 */
 const DEFAULT_HTTP_HOST = '127.0.0.1';
@@ -19,12 +19,13 @@ const DEFAULT_HTTP_HOST = '127.0.0.1';
 /** 默认独立开发端口号（严格与线上 30186 隔离）。 */
 const DEFAULT_HTTP_PORT = 30086;
 
-/** web_preferences 表建表 SQL（由 ch_web_api 自行定义并交 Store 登记，每列附对齐 SQL 中文注释）。 */
+/** web_preferences 表建表 SQL（由 ch_web_api 自行定义并交 Store 登记，预留 ext_json 扩展列）。 */
 const WEB_PREFS_CREATE_SQL = `
 CREATE TABLE IF NOT EXISTS web_preferences (
-  pref_key    TEXT    PRIMARY KEY,       -- 前端偏好配置唯一键名（如 console_prefs）
-  value_json  TEXT    NOT NULL,          -- 序列化后的偏好配置 JSON 内容
-  updated_at  INTEGER NOT NULL           -- 最近保存毫秒时间戳
+  pref_key    TEXT    PRIMARY KEY,                    -- 前端偏好配置唯一键名（如 console_prefs）
+  value_json  TEXT    NOT NULL,                       -- 序列化后的偏好配置 JSON 内容
+  ext_json    TEXT    NOT NULL DEFAULT '{}',          -- 预留扩展字段 JSON，未知新字段先落此列避免频繁改表
+  updated_at  INTEGER NOT NULL                        -- 最近保存毫秒时间戳
 );`.trim();
 
 /** Cordis HTTP 渠道服务（遵循 ch_ 前缀规范）。 */
@@ -33,7 +34,7 @@ export class WebApiChannel extends cordis.Service {
 
   /**
    * 模块自声明能力清单：暴露绑定主机、端口、基址与启动监听方法。
-   * @type {import('../Types.ts').ModuleManifest}
+   * @type {import('../../Types.ts').ModuleManifest}
    */
   static manifest = {
     name: 'ch_web_api',                                                        /** 模块唯一名称 */
@@ -49,7 +50,7 @@ export class WebApiChannel extends cordis.Service {
       { name: 'host', kind: 'readonly', description: '当前 HTTP 服务监听主机地址' },
       { name: 'port', kind: 'readonly', description: '当前 HTTP 服务实际监听端口号' },
       { name: 'baseUrl', kind: 'readonly', description: '当前 HTTP 服务完整监听基址' },
-      { name: '启动监听', kind: 'method', description: '绑定并启动 Fastify HTTP 监听端口' },
+      { name: 'startListening', kind: 'method', description: '启动监听：绑定并启动 Fastify HTTP 监听端口' },
     ],                                                                         /** 对外暴露成员白名单 */
   };
 
@@ -57,14 +58,14 @@ export class WebApiChannel extends cordis.Service {
    * 构造 HTTP 渠道插件：注册偏好表、装配 Fastify 路由、挂接总线监听并绑定卸载清理。
    * @param {import('cordis').Context} ctx Cordis 上下文容器。
    * @param {{
-   *   readonly bus: import('../Bus.ts').Bus,
+   *   readonly bus: import('../../Bus.ts').Bus,
    *   readonly host?: string,
    *   readonly port?: number,
    * }} config 总线句柄与可选端口配置。
    */
   constructor(ctx, config) {
     super(ctx, 'webApi');
-    /** @private @readonly @type {import('../Bus.ts').Bus} */
+    /** @private @readonly @type {import('../../Bus.ts').Bus} */
     this.bus = config.bus;
     /** @readonly @type {string} */
     this.host = DEFAULT_HTTP_HOST;
@@ -78,18 +79,18 @@ export class WebApiChannel extends cordis.Service {
     }
     /** @type {string} */
     this.baseUrl = `http://${this.host}:${String(this.port)}`;
-    /** @private @readonly @type {webSseHub.WebSseHub} */
-    this.sseHub = new webSseHub.WebSseHub();
+    /** @private @readonly @type {sseHubMod.WebSseHub} */
+    this.sseHub = new sseHubMod.WebSseHub();
     /** @private @readonly @type {string | undefined} */
-    this.webDistDir = webStaticServe.解析前端静态目录();
+    this.webDistDir = staticServe.findWebDir();
     /** @private @readonly @type {string} */
-    this.appVersion = webChatHelpers.readPackageVersion();
+    this.appVersion = chatHelpers.readPackageVersion();
 
     // 向 Store 自声明并幂等注册 web_preferences 表，独立管理前端界面引导偏好。
     this.bus.callFn({
       from: 'ch_web_api',
       plugin: 'store',
-      fn: '注册数据表',
+      fn: 'registerTable',
       args: [
         {
           plugin: 'ch_web_api',
@@ -97,21 +98,21 @@ export class WebApiChannel extends cordis.Service {
           createSql: WEB_PREFS_CREATE_SQL,
         },
       ],
-      reason: '注册前端引导与界面偏好持久化表',
+      reason: '初始化：注册前端引导与界面偏好持久化表',
     });
 
     // 创建无噪声 Fastify 实例并挂载请求日志钩子，按静态资源 -> 系统配置 -> 会话对话顺序注册路由。
     /** @private @readonly @type {import('fastify').FastifyInstance} */
     this.app = fastifyMod.fastify({ logger: false });
-    webHttpTrace.挂载请求日志钩子(this.app, this.bus);
-    webStaticServe.挂载前端静态路由(this.app, this.webDistDir);
-    webApiRoutes.注册系统与配置路由({
+    httpTrace.挂载请求日志钩子({ app: this.app, bus: this.bus });
+    staticServe.挂载前端静态路由({ app: this.app, webDistDir: this.webDistDir });
+    apiRoutes.注册系统与配置路由({
       app: this.app,
       bus: this.bus,
       getPort: () => this.port,
       appVersion: this.appVersion,
     });
-    webSessionRoutes.注册会话与对话路由({
+    sessionRoutes.注册会话与对话路由({
       app: this.app,
       bus: this.bus,
       sseHub: this.sseHub,
@@ -135,7 +136,7 @@ export class WebApiChannel extends cordis.Service {
       handlerName: 'pushSseSessionChange',
       reason: '推送会话状态迁移帧至在线 SSE 客户端',
       handler: (payload) => {
-        this.sseHub.broadcastSessionChange(payload.session, payload.prevState);
+        this.sseHub.broadcastSessionChange({ session: payload.session, prevState: payload.prevState });
       },
     });
 
@@ -150,11 +151,10 @@ export class WebApiChannel extends cordis.Service {
   }
 
   /**
-   * 绑定并启动 Fastify TCP 端口监听，兼容 port=0 临时端口并更新实际端口号。
-   * 建议英文：startListening
+   * 启动监听：绑定并启动 Fastify TCP 端口监听，兼容 port=0 临时端口并更新实际端口号。
    * @returns {Promise<void>} 监听就绪承诺。
    */
-  async 启动监听() {
+  async startListening() {
     await this.app.listen({ host: this.host, port: this.port });
     // 当传入 port=0 申请临时端口时，回写系统分配的真实端口与完整基址。
     const addr = this.app.server.address();

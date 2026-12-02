@@ -1,10 +1,10 @@
 // @ts-check
 /**
- * 积木 AI HTTP 渠道请求日志与轮询静默钩子：
+ * 积木 AI HTTP 渠道请求日志与轮询静默钩子（归属 ch_web_api 插件目录）：
  * 1. 自动静默前端高频只读轮询（/api/health、/api/sessions 等）避免刷屏总日志；
  * 2. 为有意义的页面打开、对话提交与设置变更补齐顶层 [HTTP] 入口竖线记录。
  */
-import * as recordUtils from './RecordUtils.js';
+import * as recordUtils from '../../utils/RecordUtils.js';
 
 /** 会话编号合法性校验正则（仅允许字母数字、下划线与连字符）。 */
 const SAFE_SID_RE = /^[A-Za-z0-9_-]{4,64}$/u;
@@ -34,12 +34,11 @@ const ROUTE_REASON_TABLE = [
 ];
 
 /**
- * 剥离查询串提取规范请求路径。
- * 建议英文：extractPathname
+ * 提取纯路径：剥离查询串提取规范请求路径。
  * @param {string} rawUrl Fastify 请求原始 URL。
  * @returns {string} 不含查询串的路径部分。
  */
-function 提取纯路径(rawUrl) {
+function parseUrlPath(rawUrl) {
   const qIndex = rawUrl.indexOf('?');
   if (qIndex >= 0) return rawUrl.slice(0, qIndex);
 
@@ -49,48 +48,44 @@ function 提取纯路径(rawUrl) {
 /**
  * 判断该 HTTP 请求是否属于静态资源或高频只读轮询（应静默总线日志）。
  * 建议英文：isSilentPollingRequest
- * @param {string} method HTTP 方法（大写）。
- * @param {string} pathname 不含查询串的请求路径。
+ * @param {{ readonly method: string, readonly pathname: string }} input HTTP 方法与请求路径。
  * @returns {boolean} 命中静默规则返回 true。
  */
-export function 是否静默轮询请求(method, pathname) {
-  if (method !== 'GET') return false;
-  if (SILENT_EXACT_GET_PATHS.has(pathname)) return true;
-  if (pathname.startsWith('/assets/')) return true;
-  if (pathname.startsWith('/api/sessions/') && !pathname.endsWith('/events')) return true;
+export function 是否静默轮询请求(input) {
+  if (input.method !== 'GET') return false;
+  if (SILENT_EXACT_GET_PATHS.has(input.pathname)) return true;
+  if (input.pathname.startsWith('/assets/')) return true;
+  if (input.pathname.startsWith('/api/sessions/') && !input.pathname.endsWith('/events')) return true;
 
   return false;
 }
 
 /**
- * 按请求方法与路径提炼简洁中文业务理由。
- * 建议英文：describeHttpRouteReason
- * @param {string} method HTTP 方法。
- * @param {string} pathname 请求路径。
+ * 匹配请求理由：按请求方法与路径提炼简洁中文业务理由。
+ * @param {{ readonly method: string, readonly pathname: string }} input HTTP 方法与请求路径。
  * @returns {string} 可读中文路由说明。
  */
-function 匹配请求理由(method, pathname) {
-  if (method === 'GET' && pathname === '/') return '浏览器打开前端对话页面';
+function getHttpReason(input) {
+  if (input.method === 'GET' && input.pathname === '/') return '浏览器打开前端对话页面';
 
   for (const item of ROUTE_REASON_TABLE) {
-    if (item.method === method && pathname.startsWith(item.prefix)) return item.reason;
+    if (item.method === input.method && input.pathname.startsWith(item.prefix)) return item.reason;
   }
   return '前端发起 HTTP 接口请求';
 }
 
 /**
- * 从 Fastify 请求参数或请求体中尽力提取合法的会话编号。
- * 建议英文：extractRequestSessionId
+ * 提取请求会话编号：从 Fastify 请求参数或请求体中尽力提取合法的会话编号。
  * @param {import('fastify').FastifyRequest} req Fastify 请求对象。
  * @returns {string} 合法会话编号，未携带时返回空串。
  */
-function 提取请求会话编号(req) {
+function readHttpSessionId(req) {
   const paramsObj = recordUtils.转为普通对象(req.params);
-  const fromParam = recordUtils.readStringField(paramsObj, ['id', 'sessionId']);
+  const fromParam = recordUtils.readStringField({ record: paramsObj, keys: ['id', 'sessionId'] });
   if (SAFE_SID_RE.test(fromParam)) return fromParam;
 
   const bodyObj = recordUtils.转为普通对象(req.body);
-  const fromBody = recordUtils.readStringField(bodyObj, ['sessionId']);
+  const fromBody = recordUtils.readStringField({ record: bodyObj, keys: ['sessionId'] });
   if (SAFE_SID_RE.test(fromBody)) return fromBody;
 
   return '';
@@ -99,16 +94,18 @@ function 提取请求会话编号(req) {
 /**
  * 在 Fastify 实例上挂载两级请求日志钩子：静默高频轮询、为有意义请求输出顶层 [HTTP] 竖线入口。
  * 建议英文：attachHttpLogHooks
- * @param {import('fastify').FastifyInstance} app Fastify 实例。
- * @param {import('../Bus.ts').Bus} bus 强类型总线门面。
+ * @param {{
+ *   readonly app: import('fastify').FastifyInstance,
+ *   readonly bus: import('../../Bus.ts').Bus,
+ * }} deps Fastify 实例与强类型总线门面。
  * @returns {void} 无返回值。
  */
-export function 挂载请求日志钩子(app, bus) {
+export function 挂载请求日志钩子(deps) {
   // onRequest 阶段利用 AsyncLocalStorage 静默高频只读轮询的整条异步链路，绝不污染总日志。
-  app.addHook('onRequest', (req, _reply, done) => {
-    const pathname = 提取纯路径(req.url);
-    if (是否静默轮询请求(req.method, pathname)) {
-      bus.runSilent(() => {
+  deps.app.addHook('onRequest', (req, _reply, done) => {
+    const pathname = parseUrlPath(req.url);
+    if (是否静默轮询请求({ method: req.method, pathname })) {
+      deps.bus.runSilent(() => {
         done();
       });
       return;
@@ -117,22 +114,22 @@ export function 挂载请求日志钩子(app, bus) {
   });
 
   // preHandler 阶段已完成路径与请求体解析，提前打印顶层 [HTTP] 入口行排在下游 [CALL]/[EMIT] 之前。
-  app.addHook('preHandler', (req, _reply, done) => {
-    const pathname = 提取纯路径(req.url);
-    if (是否静默轮询请求(req.method, pathname)) {
+  deps.app.addHook('preHandler', (req, _reply, done) => {
+    const pathname = parseUrlPath(req.url);
+    if (是否静默轮询请求({ method: req.method, pathname })) {
       done();
       return;
     }
-    const sid = 提取请求会话编号(req);
-    bus.logHttp(
-      {
+    const sid = readHttpSessionId(req);
+    deps.bus.logHttp({
+      info: {
         method: req.method,
         url: pathname,
         module: 'ch_web_api',
-        reason: 匹配请求理由(req.method, pathname),
+        reason: getHttpReason({ method: req.method, pathname }),
       },
-      sid,
-    );
+      sessionId: sid,
+    });
     done();
   });
 }

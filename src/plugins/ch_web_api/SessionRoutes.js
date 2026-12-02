@@ -1,19 +1,18 @@
 // @ts-check
 /**
- * 积木 AI HTTP 渠道会话与对话路由注册模块：
+ * 积木 AI HTTP 渠道会话与对话路由注册模块（归属 ch_web_api 插件目录）：
  * 提供会话列表、详情、消息流、SSE 实时推流、停止、同步对话与异步对话提交接口。
  */
-import * as recordUtils from './RecordUtils.js';
-import * as webChatHelpers from './WebChatHelpers.js';
+import * as recordUtils from '../../utils/RecordUtils.js';
+import * as chatHelpers from './ChatHelpers.js';
 
 /**
  * 从未知请求体安全读取字符串字段（非字符串或空白返回 undefined）。
- * @param {Record<string, unknown>} body 请求体键值对象。
- * @param {string} key 字段键名。
+ * @param {{ readonly body: Record<string, unknown>, readonly key: string }} input 请求体对象与字段键名。
  * @returns {string | undefined} 非空字符串或 undefined。
  */
-function readOptionalString(body, key) {
-  const value = body[key];
+function readOptionalString(input) {
+  const value = input.body[input.key];
   if (typeof value === 'string' && value.trim().length > 0) return value;
 
   return undefined;
@@ -21,17 +20,16 @@ function readOptionalString(body, key) {
 
 /**
  * 核验请求鉴权状态，未授权时抛带 401 状态码的错误。
- * @param {import('../Bus.ts').Bus} bus 总线门面。
- * @param {import('fastify').FastifyRequest} req Fastify 请求。
+ * @param {{ readonly bus: import('../../Bus.ts').Bus, readonly req: import('fastify').FastifyRequest }} input 总线与请求对象。
  */
-function assertSessionRequestAuthorized(bus, req) {
-  const config = bus.readVal({
+function assertSessionRequestAuthorized(input) {
+  const config = input.bus.readVal({
     from: 'ch_web_api',
     plugin: 'resources',
     key: 'config',
     reason: '读取配置快照校验请求鉴权边界',
   });
-  const auth = webChatHelpers.核验请求鉴权(req, config);
+  const auth = chatHelpers.checkHttpAuth({ req: input.req, config });
   if (!auth.verified) {
     const err = /** @type {Error & { statusCode?: number }} */ (new Error('未授权的远端请求'));
     err.statusCode = 401;
@@ -41,7 +39,7 @@ function assertSessionRequestAuthorized(bus, req) {
 
 /**
  * 构建内存会话兜底快照响应对象（用于刚创建尚未完成首次落库时的瞬间读取）。
- * @param {import('../Types.ts').SessionInstance} memSession 内存会话实例。
+ * @param {import('../../Types.ts').SessionInstance} memSession 内存会话实例。
  * @returns {Record<string, unknown>} 兼容前端 StoredSessionRecord 的字典。
  */
 function buildMemorySessionSnapshot(memSession) {
@@ -89,8 +87,8 @@ function buildMemorySessionSnapshot(memSession) {
  * 建议英文：registerSessionAndChatRoutes
  * @param {{
  *   readonly app: import('fastify').FastifyInstance,
- *   readonly bus: import('../Bus.ts').Bus,
- *   readonly sseHub: import('./WebSseHub.js').WebSseHub,
+ *   readonly bus: import('../../Bus.ts').Bus,
+ *   readonly sseHub: import('./SseHub.js').WebSseHub,
  * }} deps Fastify 实例、总线与 SSE 推送管理器。
  * @returns {void} 无返回值。
  */
@@ -99,9 +97,9 @@ export function 注册会话与对话路由(deps) {
   const bus = deps.bus;
 
   app.get('/api/sessions', async (req) => {
-    assertSessionRequestAuthorized(bus, req);
+    assertSessionRequestAuthorized({ bus, req });
     const queryObj = recordUtils.转为普通对象(req.query);
-    const botId = readOptionalString(queryObj, 'botId');
+    const botId = readOptionalString({ body: queryObj, key: 'botId' });
     let limit = 100;
     const parsedLimit = Number(queryObj.limit);
     if (Number.isInteger(parsedLimit) && parsedLimit > 0) {
@@ -111,7 +109,7 @@ export function 注册会话与对话路由(deps) {
     const storedList = await bus.callFn({
       from: 'ch_web_api',
       plugin: 'sessionStore',
-      fn: '列出最近会话',
+      fn: 'listRecentSessions',
       args: [{ botId, limit }],
       reason: '从 SQLite 读取按 20 位时间 ID 倒序排列的最近会话列表',
     });
@@ -119,9 +117,9 @@ export function 注册会话与对话路由(deps) {
   });
 
   app.get('/api/sessions/:id', async (req, reply) => {
-    assertSessionRequestAuthorized(bus, req);
+    assertSessionRequestAuthorized({ bus, req });
     const paramsObj = recordUtils.转为普通对象(req.params);
-    const sessionId = recordUtils.readStringField(paramsObj, ['id']);
+    const sessionId = recordUtils.readStringField({ record: paramsObj, keys: ['id'] });
     if (sessionId.length === 0) {
       await reply.code(400).send({ ok: false, error: 'sessionId 不能为空' });
       return;
@@ -130,8 +128,8 @@ export function 注册会话与对话路由(deps) {
     const detail = await bus.callFn({
       from: 'ch_web_api',
       plugin: 'sessionStore',
-      fn: '读取会话详情',
-      args: [sessionId],
+      fn: 'getSessionDetail',
+      args: [{ sessionId }],
       reason: '读取单个会话详情及历史消息轨迹',
     });
     const memSession = bus.callFn({
@@ -165,9 +163,9 @@ export function 注册会话与对话路由(deps) {
   });
 
   app.get('/api/sessions/:id/messages', async (req, reply) => {
-    assertSessionRequestAuthorized(bus, req);
+    assertSessionRequestAuthorized({ bus, req });
     const paramsObj = recordUtils.转为普通对象(req.params);
-    const sessionId = recordUtils.readStringField(paramsObj, ['id']);
+    const sessionId = recordUtils.readStringField({ record: paramsObj, keys: ['id'] });
     if (sessionId.length === 0) {
       await reply.code(400).send({ ok: false, error: 'sessionId 不能为空' });
       return;
@@ -176,17 +174,17 @@ export function 注册会话与对话路由(deps) {
     const messages = await bus.callFn({
       from: 'ch_web_api',
       plugin: 'sessionStore',
-      fn: '读取会话消息',
-      args: [sessionId],
+      fn: 'getSessionMessages',
+      args: [{ sessionId }],
       reason: '按时间顺序列出指定会话全部持久化消息',
     });
     await reply.code(200).send({ ok: true, sessionId, messages });
   });
 
   app.get('/api/sessions/:id/events', async (req, reply) => {
-    assertSessionRequestAuthorized(bus, req);
+    assertSessionRequestAuthorized({ bus, req });
     const paramsObj = recordUtils.转为普通对象(req.params);
-    const sessionId = recordUtils.readStringField(paramsObj, ['id']);
+    const sessionId = recordUtils.readStringField({ record: paramsObj, keys: ['id'] });
     if (sessionId.length === 0) {
       await reply.code(400).send({ ok: false, error: 'sessionId 不能为空' });
       return;
@@ -202,8 +200,8 @@ export function 注册会话与对话路由(deps) {
     const stored = await bus.callFn({
       from: 'ch_web_api',
       plugin: 'sessionStore',
-      fn: '读取会话详情',
-      args: [sessionId],
+      fn: 'getSessionDetail',
+      args: [{ sessionId }],
       reason: '订阅 SSE 流前兜底读取持久化会话状态',
     });
     if (memSession === undefined && stored === undefined) {
@@ -243,21 +241,26 @@ export function 注册会话与对话路由(deps) {
       }
     }
 
-    deps.sseHub.attachStream(sessionId, req, reply, {
-      state,
-      steps,
-      reply: replyText,
-      botId,
-      botName,
-      model,
-      kind,
+    deps.sseHub.attachStream({
+      sessionId,
+      req,
+      reply,
+      snapshot: {
+        state,
+        steps,
+        reply: replyText,
+        botId,
+        botName,
+        model,
+        kind,
+      },
     });
   });
 
   app.post('/api/sessions/:id/stop', async (req, reply) => {
-    assertSessionRequestAuthorized(bus, req);
+    assertSessionRequestAuthorized({ bus, req });
     const paramsObj = recordUtils.转为普通对象(req.params);
-    const sessionId = recordUtils.readStringField(paramsObj, ['id']);
+    const sessionId = recordUtils.readStringField({ record: paramsObj, keys: ['id'] });
     const memSession = bus.callFn({
       from: 'ch_web_api',
       plugin: 'sessions',
@@ -278,18 +281,19 @@ export function 注册会话与对话路由(deps) {
   });
 
   app.post('/api/chat', async (req, reply) => {
-    assertSessionRequestAuthorized(bus, req);
+    assertSessionRequestAuthorized({ bus, req });
     const body = recordUtils.转为普通对象(req.body);
-    const messageText = recordUtils.readStringField(body, ['message', 'text']);
+    const messageText = recordUtils.readStringField({ record: body, keys: ['message', 'text'] });
     if (messageText.length === 0) {
       await reply.code(400).send({ ok: false, error: 'message 不能为空' });
       return;
     }
 
-    const prepared = await webChatHelpers.准备对话会话(bus, {
-      sessionId: readOptionalString(body, 'sessionId'),
-      botId: readOptionalString(body, 'botId'),
-      model: readOptionalString(body, 'model'),
+    const prepared = await chatHelpers.准备对话会话({
+      bus,
+      sessionId: readOptionalString({ body, key: 'sessionId' }),
+      botId: readOptionalString({ body, key: 'botId' }),
+      model: readOptionalString({ body, key: 'model' }),
     });
     prepared.session.send(messageText);
     const finalRow = await prepared.session.run();
@@ -310,18 +314,19 @@ export function 注册会话与对话路由(deps) {
   });
 
   app.post('/api/message', async (req, reply) => {
-    assertSessionRequestAuthorized(bus, req);
+    assertSessionRequestAuthorized({ bus, req });
     const body = recordUtils.转为普通对象(req.body);
-    const messageText = recordUtils.readStringField(body, ['text', 'message']);
+    const messageText = recordUtils.readStringField({ record: body, keys: ['text', 'message'] });
     if (messageText.length === 0) {
       await reply.code(400).send({ ok: false, error: 'text 不能为空' });
       return;
     }
 
-    const prepared = await webChatHelpers.准备对话会话(bus, {
-      sessionId: readOptionalString(body, 'sessionId'),
-      botId: readOptionalString(body, 'bot'),
-      model: readOptionalString(body, 'model'),
+    const prepared = await chatHelpers.准备对话会话({
+      bus,
+      sessionId: readOptionalString({ body, key: 'sessionId' }),
+      botId: readOptionalString({ body, key: 'bot' }),
+      model: readOptionalString({ body, key: 'model' }),
     });
     prepared.session.send(messageText);
     const finalRow = await prepared.session.run();
@@ -346,18 +351,19 @@ export function 注册会话与对话路由(deps) {
   });
 
   app.post('/api/message/async', async (req, reply) => {
-    assertSessionRequestAuthorized(bus, req);
+    assertSessionRequestAuthorized({ bus, req });
     const body = recordUtils.转为普通对象(req.body);
-    const messageText = recordUtils.readStringField(body, ['text', 'message']);
+    const messageText = recordUtils.readStringField({ record: body, keys: ['text', 'message'] });
     if (messageText.length === 0) {
       await reply.code(400).send({ ok: false, error: 'text 不能为空' });
       return;
     }
 
-    const prepared = await webChatHelpers.准备对话会话(bus, {
-      sessionId: readOptionalString(body, 'sessionId'),
-      botId: readOptionalString(body, 'bot'),
-      model: readOptionalString(body, 'model'),
+    const prepared = await chatHelpers.准备对话会话({
+      bus,
+      sessionId: readOptionalString({ body, key: 'sessionId' }),
+      botId: readOptionalString({ body, key: 'bot' }),
+      model: readOptionalString({ body, key: 'model' }),
     });
     prepared.session.send(messageText);
 

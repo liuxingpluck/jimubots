@@ -2,39 +2,42 @@
 /**
  * 积木 AI 插件导出与内置插件装配总表（供 Main.js 统一装配，保持单向依赖边界）。
  */
-import * as eventTraceMod from './EventTrace.js';
-import * as modelRunnerMod from './ModelRunner.js';
-import * as sessionStoreMod from './SessionStore.js';
-import * as storeMod from './Store.js';
-import * as webApiMod from './ch_web_api.js';
+import * as eventTraceMod from './event-trace/Index.js';
+import * as modelRunnerMod from './model-runner/Index.js';
+import * as sessionStoreMod from './session-store/Index.js';
+import * as storeMod from './store/Index.js';
+import * as webApiMod from './ch_web_api/Index.js';
 
-export * from './EventTrace.js';
-export * from './ModelRunner.js';
-export * from './SessionStore.js';
-export * from './Store.js';
-export * from './ch_web_api.js';
+export * from './event-trace/Index.js';
+export * from './model-runner/Index.js';
+export * from './session-store/Index.js';
+export * from './store/Index.js';
+export * from './ch_web_api/Index.js';
 
 /**
- * 按依赖顺序统一挂载内置插件（Store / SessionStore / EventTrace / ModelRunner / ch_web_api）及扩展插件。
- * 建议英文：mountBuiltinPlugins
- * @param {import('../Bus.ts').Bus} bus 总线强类型门面实例。
- * @param {import('../Types.ts').CreateAppOptions} options 应用装配可选配置。
+ * 装配内置插件：按依赖顺序统一挂载内置插件（Store / SessionStore / EventTrace / ModelRunner / ch_web_api）及扩展插件。
+ * @param {{
+ *   readonly bus: import('../Bus.ts').Bus,
+ *   readonly options: import('../Types.ts').CreateAppOptions,
+ * }} params 总线强类型门面实例与应用装配可选配置。
  * @returns {Promise<void>} 全部插件挂载与就绪承诺。
  */
-export async function 装配内置插件(bus, options) {
+export async function mountBuiltinPlugins(params) {
+  const bus = params.bus;
+  const options = params.options;
   // 按依赖序装配：存储底座(Store/SessionStore) -> 可选旁听(EventTrace) -> 模型与渠道 -> 外部扩展。
   if (options.enableStore !== false) {
     await bus.mount({
       plugin: storeMod.Store,
       config: { bus, dbPath: options.dbPath },
       manifest: storeMod.Store.manifest,
-      reason: '挂载 SQLite + Drizzle 存储底座服务',
+      reason: '初始化：挂载 bun:sqlite + Drizzle 存储底座服务',
     });
     await bus.mount({
       plugin: sessionStoreMod.SessionStore,
       config: { bus },
       manifest: sessionStoreMod.SessionStore.manifest,
-      reason: '挂载默认会话与消息自动持久化插件',
+      reason: '初始化：挂载默认会话与消息自动持久化插件',
     });
   }
 
@@ -47,7 +50,7 @@ export async function 装配内置插件(bus, options) {
       plugin: eventTraceMod.EventTrace,
       config: { filePath: options.traceFile, silentConsole, onRecord: options.onTraceRecord },
       manifest: eventTraceMod.EventTrace.manifest,
-      reason: '挂载可选独立 JSONL 事件旁听观察器',
+      reason: '初始化：挂载可选独立 JSONL 事件旁听观察器',
     });
   }
 
@@ -55,7 +58,7 @@ export async function 装配内置插件(bus, options) {
     plugin: modelRunnerMod.ModelRunner,
     config: { bus },
     manifest: modelRunnerMod.ModelRunner.manifest,
-    reason: '挂载事件驱动模型运行插件（响应 session/call-model）',
+    reason: '初始化：挂载事件驱动模型运行插件（响应 session/call-model）',
   });
 
   if (options.webApi !== undefined && options.webApi.enabled === true) {
@@ -63,15 +66,15 @@ export async function 装配内置插件(bus, options) {
       plugin: webApiMod.WebApiChannel,
       config: { bus, host: options.webApi.host, port: options.webApi.port },
       manifest: webApiMod.WebApiChannel.manifest,
-      reason: '挂载纯净 HTTP 对话与前端托管渠道插件',
+      reason: '初始化：挂载纯净 HTTP 对话与前端托管渠道插件',
     });
     if (options.webApi.autoListen !== false) {
       await bus.callFn({
         from: 'app',
         plugin: 'webApi',
-        fn: '启动监听',
+        fn: 'startListening',
         args: [],
-        reason: '启动 ch_web_api Fastify HTTP 服务端口监听',
+        reason: '初始化：启动 ch_web_api Fastify HTTP 服务端口监听',
       });
     }
   }

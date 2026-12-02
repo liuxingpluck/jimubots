@@ -1,9 +1,9 @@
 // @ts-check
 /**
- * 积木 AI OpenAI 兼容协议编解码工具集：
+ * 积木 AI OpenAI 兼容协议编解码工具集（归属 model-runner 插件目录）：
  * 负责将内部会话消息与工具定义序列化为 Chat Completions 请求载荷，并将响应解析为 ModelAnswer。
  */
-import * as recordUtils from './RecordUtils.js';
+import * as recordUtils from '../../utils/RecordUtils.js';
 
 /**
  * OpenAI 兼容函数调用内层签名描述。
@@ -47,16 +47,18 @@ import * as recordUtils from './RecordUtils.js';
 /**
  * 将 积木 AI 会话消息列表与系统提示词转换为 OpenAI Chat Completions 消息数组。
  * 关键不变量：序列化 assistant 消息时必须保留 tool_calls，确保多步工具调用上下文合法。
- * @param {readonly string[]} systemPrompts 系统提示词列表。
- * @param {readonly import('../Types.ts').SessionMessage[]} messages 会话历史消息列表。
+ * @param {{
+ *   readonly systemPrompts: readonly string[],
+ *   readonly messages: readonly import('../../Types.ts').SessionMessage[],
+ * }} input 系统提示词列表与会话历史消息列表。
  * @returns {OpenAiMessagePayload[]} 标准 OpenAI messages 请求数组。
  */
-export function buildOpenAiMessages(systemPrompts, messages) {
+export function buildOpenAiMessages(input) {
   /** @type {OpenAiMessagePayload[]} */
   const result = [];
   /** @type {string[]} */
   const cleanPrompts = [];
-  for (const line of systemPrompts) {
+  for (const line of input.systemPrompts) {
     const trimmed = line.trim();
     if (trimmed.length > 0) {
       cleanPrompts.push(trimmed);
@@ -67,7 +69,7 @@ export function buildOpenAiMessages(systemPrompts, messages) {
     result.push({ role: 'system', content: mergedSystem });
   }
 
-  for (const item of messages) {
+  for (const item of input.messages) {
     // 将工具执行结果映射为 OpenAI 协议的 role=tool 消息。
     if (item.role === 'toolResult') {
       let toolCallId = '';
@@ -103,7 +105,7 @@ export function buildOpenAiMessages(systemPrompts, messages) {
 
 /**
  * 将 积木 AI 工具摘要清单转换为 OpenAI function tools 数组。
- * @param {readonly import('../Types.ts').ToolSummary[]} tools 当前会话可见的工具摘要清单。
+ * @param {readonly import('../../Types.ts').ToolSummary[]} tools 当前会话可见的工具摘要清单。
  * @returns {OpenAiToolPayload[]} OpenAI 协议 tools 声明数组。
  */
 export function buildOpenAiTools(tools) {
@@ -130,7 +132,7 @@ export function buildOpenAiTools(tools) {
 /**
  * 解析上游 OpenAI Chat Completions 响应 JSON 为标准 ModelAnswer。
  * @param {unknown} rawJson 上游返回的解析后 JSON 对象。
- * @returns {import('../Types.ts').ModelAnswer} 结构化的文本回复与工具调用清单。
+ * @returns {import('../../Types.ts').ModelAnswer} 结构化的文本回复与工具调用清单。
  */
 export function parseOpenAiResponse(rawJson) {
   const root = recordUtils.转为普通对象(rawJson);
@@ -151,7 +153,7 @@ export function parseOpenAiResponse(rawJson) {
   if (Array.isArray(message.tool_calls)) {
     rawToolCalls = message.tool_calls;
   }
-  /** @type {import('../Types.ts').ToolCall[]} */
+  /** @type {import('../../Types.ts').ToolCall[]} */
   const toolCalls = [];
   for (const rawItem of rawToolCalls) {
     if (typeof rawItem !== 'object' || rawItem === null) {

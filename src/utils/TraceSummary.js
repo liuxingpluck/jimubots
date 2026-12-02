@@ -14,15 +14,18 @@ const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]{6,64}$/u;
 /**
  * 折叠换行并截断过长正文为单行可读预览。
  * 建议英文：clipPreview
- * @param {string} raw 原始文本内容。
- * @param {number} [maxChars] 最大保留字符数。
+ * @param {{ readonly raw: string, readonly maxChars?: number }} input 原始文本与可选最大字符数。
  * @returns {string} 截断后的单行预览文本。
  */
-export function 截断预览文本(raw, maxChars = MAX_PREVIEW_CHARS) {
-  const flat = raw.replace(/\s+/gu, ' ').trim();
-  if (flat.length <= maxChars) return flat;
+export function 截断预览文本(input) {
+  let limit = MAX_PREVIEW_CHARS;
+  if (input.maxChars !== undefined) {
+    limit = input.maxChars;
+  }
+  const flat = input.raw.replace(/\s+/gu, ' ').trim();
+  if (flat.length <= limit) return flat;
 
-  return `${flat.slice(0, maxChars)}…`;
+  return `${flat.slice(0, limit)}…`;
 }
 
 /**
@@ -57,7 +60,7 @@ export function 提取会话编号(source) {
 
   const directRow = 转为对象视图(rec.row);
   if (directRow !== undefined) {
-    const rowId = recordUtils.readStringField(directRow, ['id']);
+    const rowId = recordUtils.readStringField({ record: directRow, keys: ['id'] });
     if (SAFE_SESSION_ID_RE.test(rowId)) return rowId;
   }
 
@@ -65,12 +68,12 @@ export function 提取会话编号(source) {
   if (nestedSession !== undefined) {
     const nestedRow = 转为对象视图(nestedSession.row);
     if (nestedRow !== undefined) {
-      const nestedId = recordUtils.readStringField(nestedRow, ['id']);
+      const nestedId = recordUtils.readStringField({ record: nestedRow, keys: ['id'] });
       if (SAFE_SESSION_ID_RE.test(nestedId)) return nestedId;
     }
   }
 
-  const directSid = recordUtils.readStringField(rec, ['sessionId']);
+  const directSid = recordUtils.readStringField({ record: rec, keys: ['sessionId'] });
   if (SAFE_SESSION_ID_RE.test(directSid)) return directSid;
 
   return '';
@@ -86,7 +89,7 @@ export function 提炼值摘要(value) {
   if (value === undefined) return 'void';
   if (value === null) return 'null';
   if (typeof value === 'boolean' || typeof value === 'number') return String(value);
-  if (typeof value === 'string') return `"${截断预览文本(value)}"`;
+  if (typeof value === 'string') return `"${截断预览文本({ raw: value })}"`;
   if (Array.isArray(value)) return `Array(${String(value.length)})`;
   if (value instanceof AbortSignal) return `AbortSignal(aborted=${String(value.aborted)})`;
 
@@ -95,13 +98,13 @@ export function 提炼值摘要(value) {
 
   const row = 转为对象视图(rec.row);
   if (row !== undefined) {
-    const sid = recordUtils.readStringField(row, ['id']);
-    const state = recordUtils.readStringField(row, ['state']);
+    const sid = recordUtils.readStringField({ record: row, keys: ['id'] });
+    const state = recordUtils.readStringField({ record: row, keys: ['state'] });
     return `session(${sid},${state})`;
   }
   const provider = 转为对象视图(rec.provider);
   if (provider !== undefined && typeof rec.modelId === 'string') {
-    const providerId = recordUtils.readStringField(provider, ['id']);
+    const providerId = recordUtils.readStringField({ record: provider, keys: ['id'] });
     return `${providerId}/${rec.modelId}`;
   }
   const providersMap = 转为对象视图(rec.providers);
@@ -110,11 +113,11 @@ export function 提炼值摘要(value) {
     return `Config(providers=${String(pCount)},bots=${String(rec.bots.length)})`;
   }
   if (typeof rec.systemPrompt === 'string' && typeof rec.model === 'string') {
-    const botLabel = recordUtils.readStringField(rec, ['id', 'name']);
+    const botLabel = recordUtils.readStringField({ record: rec, keys: ['id', 'name'] });
     return `bot(${botLabel},${rec.model})`;
   }
   if (typeof rec.text === 'string' && typeof rec.isError === 'boolean') {
-    const outcomePreview = 截断预览文本(rec.text, 28);
+    const outcomePreview = 截断预览文本({ raw: rec.text, maxChars: 28 });
     return `outcome(err=${String(rec.isError)},"${outcomePreview}")`;
   }
   const callArgs = 转为对象视图(rec.arguments);
@@ -145,12 +148,13 @@ export function 提炼入参摘要(args) {
 /**
  * 提取模型请求与工具载荷里的关键状态字段（拆分长函数，保持浅层嵌套）。
  * 建议英文：summarizeModelAndToolPayload
- * @param {Record<string, unknown>} firstRec 事件载荷首参视图。
- * @param {string[]} parts 已收集的摘要片段。
+ * @param {{ readonly firstRec: Record<string, unknown>, readonly parts: string[] }} input 载荷首参视图与片段数组。
  * @returns {string} 空格分隔的完整摘要。
  */
-function 提炼模型与工具载荷摘要(firstRec, parts) {
-  const model = recordUtils.readStringField(firstRec, ['model']);
+function 提炼模型与工具载荷摘要(input) {
+  const firstRec = input.firstRec;
+  const parts = input.parts;
+  const model = recordUtils.readStringField({ record: firstRec, keys: ['model'] });
   if (model.length > 0) {
     parts.push(`model=${model}`);
   }
@@ -160,7 +164,7 @@ function 提炼模型与工具载荷摘要(firstRec, parts) {
 
   const answerRec = 转为对象视图(firstRec.answer);
   if (answerRec !== undefined) {
-    const reply = 截断预览文本(recordUtils.readStringField(answerRec, ['text']));
+    const reply = 截断预览文本({ raw: recordUtils.readStringField({ record: answerRec, keys: ['text'] }) });
     let toolCount = 0;
     if (Array.isArray(answerRec.toolCalls)) {
       toolCount = answerRec.toolCalls.length;
@@ -175,7 +179,7 @@ function 提炼模型与工具载荷摘要(firstRec, parts) {
 
   const callRec = 转为对象视图(firstRec.call);
   if (callRec !== undefined) {
-    const toolName = recordUtils.readStringField(callRec, ['name']);
+    const toolName = recordUtils.readStringField({ record: callRec, keys: ['name'] });
     if (toolName.length > 0) {
       parts.push(`tool=${toolName}`);
     }
@@ -184,9 +188,9 @@ function 提炼模型与工具载荷摘要(firstRec, parts) {
   if (outcomeRec !== undefined && typeof outcomeRec.isError === 'boolean') {
     parts.push(`error=${String(outcomeRec.isError)}`);
   }
-  const stopReason = recordUtils.readStringField(firstRec, ['stop']);
+  const stopReason = recordUtils.readStringField({ record: firstRec, keys: ['stop'] });
   if (stopReason.length > 0) {
-    parts.push(`stop="${截断预览文本(stopReason, 24)}"`);
+    parts.push(`stop="${截断预览文本({ raw: stopReason, maxChars: 24 })}"`);
   }
   return parts.join(' ');
 }
@@ -194,11 +198,12 @@ function 提炼模型与工具载荷摘要(firstRec, parts) {
 /**
  * 将不同业务事件的参数列表提炼为一行简明键值对摘要（纯只读，绝不修改载荷）。
  * 建议英文：summarizeEventArgs
- * @param {string} eventName 标准 `<模块>/<事件>` 名称。
- * @param {readonly unknown[]} args 事件参数列表。
+ * @param {{ readonly eventName: string, readonly args: readonly unknown[] }} input 事件名称与参数列表。
  * @returns {string} 空格分隔的摘要片段。
  */
-export function 提炼事件摘要(eventName, args) {
+export function 提炼事件摘要(input) {
+  const eventName = input.eventName;
+  const args = input.args;
   /** @type {string[]} */
   const parts = [];
   const firstArg = args[0];
@@ -236,9 +241,9 @@ export function 提炼事件摘要(eventName, args) {
     const row = 转为对象视图(sessionView.row);
     let nextState = '';
     if (row !== undefined) {
-      nextState = recordUtils.readStringField(row, ['state']);
+      nextState = recordUtils.readStringField({ record: row, keys: ['state'] });
     }
-    let prevState = recordUtils.readStringField(firstRec, ['prevState']);
+    let prevState = recordUtils.readStringField({ record: firstRec, keys: ['prevState'] });
     if (typeof secondArg === 'string') {
       prevState = secondArg;
     }
@@ -254,8 +259,8 @@ export function 提炼事件摘要(eventName, args) {
     let role = '';
     let text = '';
     if (msg !== undefined) {
-      role = recordUtils.readStringField(msg, ['role']);
-      text = 截断预览文本(recordUtils.readStringField(msg, ['text']));
+      role = recordUtils.readStringField({ record: msg, keys: ['role'] });
+      text = 截断预览文本({ raw: recordUtils.readStringField({ record: msg, keys: ['text'] }) });
     }
     parts.push(`role=${role}`);
     if (text.length > 0) {
@@ -264,5 +269,5 @@ export function 提炼事件摘要(eventName, args) {
     return parts.join(' ');
   }
 
-  return 提炼模型与工具载荷摘要(firstRec, parts);
+  return 提炼模型与工具载荷摘要({ firstRec, parts });
 }

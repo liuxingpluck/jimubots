@@ -1,11 +1,11 @@
 // @ts-check
 /**
- * 积木 AI HTTP 渠道系统与配置路由注册模块：
- * 负责 /api/health、/api/auth/*、/api/bots 与 /api/settings/*（会话与对话路由见 WebSessionRoutes.js）。
+ * 积木 AI HTTP 渠道系统与配置路由注册模块（归属 ch_web_api 插件目录）：
+ * 负责 /api/health、/api/auth/*、/api/bots 与 /api/settings/*（会话与对话路由见 SessionRoutes.js）。
  */
 import * as path from 'node:path';
-import * as recordUtils from './RecordUtils.js';
-import * as webChatHelpers from './WebChatHelpers.js';
+import * as recordUtils from '../../utils/RecordUtils.js';
+import * as chatHelpers from './ChatHelpers.js';
 
 /**
  * 构造精简前端所需的模块与能力开关矩阵（先露出 Bots 对话、设置、主题、刷新与交互式引导）。
@@ -36,18 +36,17 @@ function 构造前端能力开关() {
 
 /**
  * 核验请求鉴权状态，未授权时抛带 401 状态码的错误。
- * @param {import('../Bus.ts').Bus} bus 总线门面。
- * @param {import('fastify').FastifyRequest} req Fastify 请求。
+ * @param {{ readonly bus: import('../../Bus.ts').Bus, readonly req: import('fastify').FastifyRequest }} input 总线与请求对象。
  * @returns {void} 无返回值，鉴权失败时直接抛出 401 异常。
  */
-function assertAuthorized(bus, req) {
-  const config = bus.readVal({
+function assertAuthorized(input) {
+  const config = input.bus.readVal({
     from: 'ch_web_api',
     plugin: 'resources',
     key: 'config',
     reason: '读取配置快照校验请求鉴权边界',
   });
-  const auth = webChatHelpers.核验请求鉴权(req, config);
+  const auth = chatHelpers.checkHttpAuth({ req: input.req, config });
   // 远端请求未携带合法 Bearer token 时立即抛出 401 终止后续路由处理。
   if (!auth.verified) {
     const err = /** @type {Error & { statusCode?: number }} */ (new Error('未授权的远端请求'));
@@ -61,7 +60,7 @@ function assertAuthorized(bus, req) {
  * 建议英文：registerSystemAndConfigRoutes
  * @param {{
  *   readonly app: import('fastify').FastifyInstance,
- *   readonly bus: import('../Bus.ts').Bus,
+ *   readonly bus: import('../../Bus.ts').Bus,
  *   readonly getPort: () => number,
  *   readonly appVersion: string,
  * }} deps Fastify 实例与总线依赖。
@@ -121,7 +120,7 @@ export function 注册系统与配置路由(deps) {
       key: 'config',
       reason: '探测当前请求登录态与身份',
     });
-    const auth = webChatHelpers.核验请求鉴权(req, config);
+    const auth = chatHelpers.checkHttpAuth({ req, config });
     if (!auth.verified) {
       await reply.code(401).send({ ok: false, authenticated: false, error: 'unauthorized' });
       return;
@@ -143,11 +142,11 @@ export function 注册系统与配置路由(deps) {
   });
 
   app.get('/api/auth/preferences', async (req) => {
-    assertAuthorized(bus, req);
+    assertAuthorized({ bus, req });
     const row = bus.callFn({
       from: 'ch_web_api',
       plugin: 'store',
-      fn: '查询单行',
+      fn: 'queryOne',
       args: [{ sql: 'SELECT value_json FROM web_preferences WHERE pref_key = ?', params: ['default'] }],
       reason: '读取界面引导完成进度偏好',
     });
@@ -163,13 +162,13 @@ export function 注册系统与配置路由(deps) {
   });
 
   app.patch('/api/auth/preferences', async (req) => {
-    assertAuthorized(bus, req);
+    assertAuthorized({ bus, req });
     const body = recordUtils.转为普通对象(req.body);
     const patchPrefs = recordUtils.转为普通对象(body.preferences);
     const existingRow = bus.callFn({
       from: 'ch_web_api',
       plugin: 'store',
-      fn: '查询单行',
+      fn: 'queryOne',
       args: [{ sql: 'SELECT value_json FROM web_preferences WHERE pref_key = ?', params: ['default'] }],
       reason: '增量合并前端引导进度偏好前读取现有记录',
     });
@@ -189,7 +188,7 @@ export function 注册系统与配置路由(deps) {
     bus.callFn({
       from: 'ch_web_api',
       plugin: 'store',
-      fn: '执行语句',
+      fn: 'runSql',
       args: [{ sql: upsertSql, params: ['default', JSON.stringify(merged), Date.now()] }],
       reason: '持久化前端引导与界面偏好至 SQLite',
     });
@@ -197,7 +196,7 @@ export function 注册系统与配置路由(deps) {
   });
 
   app.get('/api/bots', async (req) => {
-    assertAuthorized(bus, req);
+    assertAuthorized({ bus, req });
     const config = bus.readVal({
       from: 'ch_web_api',
       plugin: 'resources',
@@ -213,18 +212,18 @@ export function 注册系统与配置路由(deps) {
   });
 
   app.get('/api/settings', async (req) => {
-    assertAuthorized(bus, req);
+    assertAuthorized({ bus, req });
     const config = bus.readVal({
       from: 'ch_web_api',
       plugin: 'resources',
       key: 'config',
       reason: '读取配置快照并脱敏返还给设置面板',
     });
-    return { ok: true, settings: webChatHelpers.脱敏配置对象(config.raw) };
+    return { ok: true, settings: chatHelpers.脱敏配置对象({ value: config.raw }) };
   });
 
   app.post('/api/settings/reload', async (req) => {
-    assertAuthorized(bus, req);
+    assertAuthorized({ bus, req });
     const nextConfig = bus.callFn({
       from: 'ch_web_api',
       plugin: 'resources',
@@ -236,7 +235,7 @@ export function 注册系统与配置路由(deps) {
       ok: true,
       reloaded: true,
       written: false,
-      settings: webChatHelpers.脱敏配置对象(nextConfig.raw),
+      settings: chatHelpers.脱敏配置对象({ value: nextConfig.raw }),
     };
   });
 }

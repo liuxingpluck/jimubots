@@ -63,7 +63,7 @@ export class Bus {
     this.onLog = options.onLog;
 
     // 委托纯辅助函数推导总日志与切片日志路径，启用写盘时预先建好 logs 根目录。
-    const paths = traceFormat.解析总线日志路径(options, DEFAULT_DATA_DIR);
+    const paths = traceFormat.解析总线日志路径({ options, defaultDataDir: DEFAULT_DATA_DIR });
     if (paths.resolvedDir.length > 0) {
       fs.mkdirSync(paths.resolvedDir, { recursive: true });
     }
@@ -74,14 +74,13 @@ export class Bus {
   /**
    * 在指定会话上下文内执行回调，使异步调用链内所有 Bus 日志自动归属对应会话切片日志文件。
    * @template T
-   * @param sessionId 当前活跃会话编号。
-   * @param fn 待执行的同步或异步回调函数。
+   * @param params 包含会话编号与待执行回调的单对象参数。
    * @returns 回调返回值。
    */
-  runWithSession<T>(sessionId: string, fn: () => T): T {
-    if (!SAFE_SESSION_ID_RE.test(sessionId)) return fn();
+  runWithSession<T>(params: { readonly sessionId: string; readonly fn: () => T }): T {
+    if (!SAFE_SESSION_ID_RE.test(params.sessionId)) return params.fn();
 
-    return this.sessionStorage.run(sessionId, fn);
+    return this.sessionStorage.run(params.sessionId, params.fn);
   }
 
   /**
@@ -103,7 +102,7 @@ export class Bus {
    * @returns 插件挂载与状态登记完成承诺。
    */
   async mount<TConfig = undefined>(params: MountParams<TConfig>): Promise<void> {
-    const location = traceFormat.抓取调用位置(new Error().stack, APP_DIR);
+    const location = traceFormat.抓取调用位置({ stackText: new Error().stack, rootDir: APP_DIR });
     const startMs = performance.now();
     /**
      * 挂载结束时统一登记模块清单与插件状态，并输出 [MOUNT] 竖线日志。
@@ -124,14 +123,17 @@ export class Bus {
         resources.recordPluginStatus({ name: params.manifest.name, state, error: errorText });
       }
       const ms = traceFormat.formatElapsedMs(startMs);
-      const line = traceFormat.formatBusLine('MOUNT', {
-        module: params.manifest.name,
-        reason: params.reason,
-        location,
-        durationMs: ms,
-        error: errMsg,
+      const line = traceFormat.formatBusLine({
+        kind: 'MOUNT',
+        info: {
+          module: params.manifest.name,
+          reason: params.reason,
+          location,
+          durationMs: ms,
+          error: errMsg,
+        },
       });
-      this.writeLog(line, '');
+      this.writeLog({ line, sessionId: '' });
     };
 
     try {
@@ -153,21 +155,27 @@ export class Bus {
   callFn<P extends ServiceKey, K extends ServiceFnKey<P>>(
     params: CallFnParams<P, K>,
   ): ReturnType<ServiceMethod<P, K>> {
-    const location = traceFormat.抓取调用位置(new Error().stack, APP_DIR);
-    this.assertExportAllowed(params.plugin, params.fn, 'method', params.from, params.reason);
-    const serviceObj = this.getServiceObject(params.plugin, params.from);
+    const location = traceFormat.抓取调用位置({ stackText: new Error().stack, rootDir: APP_DIR });
+    this.assertExportAllowed({
+      serviceKey: params.plugin,
+      memberName: params.fn,
+      expectedKind: 'method',
+      from: params.from,
+      reason: params.reason,
+    });
+    const serviceObj = this.getServiceObject({ serviceKey: params.plugin, from: params.from });
     const fnRef = serviceObj[params.fn];
     if (typeof fnRef !== 'function') {
       throw new Error(`[Bus] 成员 ${params.plugin}.${params.fn} 不是可执行方法`);
     }
 
-    const activeSid = this.resolveCallSessionId(params.plugin, params.args);
+    const activeSid = this.resolveCallSessionId({ plugin: params.plugin, args: params.args });
     const argsSummary = traceSummary.提炼入参摘要(params.args);
     const startMs = performance.now();
     const typedFn = fnRef as (...args: readonly unknown[]) => unknown;
-    return recordUtils.观察执行结果(
-      () => Reflect.apply(typedFn, serviceObj, params.args),
-      (result, error) => {
+    return recordUtils.观察执行结果({
+      runner: () => Reflect.apply(typedFn, serviceObj, params.args),
+      onDone: (result, error) => {
         let out = '';
         if (error === undefined) {
           out = traceSummary.提炼值摘要(result);
@@ -178,20 +186,23 @@ export class Bus {
           targetSid = traceSummary.提取会话编号(result);
         }
         const ms = traceFormat.formatElapsedMs(startMs);
-        const line = traceFormat.formatBusLine('CALL', {
-          from: params.from,
-          plugin: params.plugin,
-          fn: params.fn,
-          reason: params.reason,
-          location,
-          argsSummary,
-          outSummary: out,
-          durationMs: ms,
-          error,
+        const line = traceFormat.formatBusLine({
+          kind: 'CALL',
+          info: {
+            from: params.from,
+            plugin: params.plugin,
+            fn: params.fn,
+            reason: params.reason,
+            location,
+            argsSummary,
+            outSummary: out,
+            durationMs: ms,
+            error,
+          },
         });
-        this.writeLog(line, targetSid);
+        this.writeLog({ line, sessionId: targetSid });
       },
-    ) as ReturnType<ServiceMethod<P, K>>;
+    }) as ReturnType<ServiceMethod<P, K>>;
   }
 
   /**
@@ -201,19 +212,28 @@ export class Bus {
    * @returns 目标服务只读属性值。
    */
   readVal<P extends ServiceKey, K extends ServiceValKey<P>>(params: ReadValParams<P, K>): BusServiceMap[P][K] {
-    const location = traceFormat.抓取调用位置(new Error().stack, APP_DIR);
-    this.assertExportAllowed(params.plugin, params.key, 'readonly', params.from, params.reason);
-    const serviceObj = this.getServiceObject(params.plugin, params.from);
-    const value = serviceObj[params.key] as BusServiceMap[P][K];
-    const line = traceFormat.formatBusLine('READ', {
+    const location = traceFormat.抓取调用位置({ stackText: new Error().stack, rootDir: APP_DIR });
+    this.assertExportAllowed({
+      serviceKey: params.plugin,
+      memberName: params.key,
+      expectedKind: 'readonly',
       from: params.from,
-      plugin: params.plugin,
-      key: params.key,
       reason: params.reason,
-      location,
-      valSummary: traceSummary.提炼值摘要(value),
     });
-    this.writeLog(line, this.getCurrentSessionId());
+    const serviceObj = this.getServiceObject({ serviceKey: params.plugin, from: params.from });
+    const value = serviceObj[params.key] as BusServiceMap[P][K];
+    const line = traceFormat.formatBusLine({
+      kind: 'READ',
+      info: {
+        from: params.from,
+        plugin: params.plugin,
+        key: params.key,
+        reason: params.reason,
+        location,
+        valSummary: traceSummary.提炼值摘要(value),
+      },
+    });
+    this.writeLog({ line, sessionId: this.getCurrentSessionId() });
     return value;
   }
 
@@ -244,23 +264,26 @@ export class Bus {
    * @returns emit 无返回；serial 返回 Promise<void>；first 返回 Promise<boolean>。
    */
   emit(params: EmitParams<BusEventName, EventDispatchMode>): void | Promise<void> | Promise<boolean> {
-    const location = traceFormat.抓取调用位置(new Error().stack, APP_DIR);
-    this.assertEmitDeclared(params.from, params.event, params.mode);
+    const location = traceFormat.抓取调用位置({ stackText: new Error().stack, rootDir: APP_DIR });
+    this.assertEmitDeclared({ moduleName: params.from, eventName: params.event, mode: params.mode });
     let targetSid = this.getCurrentSessionId();
     if (targetSid.length === 0) {
       targetSid = traceSummary.提取会话编号(params.payload);
     }
 
-    const payloadSummary = traceSummary.提炼事件摘要(params.event, [params.payload]);
-    const line = traceFormat.formatBusLine('EMIT', {
-      from: params.from,
-      event: params.event,
-      mode: params.mode,
-      reason: params.reason,
-      location,
-      payloadSummary,
+    const payloadSummary = traceSummary.提炼事件摘要({ eventName: params.event, args: [params.payload] });
+    const line = traceFormat.formatBusLine({
+      kind: 'EMIT',
+      info: {
+        from: params.from,
+        event: params.event,
+        mode: params.mode,
+        reason: params.reason,
+        location,
+        payloadSummary,
+      },
     });
-    this.writeLog(line, targetSid);
+    this.writeLog({ line, sessionId: targetSid });
 
     if (params.mode === 'emit') {
       this.ctx.emit(params.event as never, params.payload as never);
@@ -270,7 +293,7 @@ export class Bus {
       return this.ctx.serial(params.event as never, params.payload as never);
     }
 
-    return this.dispatchFirst(params.event, params.payload);
+    return this.dispatchFirst({ event: params.event, payload: params.payload });
   }
 
   /**
@@ -280,7 +303,7 @@ export class Bus {
    * @returns 取消监听的清理函数。
    */
   on<E extends BusEventName>(params: OnParams<E>): () => boolean {
-    const location = traceFormat.抓取调用位置(new Error().stack, APP_DIR);
+    const location = traceFormat.抓取调用位置({ stackText: new Error().stack, rootDir: APP_DIR });
     const resources = this.getResourcesService();
     if (resources !== undefined) {
       resources.recordEventBinding({
@@ -301,21 +324,30 @@ export class Bus {
        * @returns 原监听函数返回值（用于透传 first 短路信号）。
        */
       const invokeHandler = (): BusEventMap[E]['result'] => {
-        return this.runWithSession(sid, () => params.handler(payload as BusEventMap[E]['payload']));
+        return this.runWithSession({
+          sessionId: sid,
+          fn: () => params.handler(payload as BusEventMap[E]['payload']),
+        });
       };
       // 用观察包装记录 [HANDLE] 耗时并原样透传返回值，绝不干扰 first 语义短路判断。
-      return recordUtils.观察执行结果(invokeHandler, (result, error) => {
-        const ms = traceFormat.formatElapsedMs(startMs);
-        const line = traceFormat.formatBusLine('HANDLE', {
-          module: params.module,
-          handlerName: params.handlerName,
-          reason: params.reason,
-          location,
-          durationMs: ms,
-          result,
-          error,
-        });
-        this.writeLog(line, sid);
+      return recordUtils.观察执行结果({
+        runner: invokeHandler,
+        onDone: (result, error) => {
+          const ms = traceFormat.formatElapsedMs(startMs);
+          const line = traceFormat.formatBusLine({
+            kind: 'HANDLE',
+            info: {
+              module: params.module,
+              handlerName: params.handlerName,
+              reason: params.reason,
+              location,
+              durationMs: ms,
+              result,
+              error,
+            },
+          });
+          this.writeLog({ line, sessionId: sid });
+        },
       });
     });
   }
@@ -323,12 +355,11 @@ export class Bus {
   /**
    * 以 first 语义派发事件：首个监听者返回真值即收口返回 true，否则返回 false。
    * @private
-   * @param event 标准事件名称。
-   * @param payload 事件载荷对象。
+   * @param params 标准事件名称与事件载荷对象。
    * @returns 任意监听者收口返回 true，否则返回 false。
    */
-  private async dispatchFirst(event: BusEventName, payload: unknown): Promise<boolean> {
-    const result: unknown = await this.ctx.serial(event as never, payload as never);
+  private async dispatchFirst(params: { readonly event: BusEventName; readonly payload: unknown }): Promise<boolean> {
+    const result: unknown = await this.ctx.serial(params.event as never, params.payload as never);
     return result !== undefined && result !== false;
   }
 
@@ -347,18 +378,17 @@ export class Bus {
   /**
    * 从跨模块方法调用上下文与实参列表提取归属会话编号。
    * @private
-   * @param plugin 目标服务键名。
-   * @param args 方法实参列表。
+   * @param params 目标服务键名与方法实参列表。
    * @returns 会话编号或空串。
    */
-  private resolveCallSessionId(plugin: ServiceKey, args: readonly unknown[]): string {
+  private resolveCallSessionId(params: { readonly plugin: ServiceKey; readonly args: readonly unknown[] }): string {
     const activeSid = this.getCurrentSessionId();
     if (activeSid.length > 0) return activeSid;
 
-    for (const arg of args) {
+    for (const arg of params.args) {
       if (typeof arg === 'string') {
         // 仅对 sessions/sessionStore 的首参字符串按会话 ID 匹配，防文件路径误匹配。
-        if (plugin === 'sessions' || plugin === 'sessionStore') {
+        if (params.plugin === 'sessions' || params.plugin === 'sessionStore') {
           const directSid = traceSummary.提取会话编号(arg);
           if (directSid.length > 0) return directSid;
         }
@@ -385,14 +415,13 @@ export class Bus {
   /**
    * 读取并校验目标服务实例已挂载到 Cordis 上下文。
    * @private
-   * @param serviceKey 目标服务键名。
-   * @param from 调用源模块名。
+   * @param params 目标服务键名与调用源模块名。
    * @returns 服务对象记录。
    */
-  private getServiceObject(serviceKey: string, from: string): Record<string, unknown> {
-    const serviceObj = (this.ctx as unknown as Record<string, unknown>)[serviceKey];
+  private getServiceObject(params: { readonly serviceKey: string; readonly from: string }): Record<string, unknown> {
+    const serviceObj = (this.ctx as unknown as Record<string, unknown>)[params.serviceKey];
     if (typeof serviceObj !== 'object' || serviceObj === null) {
-      throw new Error(`[Bus] 目标服务 "${serviceKey}" 尚未挂载（调用方：${from}）`);
+      throw new Error(`[Bus] 目标服务 "${params.serviceKey}" 尚未挂载（调用方：${params.from}）`);
     }
     return serviceObj as Record<string, unknown>;
   }
@@ -400,98 +429,96 @@ export class Bus {
   /**
    * 运行时对照 manifest.exports 校验跨模块调用或只读读取是否合法，未声明直接抛错。
    * @private
-   * @param serviceKey 目标服务键名。
-   * @param memberName 目标成员名。
-   * @param expectedKind 期望访问类别（method / readonly）。
-   * @param from 发起方模块名。
-   * @param reason 调用理由。
+   * @param params 服务键名、成员名、期望访问类别、发起模块与理由。
    */
-  private assertExportAllowed(
-    serviceKey: string,
-    memberName: string,
-    expectedKind: ServiceExportSpec['kind'],
-    from: string,
-    reason: string,
-  ): void {
-    const manifest = this.findManifest(serviceKey, true);
+  private assertExportAllowed(params: {
+    readonly serviceKey: string;                         /** 目标服务键名 */
+    readonly memberName: string;                         /** 目标成员名 */
+    readonly expectedKind: ServiceExportSpec['kind'];    /** 期望访问类别 */
+    readonly from: string;                               /** 发起调用的源模块 */
+    readonly reason: string;                             /** 业务调用理由 */
+  }): void {
+    const manifest = this.findManifest({ key: params.serviceKey, byService: true });
     if (manifest === undefined) {
-      throw new Error(`[Bus] 拒绝访问未登记服务 "${serviceKey}"（调用方：${from}）`);
+      throw new Error(`[Bus] 拒绝访问未登记服务 "${params.serviceKey}"（调用方：${params.from}）`);
     }
-    const spec = manifest.exports.find((item) => item.name === memberName);
+    const spec = manifest.exports.find((item) => item.name === params.memberName);
     if (spec === undefined) {
-      throw new Error(`[Bus] 拒绝访问未导出成员 ${serviceKey}.${memberName}（调用方：${from}，理由：${reason}）`);
+      const target = `${params.serviceKey}.${params.memberName}`;
+      throw new Error(`[Bus] 拒绝访问未导出成员 ${target}（调用方：${params.from}，理由：${params.reason}）`);
     }
-    if (spec.kind !== expectedKind) {
-      throw new Error(`[Bus] 成员 ${serviceKey}.${memberName} 类别为 ${spec.kind}，禁止按 ${expectedKind} 方式访问`);
+    if (spec.kind !== params.expectedKind) {
+      const target = `${params.serviceKey}.${params.memberName}`;
+      throw new Error(`[Bus] 成员 ${target} 类别为 ${spec.kind}，禁止按 ${params.expectedKind} 方式访问`);
     }
   }
 
   /**
    * 运行时对照 manifest.emits 校验事件发出是否合法且投递语义一致。
    * @private
-   * @param moduleName 发出模块名称。
-   * @param eventName 标准事件名。
-   * @param mode 投递语义。
+   * @param params 发出模块名称、标准事件名与投递语义。
    */
-  private assertEmitDeclared(moduleName: string, eventName: string, mode: EventDispatchMode): void {
-    const manifest = this.findManifest(moduleName, false);
+  private assertEmitDeclared(params: {
+    readonly moduleName: string;         /** 发出事件的模块名称 */
+    readonly eventName: string;          /** 标准事件名称 */
+    readonly mode: EventDispatchMode;    /** 事件投递语义 */
+  }): void {
+    const manifest = this.findManifest({ key: params.moduleName, byService: false });
     if (manifest === undefined) {
-      throw new Error(`[Bus] 拒绝发出事件：模块 "${moduleName}" 未登记 manifest`);
+      throw new Error(`[Bus] 拒绝发出事件：模块 "${params.moduleName}" 未登记 manifest`);
     }
-    const emitSpec = manifest.emits.find((item) => item.event === eventName);
+    const emitSpec = manifest.emits.find((item) => item.event === params.eventName);
     if (emitSpec === undefined) {
-      throw new Error(`[Bus] 拒绝发出未声明事件：${moduleName} 未声明 "${eventName}"`);
+      throw new Error(`[Bus] 拒绝发出未声明事件：${params.moduleName} 未声明 "${params.eventName}"`);
     }
-    if (emitSpec.mode !== mode) {
-      throw new Error(`[Bus] 事件语义不匹配：${eventName} 应为 ${emitSpec.mode}`);
+    if (emitSpec.mode !== params.mode) {
+      throw new Error(`[Bus] 事件语义不匹配：${params.eventName} 应为 ${emitSpec.mode}`);
     }
   }
 
   /**
    * 按服务键名或模块名查找清单（优先本地索引，回落 Resources 清单表）。
    * @private
-   * @param key 服务键名或模块名。
-   * @param byService 为 true 按 serviceKey 匹配，否则按 module name 匹配。
+   * @param params 查找键名与匹配维度开关。
    * @returns 命中的 ModuleManifest 或 undefined。
    */
-  private findManifest(key: string, byService: boolean): ModuleManifest | undefined {
+  private findManifest(params: { readonly key: string; readonly byService: boolean }): ModuleManifest | undefined {
     const local = [...this.manifestsByName.values()];
-    if (byService) {
-      const localMatch = local.find((item) => item.serviceKey === key);
+    if (params.byService) {
+      const localMatch = local.find((item) => item.serviceKey === params.key);
       if (localMatch !== undefined) return localMatch;
 
       const resources = this.getResourcesService();
       if (resources === undefined) return undefined;
 
       const remoteList = resources.listModuleManifests();
-      return remoteList.find((item) => item.serviceKey === key);
+      return remoteList.find((item) => item.serviceKey === params.key);
     }
 
-    const directMatch = this.manifestsByName.get(key);
+    const directMatch = this.manifestsByName.get(params.key);
     if (directMatch !== undefined) return directMatch;
 
     const resources = this.getResourcesService();
     if (resources === undefined) return undefined;
 
     const remoteList = resources.listModuleManifests();
-    return remoteList.find((item) => item.name === key);
+    return remoteList.find((item) => item.name === params.key);
   }
 
   /**
    * 向终端、测试观察回调及指定日志路径写入一行文本。
    * @private
-   * @param line 已格式化的单行日志文本。
-   * @param targetFile 目标落盘文件绝对路径（为空则跳过写盘）。
+   * @param params 已格式化的单行日志与目标落盘文件绝对路径。
    */
-  private emitLineToOutputs(line: string, targetFile: string): void {
+  private emitLineToOutputs(params: { readonly line: string; readonly targetFile: string }): void {
     if (this.consoleLog) {
-      console.log(line);
+      console.log(params.line);
     }
-    if (targetFile.length > 0) {
-      fs.appendFileSync(targetFile, `${line}\n`, 'utf8');
+    if (params.targetFile.length > 0) {
+      fs.appendFileSync(params.targetFile, `${params.line}\n`, 'utf8');
     }
     if (this.onLog !== undefined) {
-      this.onLog(line);
+      this.onLog(params.line);
     }
   }
 
@@ -504,8 +531,11 @@ export class Bus {
     if (this.announcedSessions.has(sessionId)) return;
 
     this.announcedSessions.add(sessionId);
-    const pointerLine = traceFormat.格式化会话指针行(sessionId, `logs/sessions/${sessionId}.log`);
-    this.emitLineToOutputs(pointerLine, this.logFilePath);
+    const pointerLine = traceFormat.格式化会话指针行({
+      sessionId,
+      relativeLogPath: `logs/sessions/${sessionId}.log`,
+    });
+    this.emitLineToOutputs({ line: pointerLine, targetFile: this.logFilePath });
   }
 
   /**
@@ -518,40 +548,45 @@ export class Bus {
 
   /**
    * 输出渠道 HTTP 入口竖线记录（归属会话时写入切片日志，否则写入总日志）。
-   * @param info 含 method / url / module / reason 的日志字段集合。
-   * @param sessionId 可选关联会话编号。
+   * @param params 包含 HTTP 信息字典与可选关联会话编号。
    */
-  logHttp(info: Record<string, unknown>, sessionId?: string): void {
+  logHttp(params: { readonly info: Record<string, unknown>; readonly sessionId?: string }): void {
     let targetSid = '';
-    if (sessionId !== undefined && SAFE_SESSION_ID_RE.test(sessionId)) { targetSid = sessionId; }
-    if (targetSid.length === 0) { targetSid = this.getCurrentSessionId(); }
-    this.writeLog(traceFormat.formatBusLine('HTTP', info), targetSid);
+    if (params.sessionId !== undefined && SAFE_SESSION_ID_RE.test(params.sessionId)) {
+      targetSid = params.sessionId;
+    }
+    if (targetSid.length === 0) {
+      targetSid = this.getCurrentSessionId();
+    }
+    this.writeLog({
+      line: traceFormat.formatBusLine({ kind: 'HTTP', info: params.info }),
+      sessionId: targetSid,
+    });
   }
 
   /**
    * 按两级日志路由输出总线竖线日志：有会话编号归入切片文件，全局调用归入每日总日志。
    * @private
-   * @param line 已格式化的单行日志。
-   * @param sessionId 关联会话编号（无会话归属传空串）。
+   * @param params 单行日志文本与关联会话编号。
    */
-  private writeLog(line: string, sessionId: string): void {
+  private writeLog(params: { readonly line: string; readonly sessionId: string }): void {
     if (!this.enableLog || this.silentStorage.getStore() === true) return;
 
     // 有归属会话时：总日志仅打一次 [SESSION] 指针行，细节全量路由到单会话切片文件。
-    if (sessionId.length > 0) {
-      this.announceSessionPointer(sessionId);
+    if (params.sessionId.length > 0) {
+      this.announceSessionPointer(params.sessionId);
       let sessionLogFile = '';
       if (this.sessionsLogDirPath.length > 0) {
         if (!this.sessionsDirReady) {
           fs.mkdirSync(this.sessionsLogDirPath, { recursive: true });
           this.sessionsDirReady = true;
         }
-        sessionLogFile = this.getSessionLogPath(sessionId);
+        sessionLogFile = this.getSessionLogPath(params.sessionId);
       }
-      this.emitLineToOutputs(line, sessionLogFile);
+      this.emitLineToOutputs({ line: params.line, targetFile: sessionLogFile });
       return;
     }
 
-    this.emitLineToOutputs(line, this.logFilePath);
+    this.emitLineToOutputs({ line: params.line, targetFile: this.logFilePath });
   }
 }

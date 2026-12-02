@@ -1,13 +1,13 @@
 // @ts-check
 /**
  * 积木 AI 极简命令行对话入口：
- * 使用 Node/Bun 内置 node:util parseArgs 解析参数，经 Bus 强类型总线跑通一次真实模型对话。
+ * 使用 Bun 内置 node:util parseArgs 解析参数，经 Bus 强类型总线跑通一次真实模型对话。
  */
 import * as util from 'node:util';
 import * as mainMod from './Main.js';
 
 /**
- * 使用 Node/Bun 内置 util.parseArgs 解析命令行参数切片为 CliOptions 结构。
+ * 使用 Bun 内置 util.parseArgs 解析命令行参数切片为 CliOptions 结构。
  * @param {readonly string[]} argv 命令行参数切片（不含运行时与脚本路径）。
  * @returns {import('./Types.ts').CliOptions} 解析后的 CLI 配置选项。
  */
@@ -54,7 +54,7 @@ export async function runCli(argv) {
   const options = parseCliArgs(argv);
   // 缺少提问文本时直接打印用法并退出 2，不进入多余交互循环。
   if (options.message.length === 0) {
-    console.error('用法：node Cli.js [--data <dir>] [--bot <id>] [--model <provider/model>] "<提问内容>"');
+    console.error('用法：bun src/Cli.js [--data <dir>] [--bot <id>] [--model <provider/model>] "<提问内容>"');
     return 2;
   }
 

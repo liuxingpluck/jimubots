@@ -7,7 +7,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as cordis from 'cordis';
-import * as traceFormat from '../utils/TraceFormat.js';
+import * as traceFormat from '../../utils/TraceFormat.js';
 
 /** Cordis 纯旁听事件追踪服务：按需订阅清单事件并输出独立 JSONL 观察流。 */
 export class EventTrace extends cordis.Service {
@@ -15,7 +15,7 @@ export class EventTrace extends cordis.Service {
 
   /**
    * 模块自声明能力清单：纯旁听服务，不发新事件、不暴露额外写接口。
-   * @type {import('../Types.ts').ModuleManifest}
+   * @type {import('../../Types.ts').ModuleManifest}
    */
   static manifest = {
     name: 'event-trace',                           /** 模块唯一名称 */
@@ -32,11 +32,11 @@ export class EventTrace extends cordis.Service {
   /**
    * 构造并挂载独立事件观察器：读取已登记模块的 emits 清单并统一注册只读旁听。
    * @param {import('cordis').Context} ctx Cordis 上下文容器。
-   * @param {import('../Types.ts').EventTraceConfig} [config] 可选落盘与输出控制参数。
+   * @param {import('../../Types.ts').EventTraceConfig} [config] 可选落盘与输出控制参数。
    */
   constructor(ctx, config = {}) {
     super(ctx, 'trace');
-    /** @private @readonly @type {import('../Types.ts').EventTraceConfig} */
+    /** @private @readonly @type {import('../../Types.ts').EventTraceConfig} */
     this.traceConfig = config;
 
     if (config.filePath !== undefined && config.filePath.length > 0) {
@@ -56,7 +56,7 @@ export class EventTrace extends cordis.Service {
     // 遍历在线模块清单全部 emits，动态挂载只读旁听观察函数。
     for (const eventName of this.events) {
       ctx.on(/** @type {never} */ (eventName), (/** @type {unknown[]} */ ...args) => {
-        this.onEvent(eventName, args);
+        this.onEvent({ eventName, args });
       });
     }
   }
@@ -64,21 +64,20 @@ export class EventTrace extends cordis.Service {
   /**
    * 统一事件旁听回调（只读观察，不返回任何值以免短路 first 事件）。
    * @private
-   * @param {string} eventName 触发的标准 `<模块>/<事件>` 名称。
-   * @param {readonly unknown[]} args 该次事件的原始参数列表。
+   * @param {{ readonly eventName: string, readonly args: readonly unknown[] }} input 事件名与参数列表。
    */
-  onEvent(eventName, args) {
+  onEvent(input) {
     const now = new Date();
-    const line = traceFormat.formatTraceLine(eventName, args, now);
+    const line = traceFormat.formatTraceLine({ eventName: input.eventName, args: input.args, now });
     if (this.traceConfig.silentConsole !== true) {
       console.log(line);
     }
     if (this.traceConfig.filePath !== undefined && this.traceConfig.filePath.length > 0) {
-      const jsonl = traceFormat.formatTraceJsonl(eventName, args, now);
+      const jsonl = traceFormat.formatTraceJsonl({ eventName: input.eventName, args: input.args, now });
       fs.appendFileSync(this.traceConfig.filePath, `${jsonl}\n`, 'utf8');
     }
     if (this.traceConfig.onRecord !== undefined) {
-      this.traceConfig.onRecord(line, eventName);
+      this.traceConfig.onRecord(line, input.eventName);
     }
   }
 }

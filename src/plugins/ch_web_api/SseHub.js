@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * 积木 AI HTTP 渠道轻量级单会话 SSE 推流管理中心：
+ * 积木 AI HTTP 渠道轻量级单会话 SSE 推流管理中心（归属 ch_web_api 插件目录）：
  * 负责维护订阅连接池、发送 session/done 事件帧与 20s 心跳保活，并在结束或断开时清理句柄。
  */
 
@@ -31,12 +31,11 @@ const SSE_HEARTBEAT_MS = 20_000;
 
 /**
  * 格式化单条 SSE 数据帧文本。
- * @param {string} eventName 事件类型名。
- * @param {unknown} payload JSON 载荷对象。
+ * @param {{ readonly eventName: string, readonly payload: unknown }} input 事件类型名与 JSON 载荷对象。
  * @returns {string} 标准 SSE 帧字符串。
  */
-function formatSseFrame(eventName, payload) {
-  return `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+function formatSseFrame(input) {
+  return `event: ${input.eventName}\ndata: ${JSON.stringify(input.payload)}\n\n`;
 }
 
 /** 轻量级单会话 SSE 订阅流管理中心。 */
@@ -49,13 +48,19 @@ export class WebSseHub {
 
   /**
    * 为请求建立实时 SSE 响应流，并在流终结或断开时自动回收定时器与句柄。
-   * @param {string} sessionId 目标会话编号。
-   * @param {import('fastify').FastifyRequest} req Fastify 请求对象。
-   * @param {import('fastify').FastifyReply} reply Fastify 响应对象。
-   * @param {SseInitialSnapshot} snapshot 当前会话状态快照。
+   * @param {{
+   *   readonly sessionId: string,
+   *   readonly req: import('fastify').FastifyRequest,
+   *   readonly reply: import('fastify').FastifyReply,
+   *   readonly snapshot: SseInitialSnapshot,
+   * }} input 会话编号、HTTP 请求响应对象与状态快照。
    * @returns {void} 无返回值。
    */
-  attachStream(sessionId, req, reply, snapshot) {
+  attachStream(input) {
+    const sessionId = input.sessionId;
+    const req = input.req;
+    const reply = input.reply;
+    const snapshot = input.snapshot;
     // 接管 Fastify 底层响应流，自行下发 SSE 响应头并维持持久连接。
     void reply.hijack();
     reply.raw.writeHead(200, {
@@ -145,21 +150,24 @@ export class WebSseHub {
       kind: snapshot.kind,
       updatedAt: Date.now(),
     };
-    handle.write(formatSseFrame('session', sessionPayload));
+    handle.write(formatSseFrame({ eventName: 'session', payload: sessionPayload }));
 
     // 若建连瞬间会话已到达终态，首推 session 后立即补发 done 并收口关闭连接。
     if (TERMINAL_STATES.has(snapshot.state)) {
       handle.write(
-        formatSseFrame('done', {
-          ok: snapshot.state === 'done',
-          sessionId,
-          state: snapshot.state,
-          status: snapshot.state,
-          botId: snapshot.botId,
-          botName: snapshot.botName,
-          steps: snapshot.steps,
-          reply: snapshot.reply,
-          updatedAt: Date.now(),
+        formatSseFrame({
+          eventName: 'done',
+          payload: {
+            ok: snapshot.state === 'done',
+            sessionId,
+            state: snapshot.state,
+            status: snapshot.state,
+            botId: snapshot.botId,
+            botName: snapshot.botName,
+            steps: snapshot.steps,
+            reply: snapshot.reply,
+            updatedAt: Date.now(),
+          },
         }),
       );
       handle.end();
@@ -168,10 +176,13 @@ export class WebSseHub {
 
   /**
    * 在会话状态迁移时向订阅流推送 `session` 帧，终态自动补发 `done` 帧并收尾关闭。
-   * @param {import('../Types.ts').SessionInstance} session 内存会话实例。
-   * @param {string} prevState 迁移前状态。
+   * @param {{
+   *   readonly session: import('../../Types.ts').SessionInstance,
+   *   readonly prevState: string,
+   * }} input 会话实例与迁移前状态。
    */
-  broadcastSessionChange(session, prevState) {
+  broadcastSessionChange(input) {
+    const session = input.session;
     const sessionId = session.row.id;
     const group = this.streamsBySession.get(sessionId);
     if (group === undefined || group.size === 0) return;
@@ -179,33 +190,39 @@ export class WebSseHub {
     const botId = session.读取扩展数据('botId');
     const botName = session.读取扩展数据('botName');
     const nowMs = Date.now();
-    const sessionFrame = formatSseFrame('session', {
-      sessionId,
-      state: session.row.state,
-      status: session.row.state,
-      prevState,
-      botId,
-      botName,
-      steps: session.row.steps,
-      reply: session.row.reply,
-      model: session.row.model,
-      kind: session.row.kind,
-      updatedAt: nowMs,
+    const sessionFrame = formatSseFrame({
+      eventName: 'session',
+      payload: {
+        sessionId,
+        state: session.row.state,
+        status: session.row.state,
+        prevState: input.prevState,
+        botId,
+        botName,
+        steps: session.row.steps,
+        reply: session.row.reply,
+        model: session.row.model,
+        kind: session.row.kind,
+        updatedAt: nowMs,
+      },
     });
 
     const isTerminal = TERMINAL_STATES.has(session.row.state);
     let doneFrame = '';
     if (isTerminal) {
-      doneFrame = formatSseFrame('done', {
-        ok: session.row.state === 'done',
-        sessionId,
-        state: session.row.state,
-        status: session.row.state,
-        botId,
-        botName,
-        steps: session.row.steps,
-        reply: session.row.reply,
-        updatedAt: nowMs,
+      doneFrame = formatSseFrame({
+        eventName: 'done',
+        payload: {
+          ok: session.row.state === 'done',
+          sessionId,
+          state: session.row.state,
+          status: session.row.state,
+          botId,
+          botName,
+          steps: session.row.steps,
+          reply: session.row.reply,
+          updatedAt: nowMs,
+        },
       });
     }
 

@@ -84,12 +84,13 @@ export class Tools extends cordis.Service {
 
   /**
    * 执行单个工具调用：先经关口三（session/before-tool）串行检查 deny/stop，再校验权限并执行。
-   * @param {import('./Types.ts').ToolCall} toolCall 模型发起的工具调用载荷。
-   * @param {import('./Types.ts').SessionInstance} session 所属会话实例。
-   * @param {AbortSignal} abortSignal 本轮运行的中止控制信号。
+   * @param {import('./Types.ts').ToolExecuteInput} input 工具调用载荷、所属会话与中止控制信号。
    * @returns {Promise<import('./Types.ts').ToolOutcome>} 工具执行产出或拦截摘要。
    */
-  async execute(toolCall, session, abortSignal) {
+  async execute(input) {
+    const toolCall = input.call;
+    const session = input.session;
+    const abortSignal = input.signal;
     // 会话已退出运行态或中止信号触发时直接拒执行。
     if (session.row.state !== 'running' || abortSignal.aborted) {
       return { text: '未执行：会话已停止', isError: true };
@@ -122,8 +123,10 @@ export class Tools extends cordis.Service {
     if (!toolSpec.sessionKinds.includes(session.row.kind)) {
       return { text: `没有这个工具：${toolCall.name}`, isError: true };
     }
-    return sessionUtils.安全执行工具(toolSpec.requiredParams, toolCall, () =>
-      toolSpec.run(toolCall.arguments, session, abortSignal),
-    );
+    return sessionUtils.安全执行工具({
+      requiredParams: toolSpec.requiredParams,
+      toolCall,
+      runner: () => toolSpec.run({ args: toolCall.arguments, session, signal: abortSignal }),
+    });
   }
 }
