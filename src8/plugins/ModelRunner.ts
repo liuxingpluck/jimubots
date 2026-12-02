@@ -81,6 +81,7 @@ export function buildOpenAiMessages(
     result.push({ role: 'system', content: mergedSystem });
   }
   for (const item of messages) {
+    //M 将工具执行结果映射为 OpenAI 协议的 role=tool 消息。
     if (item.role === 'toolResult') {
       result.push({ role: 'tool', content: item.text, tool_call_id: item.toolCallId ?? '' });
       continue;
@@ -91,8 +92,8 @@ export function buildOpenAiMessages(
         id: call.id,                                /** 工具调用唯一 ID */
         type: 'function',                           /** 工具调用类型固定为 function */
         function: {
-          name: call.name,                          /** 目标工具名称 */
-          arguments: JSON.stringify(call.arguments),  /** JSON 序列化后的工具入参 */
+          name: call.name,                              /** 目标工具名称 */
+          arguments: JSON.stringify(call.arguments),    /** JSON 序列化后的工具入参 */
         },                                          /** 函数调用载荷 */
       }));
       result.push({ role: 'assistant', content: item.text, tool_calls: serializedCalls });
@@ -152,6 +153,7 @@ function parseOpenAiResponse(rawJson: unknown): ModelAnswer {
     if (typeof fn.name === 'string') {
       toolName = fn.name;
     }
+    //G 忽略缺少工具名的畸形调用项，防止生成无效工具调用。
     if (toolName.length === 0) {
       continue;
     }
@@ -192,6 +194,7 @@ async function callOpenAiCompatible(
 ): Promise<ModelAnswer> {
   const cleanBase = provider.baseUrl.replace(/\/+$/u, '');
   let endpoint = `${cleanBase}/chat/completions`;
+  //M 兼容配置中已包含完整 /chat/completions 路径的上游供应商地址。
   if (cleanBase.endsWith('/chat/completions')) {
     endpoint = cleanBase;
   }
@@ -216,6 +219,7 @@ async function callOpenAiCompatible(
     signal: request.signal,             /** 关联会话中止信号 */
   });
   const responseText = await response.text();
+  //G 上游非 2xx 响应直接截断正文并显式抛错，由会话主循环收敛为 failed。
   if (!response.ok) {
     throw new Error(`上游模型接口报错（HTTP ${String(response.status)}）：${responseText.slice(0, 300)}`);
   }
@@ -229,19 +233,19 @@ export class ModelRunner extends cordis.Service {
 
   /** 模块自声明能力清单：纯事件驱动服务，不对外暴露直接调用方法。 */
   static readonly manifest: ModuleManifest = {
-    name: 'model-runner',                                                    /** 模块唯一名称 */
-    serviceKey: 'model',                                                     /** 挂载到 Cordis 上下文的服务键名 */
-    summary: '监听 session/call-model 并调用上游大模型接口回写 request.answer',  /** 模块核心职责 */
-    inject: ['resources'],                                                   /** 依赖 resources 服务解析供应商 */
-    emits: [],                                                               /** 本模块不主动发出事件 */
+    name: 'model-runner',                                            /** 模块唯一名称 */
+    serviceKey: 'model',                                             /** 挂载到 Cordis 上下文的服务键名 */
+    summary: '监听 session/call-model 并调用上游大模型接口回写 request.answer',    /** 模块核心职责 */
+    inject: ['resources'],                                           /** 依赖 resources 服务解析供应商 */
+    emits: [],                                                       /** 本模块不主动发出事件 */
     listens: [
       {
-        event: 'session/call-model',                                         /** 监听的事件名称 */
-        handler: 'handleCallModel',                                          /** 内部响应方法名 */
-        description: '解析上游供应商并调用 OpenAI 兼容接口，回写 answer 后收口',   /** 响应职责说明 */
+        event: 'session/call-model',                            /** 监听的事件名称 */
+        handler: 'handleCallModel',                             /** 内部响应方法名 */
+        description: '解析上游供应商并调用 OpenAI 兼容接口，回写 answer 后收口',    /** 响应职责说明 */
       },
-    ],                                                                       /** 监听事件清单 */
-    exports: [],                                                             /** 纯事件驱动，禁止外部直调内部成员 */
+    ],                                                               /** 监听事件清单 */
+    exports: [],                                                     /** 纯事件驱动，禁止外部直调内部成员 */
   };
 
   /**
@@ -265,6 +269,7 @@ export class ModelRunner extends cordis.Service {
     if (request.answer !== undefined || request.stop !== undefined) return true;
 
     const target = this.ctx.resources.resolveModel(request.model);
+    //G 找不到对应供应商或缺少 base_url 时直接显式报错，严禁假回复兜底。
     if (target === undefined) {
       throw new Error(`在 config.yaml 的 providers 中找不到模型对应的供应商：${request.model}`);
     }

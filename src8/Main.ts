@@ -32,14 +32,14 @@ export interface JimuApp8 {
 
 /** 主入口模块自声明能力清单（声明 ready 广播事件）。 */
 export const APP_MANIFEST: ModuleManifest = {
-  name: 'main',                                                          /** 模块唯一名称 */
-  summary: '装配 Cordis 4 骨架服务与内置插件，统一登记清单并在就绪后广播 ready',  /** 模块核心职责 */
-  inject: ['resources', 'tools', 'sessions', 'model'],                   /** 装配依赖的核心服务集合 */
+  name: 'main',                                            /** 模块唯一名称 */
+  summary: '装配 Cordis 4 骨架服务与内置插件，统一登记清单并在就绪后广播 ready',    /** 模块核心职责 */
+  inject: ['resources', 'tools', 'sessions', 'model'],     /** 装配依赖的核心服务集合 */
   emits: [
     { event: 'ready', mode: 'emit', description: '所有骨架服务与插件装配完毕后广播开工通知' },
-  ],                                                                     /** 发出事件清单 */
-  listens: [],                                                           /** 监听事件清单 */
-  exports: [],                                                           /** 应用入口非 Service，不暴露上下文服务成员 */
+  ],                                                       /** 发出事件清单 */
+  listens: [],                                             /** 监听事件清单 */
+  exports: [],                                             /** 应用入口非 Service，不暴露上下文服务成员 */
 };
 
 /** 默认数据目录名（与线上 jimubotsData 保持一致）。 */
@@ -58,8 +58,8 @@ export async function createApp8(options: CreateApp8Options = {}): Promise<JimuA
       configPath: options.configPath,            /** 可选显式 config.yaml 路径 */
       configYaml: options.configYaml,            /** 可选内联 YAML 文本 */
     });
-    await ctx.plugin(toolsMod.Tools);            //M 挂载工具登记与关口三服务
-    await ctx.plugin(sessionsMod.Sessions);      //M 挂载会话状态机与四关口循环服务
+    await ctx.plugin(toolsMod.Tools);            //M 挂载工具登记与前置关口（before-tool）服务
+    await ctx.plugin(sessionsMod.Sessions);      //M 挂载会话状态机与模型/工具三段式循环服务
 
     //M 集中登记已挂载骨架服务的能力清单（Resources 已自登记，此处补齐 Tools / Sessions / Main）。
     contractMod.registerModuleManifest(ctx.resources, toolsMod.Tools.manifest);

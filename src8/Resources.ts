@@ -8,14 +8,8 @@ import * as cordis from 'cordis';
 import * as yaml from 'yaml';
 import * as contractMod from './Contract.ts';
 import type {
-  BotConfig,
-  ConfigSnapshot,
-  EventBinding,
-  ModuleManifest,
-  PluginMountConfig,
-  PluginStatus,
-  ProviderConfig,
-  ResolvedModelTarget,
+  BotConfig, ConfigSnapshot, EventBinding, ModuleManifest,
+  PluginMountConfig, PluginStatus, ProviderConfig, ResolvedModelTarget,
 } from './Types.ts';
 
 declare module 'cordis' {
@@ -95,16 +89,17 @@ function parseProviders(rawProviders: unknown): Record<string, ProviderConfig> {
   const providers: Record<string, ProviderConfig> = {};  //M 供应商 ID → 规范配置映射
   for (const [rawId, entry] of Object.entries(rawProviders)) {
     const providerId = rawId.trim();
+    //G 忽略空 ID、原型污染保留键及非对象供应商项，防止配置污染对象原型。
     if (providerId.length === 0 || RESERVED_PROTO_KEYS.has(providerId) || !isPlainRecord(entry)) {
       continue;
     }
     providers[providerId] = {
-      id: providerId,                                            /** 供应商唯一 ID */
-      api: readStringField(entry, ['api']) || 'openai-completions',  /** 协议标识 */
-      baseUrl: readStringField(entry, ['base_url', 'baseUrl']),  /** 上游 API 根地址 */
-      apiKey: readStringField(entry, ['api_key', 'apiKey']),     /** 上游访问密钥 */
-      models: readStringList(entry.models),                      /** 模型清单 */
-      proxy: readStringField(entry, ['proxy']) || undefined,     /** 可选代理策略 */
+      id: providerId,                                                  /** 供应商唯一 ID */
+      api: readStringField(entry, ['api']) || 'openai-completions',    /** 协议标识 */
+      baseUrl: readStringField(entry, ['base_url', 'baseUrl']),        /** 上游 API 根地址 */
+      apiKey: readStringField(entry, ['api_key', 'apiKey']),           /** 上游访问密钥 */
+      models: readStringList(entry.models),                            /** 模型清单 */
+      proxy: readStringField(entry, ['proxy']) || undefined,           /** 可选代理策略 */
     };
   }
   return providers;
@@ -120,23 +115,17 @@ function parseBots(rawBots: unknown): BotConfig[] {
 
   const bots: BotConfig[] = [];  //M 已解析的机器人清单
   for (const item of rawBots) {
-    if (!isPlainRecord(item)) {
-      continue;
-    }
+    if (!isPlainRecord(item)) { continue; }
     const botName = readStringField(item, ['name', 'id']);
-    if (botName.length === 0) {
-      continue;
-    }
+    if (botName.length === 0) { continue; }
     const fallbackModels = readStringList(item.fallbackModels ?? item.fallback_models);
     let resolvedFallbacks: readonly string[] | undefined;
-    if (fallbackModels.length > 0) {
-      resolvedFallbacks = fallbackModels;
-    }
+    if (fallbackModels.length > 0) { resolvedFallbacks = fallbackModels; }
     bots.push({
-      id: readStringField(item, ['id']) || botName,               /** 机器人配置唯一 ID */
-      name: botName,                                              /** 机器人显示名称 */
-      model: readStringField(item, ['model']),                    /** 默认使用的模型标识 */
-      fallbackModels: resolvedFallbacks,                          /** 可选备用模型链 */
+      id: readStringField(item, ['id']) || botName,                            /** 机器人配置唯一 ID */
+      name: botName,                                                           /** 机器人显示名称 */
+      model: readStringField(item, ['model']),                                 /** 默认使用的模型标识 */
+      fallbackModels: resolvedFallbacks,                                       /** 可选备用模型链 */
       systemPrompt: readStringField(item, ['systemPrompt', 'system_prompt']),  /** 机器人专属系统提示词 */
       workspace: readStringField(item, ['workspace']) || 'default',            /** 默认工作区名 */
     });
@@ -154,21 +143,16 @@ function parsePlugins(rawPlugins: unknown): PluginMountConfig[] {
 
   const plugins: PluginMountConfig[] = [];  //M 插件挂载配置清单
   for (const item of rawPlugins) {
+    //M 支持纯字符串简写（视为无参插件）与带 config 字段的对象完整声明两种格式。
     if (typeof item === 'string' && item.trim().length > 0) {
       plugins.push({ name: item.trim(), config: {} });
       continue;
     }
-    if (!isPlainRecord(item)) {
-      continue;
-    }
+    if (!isPlainRecord(item)) { continue; }
     const name = readStringField(item, ['name']);
-    if (name.length === 0) {
-      continue;
-    }
+    if (name.length === 0) { continue; }
     let pluginConfig: Record<string, unknown> = {};
-    if (isPlainRecord(item.config)) {
-      pluginConfig = item.config;
-    }
+    if (isPlainRecord(item.config)) { pluginConfig = item.config; }
     plugins.push({ name, config: pluginConfig });
   }
   return plugins;
@@ -182,9 +166,7 @@ function parsePlugins(rawPlugins: unknown): PluginMountConfig[] {
 function parseConfigYaml(yamlText: string): ConfigSnapshot {
   const parsed: unknown = yaml.parse(yamlText);
   let rawRecord: Record<string, unknown> = {};
-  if (isPlainRecord(parsed)) {
-    rawRecord = parsed;
-  }
+  if (isPlainRecord(parsed)) { rawRecord = parsed; }
   return {
     providers: parseProviders(rawRecord.providers),    /** 上游模型供应商映射表 */
     bots: parseBots(rawRecord.bots),                   /** 机器人配置清单 */
@@ -214,14 +196,14 @@ function loadInitialConfig(options: ResourcesConfig, configPath: string): Config
 export class Resources extends cordis.Service {
   /** 模块自声明能力清单：声明配置广播事件与全部允许外部调用的成员白名单。 */
   static readonly manifest: ModuleManifest = {
-    name: 'resources',                                                   /** 模块唯一名称 */
-    serviceKey: 'resources',                                             /** 挂载到 Cordis 上下文的服务键名 */
-    summary: '无损加载 config.yaml，提供配置解析、目录管理与模块/事件清单查询',  /** 模块核心职责 */
-    inject: [],                                                          /** 无前置依赖服务 */
+    name: 'resources',                                    /** 模块唯一名称 */
+    serviceKey: 'resources',                              /** 挂载到 Cordis 上下文的服务键名 */
+    summary: '无损加载 config.yaml，提供配置解析、目录管理与模块/事件清单查询',    /** 模块核心职责 */
+    inject: [],                                           /** 无前置依赖服务 */
     emits: [
       { event: 'config/reloaded', mode: 'emit', description: '磁盘配置重载完成后广播最新配置快照' },
-    ],                                                                   /** 发出事件清单 */
-    listens: [],                                                         /** 监听事件清单 */
+    ],                                                    /** 发出事件清单 */
+    listens: [],                                          /** 监听事件清单 */
     exports: [
       { name: 'root', kind: 'readonly', description: '数据根目录绝对路径' },
       { name: 'configPath', kind: 'readonly', description: 'config.yaml 完整磁盘路径' },
@@ -239,7 +221,7 @@ export class Resources extends cordis.Service {
       { name: 'listEventBindings', kind: 'method', description: '查询指定事件或全部事件的响应清单' },
       { name: 'listOnlinePlugins', kind: 'method', description: '单函数查询全部在线插件状态列表' },
       { name: 'getRuntimeDir', kind: 'method', description: '校验并按需创建运行时子目录' },
-    ],                                                                   /** 对外服务成员白名单 */
+    ],                                                    /** 对外服务成员白名单 */
   };
 
   readonly root: string;                              /** 数据根目录绝对路径 */
@@ -285,11 +267,13 @@ export class Resources extends cordis.Service {
    */
   resolveModel(fullModel: string): ResolvedModelTarget | undefined {
     const slashIndex = fullModel.indexOf('/');
+    //G 必须包含有效 provider/model 分隔斜杠，缺失前缀或模型名直接返回未命中。
     if (slashIndex <= 0 || slashIndex >= fullModel.length - 1) return undefined;
 
     const providerId = fullModel.slice(0, slashIndex).trim();  //M 第一段作为供应商 ID
     const modelId = fullModel.slice(slashIndex + 1).trim();    //M 剩余部分作为上游模型名
     const provider = this.config.providers[providerId];
+    //G 配置中不存在对应供应商时返回 undefined，由上游调用方显式报错。
     if (provider === undefined) return undefined;
 
     return {
@@ -330,6 +314,7 @@ export class Resources extends cordis.Service {
    * @returns 首次登记成功返回 true；已存在同名清单返回 false。
    */
   recordModuleManifest(manifest: ModuleManifest): boolean {
+    //G 同名模块清单已存在时幂等返回 false，避免重复挂载产生重复条目。
     if (this.moduleManifests.some((entry) => entry.name === manifest.name)) return false;
 
     const manifests = this.moduleManifests;  //M 供卸载回调捕获清单数组引用
@@ -343,7 +328,10 @@ export class Resources extends cordis.Service {
     return true;
   }
 
-  /** 查询全部已挂载模块的自声明能力清单（含 emits / listens / exports）。 */
+  /**
+   * 查询全部已挂载模块的自声明能力清单（含 emits / listens / exports）。
+   * @returns 当前在线模块能力清单的只读浅拷贝数组。
+   */
   listModuleManifests(): readonly ModuleManifest[] {
     return [...this.moduleManifests];
   }
@@ -375,7 +363,10 @@ export class Resources extends cordis.Service {
     return [...this.eventBindings];
   }
 
-  /** 单函数查询当前在线插件状态列表（供外部渠道一次读取）。 */
+  /**
+   * 单函数查询当前在线插件状态列表（供外部渠道一次读取）。
+   * @returns 状态为 ok 的已挂载插件记录列表。
+   */
   listOnlinePlugins(): readonly PluginStatus[] {
     return this.pluginStatus.filter((entry) => entry.state === 'ok');
   }
@@ -388,6 +379,7 @@ export class Resources extends cordis.Service {
   getRuntimeDir(subDir: string): string {
     const segments = subDir.split(/[\\/]/u);
     const hasInvalidPrefix = subDir.length === 0 || subDir.startsWith('\\') || /^[A-Za-z]:/u.test(subDir);
+    //G 拦截空路径、盘符绝对路径与 .. 越权段，杜绝目录穿越逃逸出数据根目录。
     if (hasInvalidPrefix || path.isAbsolute(subDir) || segments.includes('..')) {
       throw new Error(`非法运行时子目录名：${subDir}`);
     }

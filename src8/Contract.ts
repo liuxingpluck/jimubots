@@ -45,6 +45,7 @@ function resolveCallerContext(
   if (typeof receiver !== 'object' || receiver === null || receiver === boundaryProxy) {
     return fallbackCtx;
   }
+  //M 若调用方代理携带独立 Cordis Context，则沿用其上下文以保留 ctx.effect 归属。
   const candidate: unknown = Reflect.get(receiver, 'ctx');
   if (cordis.Context.is(candidate)) return candidate;
 
@@ -68,37 +69,58 @@ export function createServiceBoundaryProxy<T extends cordis.Service>(
 
   //M 使用无原型空对象作为 Proxy 目标，确保 Cordis createTraceable 无法经原型链绕过白名单检查。
   const boundaryProxy = new Proxy(nullTarget, {
-    /** 声明代理无原型链，防止外部通过 getPrototypeOf 逃逸访问未声明原型方法。 */
+    /**
+     * 声明代理无原型链，防止外部通过 getPrototypeOf 逃逸访问未声明原型方法。
+     * @returns 固定返回 null。
+     */
     getPrototypeOf(): null {
       return null;
     },
 
-    /** 仅向 Cordis 内部暴露 tracker 符号与 ctx 描述符，其余字符串成员一律交由 get 捕获器校验。 */
+    /**
+     * 仅向 Cordis 内部暴露 tracker 符号与 ctx 描述符，其余字符串成员一律交由 get 捕获器校验。
+     * @param _target 无原型占位目标对象。
+     * @param prop 待查询的属性键或 Symbol。
+     * @returns 放行成员的属性描述符，其余返回 undefined。
+     */
     getOwnPropertyDescriptor(
       _target: Record<string, unknown>,
       prop: string | symbol,
     ): PropertyDescriptor | undefined {
+      //M 放行 Cordis 追踪器内部符号，保障框架上下文代理机制正常运作。
       if (prop === cordis.Service.tracker) {
         return {
-          value: Reflect.get(service, cordis.Service.tracker, service),
-          writable: false, enumerable: false, configurable: true,
+          value: Reflect.get(service, cordis.Service.tracker, service),  /** Cordis 追踪器配置对象 */
+          writable: false,                                               /** 禁止外部改写追踪器 */
+          enumerable: false,                                             /** 隐藏内部追踪符号 */
+          configurable: true,                                            /** 满足 Proxy 不变量要求 */
         };
       }
+      //M 放行服务只读 ctx 描述符，供 Cordis 内部识别服务归属上下文。
       if (prop === 'ctx') {
         return { value: serviceCtx, writable: false, enumerable: false, configurable: true };
       }
       return undefined;
     },
 
-    /** 拦截外部属性读取：仅放行 Symbol 内部键、then 探测、ctx 与 manifest.exports 白名单。 */
+    /**
+     * 拦截外部属性读取：仅放行 Symbol 内部键、then 探测、ctx 与 manifest.exports 白名单。
+     * @param _target 无原型占位目标对象。
+     * @param prop 读取的属性键或 Symbol。
+     * @param receiver 实际触发属性读取的接收者代理。
+     * @returns 白名单成员值或已绑定真实实例与调用方 ctx 的包装方法。
+     */
     get(_target: Record<string, unknown>, prop: string | symbol, receiver: unknown): unknown {
+      //G 放行 JS/Cordis 内部 Symbol 协议键（如 inspect / tracker）。
       if (typeof prop === 'symbol') return Reflect.get(service, prop, service);
 
       //G Promise.resolve / await 检测 thenable 时会探测 then，返回 undefined 避免误判。
       if (prop === 'then') return undefined;
 
+      //G 放行只读 ctx 引用供 Cordis 框架与上下文检查使用。
       if (prop === 'ctx') return serviceCtx;
 
+      //G 未在 manifest.exports 声明的成员一律抛出边界拦截异常。
       if (!exportMap.has(prop)) {
         throw new Error(
           `${BOUNDARY_ERROR_PREFIX} 模块 ${manifest.name} 未在 manifest.exports 中声明对外成员 "${prop}"，禁止外部直接访问！`,
@@ -106,6 +128,7 @@ export function createServiceBoundaryProxy<T extends cordis.Service>(
       }
 
       const rawValue: unknown = Reflect.get(service, prop, service);
+      //G 只读属性直接返回原值，无需方法绑定包装。
       if (typeof rawValue !== 'function') return rawValue;
 
       //M 将方法 this 绑定到真实 service + 调用方 ctx：内部私有字段与方法零阻碍，同时保留 ctx.effect 归属。
@@ -115,8 +138,15 @@ export function createServiceBoundaryProxy<T extends cordis.Service>(
       return (...args: unknown[]): unknown => Reflect.apply(rawMethod, boundTarget, args);
     },
 
-    /** 禁止外部向服务对象写入任何未声明成员或覆盖只读契约成员。 */
+    /**
+     * 禁止外部向服务对象写入任何未声明成员或覆盖只读契约成员。
+     * @param _target 无原型占位目标对象。
+     * @param prop 待写入的属性键或 Symbol。
+     * @param value 待写入的值。
+     * @returns 仅 Symbol 内部键透传写入结果，其余字符串键一律抛错。
+     */
     set(_target: Record<string, unknown>, prop: string | symbol, value: unknown): boolean {
+      //G 仅放行框架内部 Symbol 写入，所有字符串键均受边界写保护。
       if (typeof prop === 'symbol') return Reflect.set(service, prop, value, service);
 
       if (!exportMap.has(prop)) {
@@ -129,7 +159,12 @@ export function createServiceBoundaryProxy<T extends cordis.Service>(
       );
     },
 
-    /** 仅对白名单成员与 Cordis 内部键返回存在性为 true。 */
+    /**
+     * 仅对白名单成员与 Cordis 内部键返回存在性为 true。
+     * @param _target 无原型占位目标对象。
+     * @param prop 待探测的属性键或 Symbol。
+     * @returns 允许外部感知该成员存在时返回 true。
+     */
     has(_target: Record<string, unknown>, prop: string | symbol): boolean {
       if (typeof prop === 'symbol') return Reflect.has(service, prop);
 
@@ -138,7 +173,10 @@ export function createServiceBoundaryProxy<T extends cordis.Service>(
       return exportMap.has(prop);
     },
 
-    /** 枚举服务键时仅暴露 manifest.exports 中声明的对外白名单。 */
+    /**
+     * 枚举服务键时仅暴露 manifest.exports 中声明的对外白名单。
+     * @returns 白名单成员名数组。
+     */
     ownKeys(): string[] {
       return [...exportMap.keys()];
     },
@@ -158,6 +196,7 @@ export function installServiceBoundary<T extends cordis.Service>(
   service: T,
   manifest: ModuleManifest,
 ): void {
+  //G 缺少 serviceKey 时无法定位 Cordis 服务槽位，启动即显式报错阻断。
   if (manifest.serviceKey === undefined || manifest.serviceKey.length === 0) {
     throw new Error(`${BOUNDARY_ERROR_PREFIX} 模块 ${manifest.name} 缺少 serviceKey，无法安装服务边界代理！`);
   }
@@ -175,6 +214,7 @@ export function registerModuleManifest(
   manifest: ModuleManifest,
 ): void {
   const isFirstRegistration = resources.recordModuleManifest(manifest);
+  //G 同名模块清单已登记时幂等返回，避免重复写入事件绑定。
   if (!isFirstRegistration) return;
 
   for (const listenSpec of manifest.listens) {

@@ -71,6 +71,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
  */
 export async function runCli(argv: readonly string[]): Promise<number> {
   const options = parseCliArgs(argv);
+  //G 缺少提问文本时输出用法提示并返回参数错误码 2。
   if (options.message.length === 0) {
     console.error('用法：bun src8/Cli.ts [--data <dir>] [--bot <id>] [--model <provider/model>] "<提问内容>"');
     return 2;
@@ -85,12 +86,14 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   try {
     const selectedBot = app.ctx.resources.pickBot(options.botId);
     const activeModel = options.model ?? selectedBot?.model ?? '';
+    //G 命令行与机器人配置均未指定模型时直接退出，严禁回落假模型。
     if (activeModel.length === 0) {
       console.error('[src8] 未指定模型且 config.yaml 对应机器人未配置 model 字段。');
       return 2;
     }
     const systemPrompt = selectedBot?.systemPrompt ?? '';
 
+    //M 仅当机器人配置了系统提示词时，在 session/before-model 前置注入并登记监听。
     if (systemPrompt.length > 0) {
       app.ctx.resources.recordEventBinding({
         event: 'session/before-model',  /** 前置注入提示词事件 */
@@ -127,6 +130,7 @@ if (import.meta.main) {
   runCli(process.argv.slice(2))
     .then((exitCode) => process.exit(exitCode))
     .catch((error: unknown) => {
+      //G 捕获 CLI 未处理异常并统一输出可读错误摘要后返回退出码 1。
       let detail = String(error);
       if (error instanceof Error) {
         detail = error.message;

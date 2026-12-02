@@ -59,6 +59,7 @@ async function runToolSafely(
   runner: () => Promise<string> | string,
 ): Promise<ToolOutcome> {
   for (const paramName of requiredParams ?? []) {
+    //G 缺失必填参数时直接收敛为错误结果，避免进入工具本体抛出未校验异常。
     if (toolCall.arguments[paramName] === undefined) {
       return { text: `参数校验失败：缺少必填字段 ${paramName}`, isError: true };
     }
@@ -67,6 +68,7 @@ async function runToolSafely(
     const outputText = await runner();
     return { text: outputText, isError: false };
   } catch (error: unknown) {
+    //G 工具本体抛出的异常统一收敛为 isError，防止单个工具故障拖垮会话主循环。
     let detail = String(error);
     if (error instanceof Error) {
       detail = error.message;
@@ -79,19 +81,19 @@ async function runToolSafely(
 export class Tools extends cordis.Service {
   /** 模块自声明能力清单：声明关口三事件与允许外部调用的工具管理方法白名单。 */
   static readonly manifest: ModuleManifest = {
-    name: 'tools',                                                     /** 模块唯一名称 */
-    serviceKey: 'tools',                                               /** 挂载到 Cordis 上下文的服务键名 */
-    summary: '管理工具定义登记表并在执行前经 session/before-tool 关口三拦门',  /** 模块核心职责 */
-    inject: [],                                                        /** 无前置依赖服务 */
+    name: 'tools',                                           /** 模块唯一名称 */
+    serviceKey: 'tools',                                     /** 挂载到 Cordis 上下文的服务键名 */
+    summary: '管理工具定义登记表并在执行前经 session/before-tool 关口三拦门',    /** 模块核心职责 */
+    inject: [],                                              /** 无前置依赖服务 */
     emits: [
       { event: 'session/before-tool', mode: 'serial', description: '关口三：执行工具前串行审查 deny 或 stop' },
-    ],                                                                 /** 发出事件清单 */
-    listens: [],                                                       /** 监听事件清单 */
+    ],                                                       /** 发出事件清单 */
+    listens: [],                                             /** 监听事件清单 */
     exports: [
       { name: 'register', kind: 'method', description: '登记工具定义并随调用方插件卸载自动注销' },
       { name: 'listForKind', kind: 'method', description: '按会话类型过滤并列出可见工具摘要' },
       { name: 'execute', kind: 'method', description: '经关口三审查后安全执行单个工具调用' },
-    ],                                                                 /** 对外服务成员白名单 */
+    ],                                                       /** 对外服务成员白名单 */
   };
 
   private readonly toolSpecs = new Map<string, ToolSpec>();  /** 工具名 → 工具定义登记表 */
@@ -110,6 +112,7 @@ export class Tools extends cordis.Service {
    * @param toolSpec 工具元数据、参数 Schema 与执行回调。
    */
   register(toolSpec: ToolSpec): void {
+    //G 禁止同名工具静默覆盖，保障工具登记表归属唯一。
     if (this.toolSpecs.has(toolSpec.name)) {
       throw new Error(`工具 ${toolSpec.name} 已经登记过了`);
     }
@@ -152,14 +155,17 @@ export class Tools extends cordis.Service {
    * @returns 工具执行产出或拦截摘要。
    */
   async execute(toolCall: ToolCall, session: Session, abortSignal: AbortSignal): Promise<ToolOutcome> {
+    //G 会话已退出运行态或中止信号触发时直接拒执行。
     if (session.row.state !== 'running' || abortSignal.aborted) {
       return { text: '未执行：会话已停止', isError: true };
     }
 
     const toolGate: ToolGate = { session, call: toolCall };  //M 关口三载荷
     await this.ctx.serial('session/before-tool', toolGate);
+    //G 关口三等待期间若外部已喊停会话，立即终止本次执行。
     if (abortSignal.aborted) return { text: '未执行：会话已停止', isError: true };
 
+    //G 区分 stop（喊停整轮会话）与 deny（仅拦截本次工具调用）两类关口裁决。
     if (toolGate.stop !== undefined) {
       session.stop(toolGate.stop);
       return { text: `未执行：${toolGate.stop}`, isError: true };
@@ -167,6 +173,7 @@ export class Tools extends cordis.Service {
     if (toolGate.deny !== undefined) return { text: `未执行：${toolGate.deny}`, isError: true };
 
     const toolSpec = this.toolSpecs.get(toolCall.name);  //M 查找目标工具定义
+    //G 工具未注册或未向当前会话类型开放时收敛为可读错误结果。
     if (toolSpec === undefined || !toolSpec.sessionKinds.includes(session.row.kind)) {
       return { text: `没有这个工具：${toolCall.name}`, isError: true };
     }

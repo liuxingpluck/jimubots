@@ -51,7 +51,11 @@ function stripCommentsKeepLines(source: string): string {
   return withoutBlock.replace(/\/\/[^\n]*/gu, '');
 }
 
-/** 校验单份 ModuleManifest 的字段完整性与枚举合法性。 */
+/**
+ * 校验单份 ModuleManifest 的字段完整性与枚举合法性。
+ * @param manifest 待校验的模块自声明能力清单。
+ * @param errors 错误收集数组。
+ */
 function validateManifest(manifest: ModuleManifest, errors: string[]): void {
   if (manifest.name.trim().length === 0) { errors.push('存在空 name 的 ModuleManifest'); }
   if (manifest.summary.trim().length === 0) { errors.push(`模块 ${manifest.name} 缺少 summary`); }
@@ -98,6 +102,7 @@ function runStaticScans(
         errors.push(`[禁区违例] ${relPath}:${String(index + 1)} 命中禁止词`);
       }
     }
+    //G 自检脚本自身包含边界测试与事件探测语句，跳过静态自扫描避免误报。
     if (relPath === 'Check_Src8.ts') {
       continue;
     }
@@ -112,6 +117,7 @@ function runStaticScans(
           errors.push(`[静态边界违例] ${relPath}:${lineNo} 访问未导出成员 ctx.${match[1] ?? ''}.${match[2] ?? ''}`);
         }
       }
+      //G Contract.ts 仅封装通用派发原语而非业务事件源，跳过事件发出声明对账。
       if (relPath === 'Contract.ts') {
         continue;
       }
@@ -138,6 +144,7 @@ function assertBoundaryThrows(label: string, action: () => void, errors: string[
     action();
     errors.push(`[运行时边界失效] ${label} 未触发拦截`);
   } catch (caught: unknown) {
+    //M 校验捕获到的异常文案必须包含统一边界拦截前缀。
     let message = String(caught);
     if (caught instanceof Error) {
       message = caught.message;
@@ -248,6 +255,7 @@ if (import.meta.main) {
   runChecks()
     .then((code) => process.exit(code))
     .catch((error: unknown) => {
+      //G 兜底捕获自检执行期意外异常并返回失败退出码 1。
       console.error(`[Check_Src8] 运行异常：${String(error)}`);
       process.exit(1);
     });
