@@ -41,6 +41,7 @@
    - 禁止三元运算符（JM001）、禁止 `else`（JM002）、禁止 `switch`（JM003）、单行 ≤ 120 字符（JM009）、单文件严控 ≤ 400 行（硬上限 600 行）。
 4. **交活后必跑注释巡检子会话**：每次 `src8/` 里程碑完成交付后，必须同步启动一个只读子会话扫描 `src8/` 全部注释完整性（不阻塞交活，发现缺漏下轮顺手补齐）。
 5. **底层工具函数统一归口 `src8/utils/`**：`Resources` / `Sessions` / `Tools` / 插件类只保留核心业务状态与事件逻辑；所有纯底层辅助函数按职责分门别类放进 `src8/utils/`（`RecordUtils.ts`、`ConfigParser.ts`、`SessionUtils.ts`、`OpenAiCodec.ts` 等），保持每个服务类清爽可读。
+6. **禁止重造轮子（优先使用内置标准库与现有成熟依赖）**：CLI 参数解析直接用 `node:util` 的 `parseArgs`，YAML 用 `yaml`，SQLite 用 `bun:sqlite`，项目 `package.json` 里已有的底层库（如 `cordis`、`fastify`、`@mariozechner/pi-ai` 等）均可按需直接复用，绝不手写重复解析逻辑。
 
 ## 三、关联参考文档索引
 - `src8/tsconfig.json`：独立 TS 工程配置（`node` + `bun` 类型，不污染线上 `src/`）
