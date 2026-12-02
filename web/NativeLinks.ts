@@ -5,6 +5,34 @@
  */
 import * as nativeShell from './NativeShell.ts';
 
+/** 积木栈（Stack-Doc）独立页面默认同源路由路径（#440）。 */
+export const STACK_DOC_ROUTE = '/stack-doc/';
+
+/** 左侧「架构」菜单中积木栈入口展示文案。 */
+export const STACK_DOC_MENU_LABEL = '积木栈（Stack-Doc）';
+
+/** 左侧「架构」菜单中积木栈入口悬浮提示文案。 */
+export const STACK_DOC_MENU_TOOLTIP = '打开积木栈实时调用链与架构评审';
+
+/**
+ * 一键打开积木栈（Stack-Doc）独立页面：
+ * - 普通浏览器：通过 `window.open('/stack-doc/', '_blank', 'noopener,noreferrer')` 在新标签页打开，完整保留当前对话上下文；
+ * - Tauri 桌面壳：通过 `openUrlPreferNative` 在同源原生隔离窗口打开，避免 WebView 弹窗拦截。
+ */
+export function openStackDocPage(): void {
+  if (nativeShell.isNativeShell()) {
+    void nativeShell.openUrlPreferNative({
+      url: STACK_DOC_ROUTE,
+      title: STACK_DOC_MENU_LABEL,
+      kindHint: 'same_origin',
+    });
+    return;
+  }
+  if (typeof window !== 'undefined' && typeof window.open === 'function') {
+    window.open(STACK_DOC_ROUTE, '_blank', 'noopener,noreferrer');
+  }
+}
+
 /**
  * 从点击事件目标向上查找最近的带 `href` 属性的 `<a>` 元素。
  * @param target 原始事件目标节点。

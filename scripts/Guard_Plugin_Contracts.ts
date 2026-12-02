@@ -544,7 +544,7 @@ function scanCrossPluginImports(
 
       //M 1. 目标落在 src/plugins/<other>/**：记录跨插件导入或重导出。
       if (!relFromPlugins.startsWith('..') && relFromPlugins.includes('/')) {
-        const targetPlugin = relFromPlugins.split('/')[0];
+        const targetPlugin = relFromPlugins.split('/')[0] ?? '';
         if (targetPlugin.length === 0 || targetPlugin === pluginDir) return;
 
         found.push({
@@ -1170,15 +1170,15 @@ function renderTable(headers: readonly string[], rows: ReadonlyArray<readonly st
   const widths = headers.map((header) => header.length);
   for (const row of rows) {
     for (let idx = 0; idx < row.length; idx += 1) {
-      const cellLen = row[idx].length;
-      if (cellLen > widths[idx]) {
+      const cellLen = (row[idx] ?? '').length;
+      if (cellLen > (widths[idx] ?? 0)) {
         widths[idx] = cellLen;
       }
     }
   }
 
   const formatRow = (cols: readonly string[]): string => {
-    const padded = cols.map((col, idx) => col.padEnd(widths[idx], ' '));
+    const padded = cols.map((col, idx) => col.padEnd(widths[idx] ?? 0, ' '));
     return `| ${padded.join(' | ')} |`;
   };
   const sep = `|-${widths.map((w) => '-'.repeat(w)).join('-|-')}-|`;
@@ -1283,7 +1283,10 @@ function parseCliArgs(
       continue;
     }
     if (arg === '--root' && idx + 1 < argv.length) {
-      repoRoot = path.resolve(argv[idx + 1]);
+      const nextArg = argv[idx + 1];
+      if (nextArg !== undefined) {
+        repoRoot = path.resolve(nextArg);
+      }
       idx += 1;
     }
   }

@@ -136,6 +136,7 @@ function createAntdSubpathPlugin(repoRoot: string): BunPlugin {
     setup(build) {
       //M 将 @web/* 别名稳健映射到 web/*.tsx 或 web/*.ts 模块（兼容 JM006 导入约束）。
       const webAliasFileMap: Readonly<Record<string, string>> = {
+        ArchNavMenu: 'ArchNavMenu.tsx',
         ContextPanel: 'ContextPanel.tsx',
         CausalArchZones: 'CausalArchZones.ts',
         CausalArchInternal: 'CausalArchInternal.ts',

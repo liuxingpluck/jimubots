@@ -27,6 +27,8 @@
     "./VariableInspectorDrawer.tsx",
     "./SnapshotImportModal.tsx",
     "./ArchReviewTab.tsx",
+    "./ArchOverviewBoard.tsx",
+    "./ArchSlotModel.ts",
     "./StackDocView.ts",
     "./StackDocFilter.ts",
     "./StackDocSnapshot.ts",

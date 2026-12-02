@@ -5,11 +5,13 @@
  * 3. 展示推荐的「构建期 AST + 运行时 ALS/四关口夹击」混合架构图及真实扫描覆盖率指标。
  */
 import * as React from 'react';
-import type { AstExtractionMeta } from '../../src/types/StackDoc.ts';
+import type { StackDocBundle, StackDocChainId } from '../../src/types/StackDoc.ts';
+import * as archOverviewMod from './ArchOverviewBoard.tsx';
 
 /** 架构评审标签页属性。 */
 export interface ArchReviewTabProps {
-  readonly meta: AstExtractionMeta;    /** 构建期 AST 元数据与覆盖统计 */
+  readonly bundle: StackDocBundle;                                                 /** 完整调用栈数据包（含核心底座与插件插槽总览） */
+  readonly onInspectPluginInChain: (pluginName: string, chainId: StackDocChainId) => void; /** 点击插件一键跳转至启动/对话链路筛选 */
 }
 
 /** 八维对比矩阵单行条目。 */
@@ -179,12 +181,18 @@ export function ArchReviewTab(props: ArchReviewTabProps): React.ReactElement {
   const [proxyDemoOut, setProxyDemoOut] = React.useState<string>('点击上方按钮，在当前浏览器引擎中现场执行 Proxy + #private 验证…');
   const [fieldDemoOut, setFieldDemoOut] = React.useState<string>('点击上方按钮，在当前浏览器引擎中现场执行类字段初始化时机验证…');
 
-  const fnCount = props.meta.functionIndexCount ?? 0;
-  const anchorCount = props.meta.runtimeAnchorCount ?? 0;
-  const unresolvedCount = props.meta.unresolvedCallCount;
+  const meta = props.bundle.meta;
+  const fnCount = meta.functionIndexCount ?? 0;
+  const anchorCount = meta.runtimeAnchorCount ?? 0;
+  const unresolvedCount = meta.unresolvedCallCount;
 
   return (
     <div className="sd-review-grid">
+      <archOverviewMod.ArchOverviewBoard
+        bundle={props.bundle}
+        onInspectPluginInChain={props.onInspectPluginInChain}
+      />
+
       <section className="sd-panel">
         <h2>评审结论：为什么否决「万能基类自动监控所有函数」，并采用「构建期 AST + 运行时 ALS / 四关口夹击」混合架构？</h2>
         <p>
@@ -282,7 +290,7 @@ export function ArchReviewTab(props: ArchReviewTabProps): React.ReactElement {
           <div className="sd-kpi">
             <div className="sd-kpi-label">构建快照版本与编译器</div>
             <div className="sd-kpi-val sd-mono" style={{ fontSize: '14px', paddingTop: '4px' }}>
-              v{props.meta.appVersion} · TS {props.meta.tsVersion}
+              v{meta.appVersion} · TS {meta.tsVersion}
             </div>
           </div>
         </div>

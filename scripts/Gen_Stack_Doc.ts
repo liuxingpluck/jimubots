@@ -10,8 +10,12 @@ import * as path from 'node:path';
 import type {
   AstExtractionMeta,
   FunctionIndexEntry,
+  StackDocArchitectureOverview,
   StackDocBundle,
+  StackDocPluginSlotInfo,
 } from '../src/types/StackDoc.ts';
+import * as checkSkeleton from '../ztools/check-rules/Check_Skeleton.ts';
+import * as guardContracts from './Guard_Plugin_Contracts.ts';
 import * as rustScanner from './stackdoc/RustDocScanner.ts';
 import * as manifest from './stackdoc/StackDocManifest.ts';
 import * as tsCallTree from './stackdoc/TsCallTree.ts';
@@ -87,6 +91,66 @@ export function normalizeBundleForDriftCheck(bundle: StackDocBundle): string {
   return JSON.stringify(normalized, null, 2);
 }
 
+/** 核心四关口固定有序列表（对应 src/Sessions.ts 与 src/Tools.ts）。 */
+const CORE_GATES_ORDER: readonly string[] = [
+  'session/before-model',
+  'session/after-model',
+  'session/before-tool',
+  'session/after-tool',
+];
+
+/** 会话生命周期广播事件列表（对应 src/Sessions.ts）。 */
+const CORE_BROADCASTS_ORDER: readonly string[] = [
+  'session/new-message',
+  'session/change',
+];
+
+/**
+ * 构建零漂移的核心底座行数与生产插件插槽总览快照（排除纯测试插件 `layer === 'test'`）。
+ * @param repoRoot 仓库根目录。
+ * @returns 确定性排序的 `StackDocArchitectureOverview`。
+ */
+export function buildArchitectureOverview(repoRoot: string): StackDocArchitectureOverview {
+  const skeletonReport = checkSkeleton.checkSkeletonLines(repoRoot);
+  const contractsReport = guardContracts.analyzePluginContracts(repoRoot);
+
+  const plugins: StackDocPluginSlotInfo[] = [];
+  for (const record of contractsReport.plugins) {
+    const contract = record.contract;
+    if (contract === undefined || contract.identity.layer === 'test') {
+      continue;
+    }
+    plugins.push({
+      name: contract.identity.name,
+      version: contract.identity.version,
+      layer: contract.identity.layer,
+      summary: contract.identity.summary,
+      gates: [...contract.exits.gates],
+      services: [...contract.writes.services],
+      events: [...contract.reads.events],
+      emittedEvents: [...contract.writes.events],
+      routeCount: contract.exits.routes.length,
+      toolCount: contract.exits.tools.length,
+      lifecycle: contract.exits.lifecycle,
+    });
+  }
+  plugins.sort((a, b) => a.name.localeCompare(b.name));
+
+  return {
+    skeletonBudget: checkSkeleton.SKELETON_LINE_BUDGET,
+    skeletonPureTotal: skeletonReport.total,
+    skeletonRawTotal: skeletonReport.rawTotal,
+    skeletonFiles: skeletonReport.items.map((item) => ({
+      file: item.file,
+      pureLines: item.pureLines,
+      rawLines: item.rawLines,
+    })),
+    coreGates: [...CORE_GATES_ORDER],
+    coreBroadcasts: [...CORE_BROADCASTS_ORDER],
+    plugins,
+  };
+}
+
 /**
  * 执行完整 AST + Rust 静态扫描，生成双链数据包、全函数索引及锚点健康检查结果。
  * @param input 仓库根目录与可选固定生成时间。
@@ -96,6 +160,7 @@ export function generateStackDocSnapshot(input: GenerateStackDocInput): Generate
   const tsAnalysis = tsCallTree.analyzeTsProject(input.repoRoot);
   const rustItems = rustScanner.scanRustFile(input.repoRoot, manifest.RUST_SUPERVISOR_REL_PATH);
   const built = manifest.buildManifestChains(tsAnalysis, rustItems);
+  const architecture = buildArchitectureOverview(input.repoRoot);
 
   const invalidTraceFnAnchors: string[] = [];
   for (const call of tsAnalysis.traceFnCalls) {
@@ -137,6 +202,7 @@ export function generateStackDocSnapshot(input: GenerateStackDocInput): Generate
     chains: built.chains,
     evidenceMode: 'static_only',
     downgradeReason: '',
+    architecture,
   };
 
   return {

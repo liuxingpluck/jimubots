@@ -8678,13 +8678,13 @@ html[data-native-titlebar="true"] .ant-modal-wrap {
   }
 }
 
-/* 主导航「架构」悬浮轻量浮层菜单（仅「架构画布 / 架构原理」两项） */
+/* 主导航「架构」悬浮轻量浮层菜单（架构画布 / 骨架竖图 / 架构原理 / 积木栈） */
 .jb-arch-flyout {
   position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-width: 144px;
+  min-width: 182px;
   padding: 8px;
   border-radius: 11px;
   background: var(--jb-bg-surface);
@@ -8741,6 +8741,26 @@ html[data-native-titlebar="true"] .ant-modal-wrap {
   border-color: var(--jb-accent-border);
   color: var(--jb-accent);
   font-weight: 650;
+}
+
+.jb-arch-flyout__divider {
+  height: 1px;
+  margin: 2px 4px;
+  background: var(--jb-border);
+}
+
+.jb-arch-flyout__item--external {
+  white-space: nowrap;
+}
+
+.jb-arch-flyout__item-label {
+  flex: 1 1 auto;
+}
+
+.jb-arch-flyout__ext-icon {
+  font-size: 11px;
+  opacity: 0.65;
+  flex: 0 0 auto;
 }
 
 /* 架构全宽容器（桌面端零左侧空栏，移动端顶部极简两项切换条） */

@@ -174,6 +174,39 @@ export interface StackDocTurnSummary {
   readonly replyPreview: string;         /** 回复摘要前 80 字（SEC-02 脱敏） */
 }
 
+/** 四件套核心骨架单个文件的代码行数快照（构建期零漂移实测）。 */
+export interface StackDocSkeletonFileInfo {
+  readonly file: string;         /** 相对仓库根目录路径，如 src/Main.ts */
+  readonly pureLines: number;    /** 去除注释与空行后的纯代码行数 */
+  readonly rawLines: number;     /** 含注释与空行的有效总行数 */
+}
+
+/** 单个生产插件的静态契约与插槽摘要（由 Guard_Plugin_Contracts AST 提取）。 */
+export interface StackDocPluginSlotInfo {
+  readonly name: string;                        /** 插件唯一标识名 */
+  readonly version: string;                     /** 插件语义化版本号 */
+  readonly layer: string;                       /** 架构分层（L0~L4 / ext） */
+  readonly summary: string;                     /** 中文一句话职责摘要 */
+  readonly gates: readonly string[];            /** 挂载的核心关口列表（如 session/before-tool） */
+  readonly services: readonly string[];         /** 向 Cordis 容器提供的服务名列表 */
+  readonly events: readonly string[];           /** 监听消费的 Cordis 事件名列表 */
+  readonly emittedEvents: readonly string[];    /** 主动发射的 Cordis 事件名列表 */
+  readonly routeCount: number;                  /** 注册的 HTTP/SSE/WS 路由数 */
+  readonly toolCount: number;                   /** 注册的模型可调用工具数 */
+  readonly lifecycle: string;                   /** 生命周期能力（hot-reloadable / restart-only） */
+}
+
+/** Stack-Doc v7 核心底座与插件插槽总览快照（构建期 AST/文件实时抽取，零漂移）。 */
+export interface StackDocArchitectureOverview {
+  readonly skeletonBudget: number;                                /** 四件套纯代码行数硬红线（600） */
+  readonly skeletonPureTotal: number;                             /** 四件套纯代码合计行数 */
+  readonly skeletonRawTotal: number;                              /** 四件套含注释总行数 */
+  readonly skeletonFiles: readonly StackDocSkeletonFileInfo[];    /** 4 个核心骨架文件逐文件行数 */
+  readonly coreGates: readonly string[];                          /** 核心四关口串行事件名列表 */
+  readonly coreBroadcasts: readonly string[];                     /** 会话生命周期广播事件名列表 */
+  readonly plugins: readonly StackDocPluginSlotInfo[];            /** 全部生产插件契约与插槽元数据 */
+}
+
 /** 服务端 API 与离线页面共用的完整调用栈数据包。 */
 export interface StackDocBundle {
   readonly meta: AstExtractionMeta;                                        /** 构建期 AST 元数据 */
@@ -183,6 +216,7 @@ export interface StackDocBundle {
   readonly sourceRoot?: string;                                            /** 仅本机回环管理员可见的源码根路径（用于 VS Code 跳转） */
   readonly bootSummary?: StackDocBootSummary;                              /** 本次启动摘要（用于启动链下拉展示） */
   readonly secretsRevealed?: boolean;                                      /** 仅本机回环管理员显式请求明文检视时为 true */
+  readonly architecture?: StackDocArchitectureOverview;                    /** 可选：核心底座与插件插槽总览数据（v7） */
 }
 
 /** 与某个运行时跨度绑定的脱敏参数快照对。 */

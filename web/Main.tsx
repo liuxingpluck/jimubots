@@ -9,6 +9,7 @@ import * as antd from 'antd';
 import * as react from 'react';
 import * as reactDomClient from 'react-dom/client';
 import * as virtuoso from 'react-virtuoso';
+import * as archNavMenu from '@web/ArchNavMenu';
 import * as botSessionsTab from '@web/BotSessionsTab';
 import * as botsSidebar from '@web/BotsSidebar';
 import * as causalArchView from '@web/CausalArchView';
@@ -3343,48 +3344,12 @@ function IconRail(props: IconRailProps): react.JSX.Element {
             const showDot = entry.mode === 'bots' && props.pendingApprovalCount > 0;
             if (entry.mode === 'tutorial') {
               const archFlyoutContent = (
-                <div className="jb-arch-flyout" role="menu" aria-label="架构子菜单">
-                  <div className="jb-arch-flyout__head">架构</div>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="jb-arch-flyout__item"
-                    data-active={isActive && props.archSubTab === 'causal'}
-                    onClick={() => {
-                      props.onSelectArchSubTab('causal');
-                      setArchMenuOpen(false);
-                    }}
-                  >
-                    <antdIcons.ApartmentOutlined />
-                    <span>架构画布</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="jb-arch-flyout__item"
-                    data-active={isActive && props.archSubTab === 'skeleton'}
-                    onClick={() => {
-                      props.onSelectArchSubTab('skeleton');
-                      setArchMenuOpen(false);
-                    }}
-                  >
-                    <antdIcons.BranchesOutlined />
-                    <span>骨架竖图</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="jb-arch-flyout__item"
-                    data-active={isActive && props.archSubTab === 'tutorial'}
-                    onClick={() => {
-                      props.onSelectArchSubTab('tutorial');
-                      setArchMenuOpen(false);
-                    }}
-                  >
-                    <antdIcons.ReadOutlined />
-                    <span>架构原理</span>
-                  </button>
-                </div>
+                <archNavMenu.ArchFlyoutMenu
+                  isActive={isActive}
+                  archSubTab={props.archSubTab}
+                  onSelectSubTab={props.onSelectArchSubTab}
+                  onCloseMenu={() => setArchMenuOpen(false)}
+                />
               );
 
               return (
@@ -9203,41 +9168,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           aria-hidden={activeMode !== 'tutorial' || showMobileSettingsView}
         >
           {isCompactViewport && (
-            <div className="jb-arch-mobile-switch" role="tablist" aria-label="架构子视图切换">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={archSubTab === 'causal'}
-                data-active={archSubTab === 'causal'}
-                className="jb-arch-mobile-switch__btn"
-                onClick={() => setArchSubTab('causal')}
-              >
-                <antdIcons.ApartmentOutlined />
-                <span>架构画布</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={archSubTab === 'skeleton'}
-                data-active={archSubTab === 'skeleton'}
-                className="jb-arch-mobile-switch__btn"
-                onClick={() => setArchSubTab('skeleton')}
-              >
-                <antdIcons.BranchesOutlined />
-                <span>骨架竖图</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={archSubTab === 'tutorial'}
-                data-active={archSubTab === 'tutorial'}
-                className="jb-arch-mobile-switch__btn"
-                onClick={() => setArchSubTab('tutorial')}
-              >
-                <antdIcons.ReadOutlined />
-                <span>架构原理</span>
-              </button>
-            </div>
+            <archNavMenu.ArchMobileSwitch
+              archSubTab={archSubTab}
+              onSelectSubTab={setArchSubTab}
+            />
           )}
 
           {archSubTab === 'causal' && (

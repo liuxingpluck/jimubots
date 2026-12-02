@@ -16,6 +16,7 @@ export default eslintConfig.defineConfig([
   {
     files: [
       'Main.tsx',
+      'ArchNavMenu.tsx',
       'TitleBar.tsx',
       'ResizableColumns.tsx',
       'NativeShell.ts',
@@ -52,6 +53,7 @@ export default eslintConfig.defineConfig([
       'Api.ts',
       'Types.ts',
       'web/Main.tsx',
+      'web/ArchNavMenu.tsx',
       'web/TitleBar.tsx',
       'web/ResizableColumns.tsx',
       'web/NativeShell.ts',

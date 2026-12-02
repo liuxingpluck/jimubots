@@ -19,6 +19,7 @@
     "noImplicitReturns": true,
     "noFallthroughCasesInSwitch": true,
     "paths": {
+      "@web/ArchNavMenu": ["./ArchNavMenu.tsx"],
       "@web/ContextPanel": ["./ContextPanel.tsx"],
       "@web/CausalArchZones": ["./CausalArchZones.ts"],
       "@web/CausalArchInternal": ["./CausalArchInternal.ts"],
@@ -54,6 +55,7 @@
   },
   "include": [
     "./Main.tsx",
+    "./ArchNavMenu.tsx",
     "./BotSelectionHelpers.ts",
     "./ChatTurnHelpers.ts",
     "./DesktopAttention.ts",

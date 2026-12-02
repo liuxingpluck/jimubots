@@ -360,6 +360,27 @@ export function App(): React.ReactElement {
     setSelectedNodeId('');
   };
 
+  const handleInspectPluginInChain = React.useCallback(
+    (pluginName: string, chainId: StackDocChainId): void => {
+      const targetChain = findChain(bundle, chainId);
+      const pluginFilter = `src/plugins/${pluginName}/`;
+      if (chainId === 'turn' && targetChain !== undefined) {
+        const hasRuntimeHit = targetChain.nodes.some((node) => {
+          const normFile = node.file.replaceAll('\\', '/');
+          const matches = normFile.includes(pluginFilter) || node.anchorId.includes(`/${pluginName}/`);
+          return matches && stackDocFilter.isExecutedRuntimeNode(node);
+        });
+        if (!hasRuntimeHit) {
+          setExecutedOnlyOnTurn(false);
+        }
+      }
+      setSearchQuery(pluginFilter);
+      setSelectedNodeId('');
+      setActiveTab(chainId);
+    },
+    [bundle],
+  );
+
   const handleTurnSelectChange = (nextTurnId: string): void => {
     setSelectedTurnId(nextTurnId);
     setSelectedNodeId('');
@@ -484,7 +505,10 @@ export function App(): React.ReactElement {
 
       <main className={inspectorOpen ? 'sd-main has-inspector' : 'sd-main'}>
         {activeTab === 'review' && bundle !== null && (
-          <archReviewMod.ArchReviewTab meta={bundle.meta} />
+          <archReviewMod.ArchReviewTab
+            bundle={bundle}
+            onInspectPluginInChain={handleInspectPluginInChain}
+          />
         )}
 
         {activeTab !== 'review' && visibleRows.length > 0 && (

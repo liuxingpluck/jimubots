@@ -846,9 +846,12 @@ void test.describe('CausalArch 前端产物规范与开源文案检查', () => {
     assert.equal(cssSource.includes('.jb-causal-node-step-tag'), true);
 
     const mainSource = fs.readFileSync(path.join(WEB_DIR, 'Main.tsx'), 'utf8');
-    assert.equal(mainSource.includes('jb-arch-flyout'), true);
-    assert.equal(mainSource.includes('架构画布'), true);
-    assert.equal(mainSource.includes('架构原理'), true);
+    const archMenuSource = fs.readFileSync(path.join(WEB_DIR, 'ArchNavMenu.tsx'), 'utf8');
+    const combinedNavSource = `${mainSource}\n${archMenuSource}`;
+    assert.equal(combinedNavSource.includes('jb-arch-flyout'), true);
+    assert.equal(combinedNavSource.includes('架构画布'), true);
+    assert.equal(combinedNavSource.includes('架构原理'), true);
+    assert.equal(combinedNavSource.includes('积木栈'), true);
     assert.equal(mainSource.includes('jb-arch-subbar'), false);
   });
 });
