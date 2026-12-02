@@ -22,6 +22,7 @@ import * as spanContext from '../../utils/SpanContext.ts';
 import type { ChatAttachment, RelayPendingMeta, SessionOwnerMeta } from '../agent-core/Bots.ts';
 import type { RelayExclusiveHelperInfo } from '../../types/Collab.ts';
 import type {} from '../feishu/index.ts';
+import * as relayAttachments from './RelayAttachments.ts';
 import * as schema from './RelaySchema.ts';
 import type {
   RelayMessageDirection,
@@ -282,11 +283,12 @@ export interface DispatchWebMentionResult {
 
 /** 经 SEC-03 与 SEC-05 校验后的附件元数据记录。 */
 export interface RelayAttachmentRecord {
-  readonly name: string;         /** 安全相对文件名（无 .. 与绝对路径） */
-  readonly mimeType: string;     /** 归一化小写 MIME 类型 */
-  readonly sizeBytes: number;    /** 字节大小（<= 32MB） */
-  readonly sha256: string;       /** 64 位 SHA-256 十六进制摘要（未提供为空串） */
-  readonly url?: string;         /** 可选经 SEC-05 校验的外部附件地址 */
+  readonly name: string;          /** 安全相对文件名（无 .. 与绝对路径） */
+  readonly mimeType: string;      /** 归一化小写 MIME 类型 */
+  readonly sizeBytes: number;     /** 字节大小（<= 32MB） */
+  readonly sha256: string;        /** 64 位 SHA-256 十六进制摘要（未提供为空串） */
+  readonly url?: string;          /** 可选经 SEC-05 校验的外部附件地址 */
+  readonly localPath?: string;    /** 可选已落盘的本地附件绝对路径 */
 }
 
 /** 校验附件单对象入参（`#783`）。 */
@@ -295,7 +297,8 @@ export interface ValidateAttachmentInput {
   readonly mimeType: string;          /** 附件 MIME 类型（SEC-05 白名单校验） */
   readonly sizeBytes: number;         /** 附件字节长度（SEC-05 32MB 上限校验） */
   readonly sha256?: string;           /** 可选 SHA-256 十六进制摘要 */
-  readonly contentBase64?: string;    /** 可选 Base64 附件正文（用于核对体积与哈希） */
+  readonly contentBase64?: string;    /** 可选 Base64 附件正文（用于核对体积与落盘） */
+  readonly dataBase64?: string;       /** 可选 Base64 附件正文别名（兼容桌面端载荷） */
   readonly url?: string;              /** 可选外部附件链接（SEC-05 外链校验） */
   readonly workspace?: string;        /** 可选授权工作区名（存在时额外校验 realpath 边界） */
 }
@@ -963,17 +966,18 @@ function parseJsonAttachments(rawJson: string): RelayAttachmentRecord[] {
       if (typeof entry.url === 'string' && entry.url.length > 0) {
         url = entry.url;
       }
-      const parsedRecord: RelayAttachmentRecord = {
+      let localPath: string | undefined;
+      if (typeof entry.localPath === 'string' && entry.localPath.length > 0) {
+        localPath = entry.localPath;
+      }
+      out.push({
         name: entry.name,
         mimeType: entry.mimeType,
         sizeBytes: entry.sizeBytes,
         sha256,
-      };
-      if (url !== undefined) {
-        out.push({ ...parsedRecord, url });
-        continue;
-      }
-      out.push(parsedRecord);
+        ...(url !== undefined && { url }),
+        ...(localPath !== undefined && { localPath }),
+      });
     }
     return out;
   } catch {
@@ -2149,11 +2153,12 @@ export class RelayService extends cordis.Service {
 
     let effectiveBytes = input.sizeBytes;
     let computedSha256 = '';
-    if (input.contentBase64 !== undefined) {
-      if (typeof input.contentBase64 !== 'string') {
+    const rawBase64 = input.contentBase64 ?? input.dataBase64;
+    if (rawBase64 !== undefined) {
+      if (typeof rawBase64 !== 'string') {
         throw new RelayError(400, 'BAD_INPUT', 'attachment.contentBase64 必须为字符串');
       }
-      const decodedBuf = Buffer.from(input.contentBase64.trim(), 'base64');
+      const decodedBuf = Buffer.from(rawBase64.trim(), 'base64');
       security.validateMediaResponse(decodedBuf.byteLength, input.mimeType);
       if (decodedBuf.byteLength !== input.sizeBytes) {
         throw new RelayError(
@@ -2233,9 +2238,17 @@ export class RelayService extends cordis.Service {
     const originSessionId = parseOptionalNullableId(input.originSessionId, 'originSessionId');
     const forkFromNodeId = parseOptionalNullableId(input.forkFromNodeId, 'forkFromNodeId');
     const taskId = parseOptionalNullableId(input.taskId, 'taskId');
-    const validatedAttachments = this.validateAttachmentList(input.attachments);
+    const validatedRawAttachments = this.validateAttachmentList(input.attachments);
     const createdAt = resolveTimestampMs(input.createdAt, 'createdAt');
-    const sanitizedText = sanitizeRelayText(cleanText);
+    const persisted = relayAttachments.persistRelayAttachments({
+      dataDir: relayAttachments.getResourcesDataDir(this.ctx.resources),
+      inputs: input.attachments,
+      validated: validatedRawAttachments,
+      text: sanitizeRelayText(cleanText),
+      timestampMs: createdAt,
+    });
+    const validatedAttachments = persisted.attachments;
+    const sanitizedText = persisted.text;
     const traceSessionId = sessionId ?? '';
     const isDebug = !/^(?:peer|feishu):/iu.test(fromWorker) && paramDiff.isStackDocDebugText(sanitizedText);
     const parsedCmdMatch = /^(?:\/\S+|#\S+)/u.exec(sanitizedText.trim());
@@ -2738,9 +2751,17 @@ export class RelayService extends cordis.Service {
     const originSessionId = parseOptionalNullableId(input.originSessionId, 'originSessionId');
     const forkFromNodeId = parseOptionalNullableId(input.forkFromNodeId, 'forkFromNodeId');
     const taskId = parseOptionalNullableId(input.taskId, 'taskId');
-    const validatedAttachments = this.validateAttachmentList(input.attachments);
+    const validatedRawAttachments = this.validateAttachmentList(input.attachments);
     const createdAt = resolveTimestampMs(input.createdAt, 'createdAt');
-    const sanitizedText = sanitizeRelayText(cleanText);
+    const persisted = relayAttachments.persistRelayAttachments({
+      dataDir: relayAttachments.getResourcesDataDir(this.ctx.resources),
+      inputs: input.attachments,
+      validated: validatedRawAttachments,
+      text: sanitizeRelayText(cleanText),
+      timestampMs: createdAt,
+    });
+    const validatedAttachments = persisted.attachments;
+    const sanitizedText = persisted.text;
 
     const record = await this.insertRelayMessage({
       direction: 'peer',
@@ -3417,15 +3438,18 @@ export class RelayService extends cordis.Service {
   }): Promise<DispatchWebMentionResult> {
     const nowMs = Date.now();
     const senderTag = params.from?.trim() || `web:${params.sessionId}`;
-    const relayAttachments = this.extractSafeRelayAttachmentsFromChat(params.attachments);
+    const safeRelayAttachments = relayAttachments.extractSafeRelayAttachmentsFromChat(
+      params.attachments,
+      MAX_ATTACHMENTS_PER_MSG,
+    );
     let forwardText = params.forwardText.trim();
     if (forwardText.length === 0) {
       forwardText = params.rawText.trim();
     }
 
     let relayAttachmentsArg: readonly ValidateAttachmentInput[] | undefined;
-    if (relayAttachments.length > 0) {
-      relayAttachmentsArg = relayAttachments;
+    if (safeRelayAttachments.length > 0) {
+      relayAttachmentsArg = safeRelayAttachments;
     }
     const enqueued = await this.enqueueInbound({
       toWorker: params.workerId,
@@ -3610,44 +3634,6 @@ export class RelayService extends cordis.Service {
       };
     }
     return undefined;
-  }
-
-  /**
-   * 从前端 ChatAttachment 数组中提取符合 SEC-05 媒体白名单（32MB / MIME）的安全 Relay 附件元数据。
-   * @param chatAttachments 可选聊天附件数组。
-   * @returns 校验可用的 ValidateAttachmentInput 数组。
-   */
-  private extractSafeRelayAttachmentsFromChat(
-    chatAttachments: readonly ChatAttachment[] | undefined,
-  ): ValidateAttachmentInput[] {
-    if (chatAttachments === undefined || chatAttachments.length === 0) return [];
-
-    const out: ValidateAttachmentInput[] = [];
-    for (const att of chatAttachments) {
-      if (out.length >= MAX_ATTACHMENTS_PER_MSG) {
-        break;
-      }
-      const cleanMime = att.mimeType.split(';')[0].trim().toLowerCase();
-      if (!security.ALLOWED_MEDIA_MIMES.has(cleanMime)) {
-        continue;
-      }
-      if (att.dataUrl !== undefined && att.dataUrl.trim().length > 0) {
-        const commaIdx = att.dataUrl.indexOf(',');
-        if (commaIdx > 0) {
-          const base64Body = att.dataUrl.slice(commaIdx + 1).trim();
-          const decodedBytes = Buffer.from(base64Body, 'base64').byteLength;
-          if (decodedBytes > 0 && decodedBytes <= security.MAX_REMOTE_MEDIA_BYTES) {
-            out.push({
-              name: att.name,
-              mimeType: cleanMime,
-              sizeBytes: decodedBytes,
-              contentBase64: base64Body,
-            });
-          }
-        }
-      }
-    }
-    return out;
   }
 
   /**
@@ -4690,6 +4676,7 @@ export class RelayService extends cordis.Service {
           sizeBytes: rawEntry.sizeBytes as number,
           sha256: rawEntry.sha256 as string | undefined,
           contentBase64: rawEntry.contentBase64 as string | undefined,
+          dataBase64: rawEntry.dataBase64 as string | undefined,
           url: rawEntry.url as string | undefined,
           workspace: rawEntry.workspace as string | undefined,
         }),

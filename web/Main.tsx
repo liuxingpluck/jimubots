@@ -8942,7 +8942,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                                   key={`${turnItem.id}-pre-${String(preambleIdx)}`}
                                   className="jb-assistant-preamble"
                                 >
-                                  {preambleText}
+                                  <sharedUi.MarkdownContent markdownText={preambleText} />
                                 </div>
                               ))}
 

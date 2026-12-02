@@ -587,7 +587,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/collab/Relay.ts",
           "fileShortName": "Relay.ts",
           "eventName": "http/register",
-          "line": 1774,
+          "line": 1778,
           "prepend": false,
           "roleSummary": "挂载外部 AI 协同中继轮询与回信接口"
         },
@@ -781,7 +781,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/collab/Relay.ts",
           "fileShortName": "Relay.ts",
           "eventName": "ready",
-          "line": 1779,
+          "line": 1783,
           "prepend": false,
           "roleSummary": "初始化外部协同中继轮询与接管状态机"
         },
@@ -925,7 +925,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/collab/Relay.ts",
           "fileShortName": "Relay.ts",
           "eventName": "config/reloaded",
-          "line": 1784,
+          "line": 1788,
           "prepend": false,
           "roleSummary": "热同步外部协同节点白名单与中继参数"
         },

@@ -13,6 +13,7 @@ import * as tiptapStarterKit from '@tiptap/starter-kit';
 import * as antd from 'antd';
 import * as react from 'react';
 import * as api from './Api.ts';
+import * as tiptapMarkdownHelper from './TiptapMarkdown.ts';
 import type * as types from './Types.ts';
 
 /** 编辑器停手后自动保存本地未发草稿的默认防抖等待时长（3 秒）。 */
@@ -556,20 +557,6 @@ async function convertFileToChatAttachment(
 }
 
 /**
- * 从 Tiptap 编辑器实例提取干净的 Markdown 正文（优先使用 getMarkdown，缺省时回退 getText）。
- * @param editorInstance Tiptap 编辑器实例。
- * @returns 去除首尾空白后的 Markdown 文本。
- */
-function extractEditorMarkdown(editorInstance: tiptapReact.Editor | null): string {
-  if (editorInstance === null) return '';
-
-  const maybeMarkdownFn = (editorInstance as { readonly getMarkdown?: () => string }).getMarkdown;
-  if (typeof maybeMarkdownFn === 'function') return maybeMarkdownFn.call(editorInstance).trim();
-
-  return editorInstance.getText().trim();
-}
-
-/**
  * 将 Markdown 字符串填入 Tiptap 编辑器（可选是否将光标定位到末尾）。
  * @param editorInstance Tiptap 编辑器实例。
  * @param markdownText 目标 Markdown 文本。
@@ -792,7 +779,7 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
     ],
     editable: !isInputBlocked,
     onUpdate: ({ editor: currentEditor }) => {
-      const extracted = extractEditorMarkdown(currentEditor);
+      const extracted = tiptapMarkdownHelper.extractEditorMarkdown(currentEditor);
       setHasContent(extracted.length > 0);
       if (suppressingSyncUpdateRef.current) return;
 
@@ -946,7 +933,7 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
     const prevDraftKey = appliedDraftKeyRef.current;
     if (prevDraftKey !== undefined && draftDirtyRef.current) {
       clearDraftTimer();
-      api.saveComposerDraft(prevDraftKey, extractEditorMarkdown(editor));
+      api.saveComposerDraft(prevDraftKey, tiptapMarkdownHelper.extractEditorMarkdown(editor));
       draftDirtyRef.current = false;
     }
     clearDraftTimer();
@@ -1011,7 +998,7 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
       const currentEditor = editorRef.current;
       if (currentEditor === null || currentEditor.isDestroyed) return;
 
-      api.saveComposerDraft(activeKey, extractEditorMarkdown(currentEditor));
+      api.saveComposerDraft(activeKey, tiptapMarkdownHelper.extractEditorMarkdown(currentEditor));
       draftDirtyRef.current = false;
     };
   }, [clearDraftTimer, cleanupVoiceResources]);
@@ -1034,7 +1021,7 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
     if (currentEditor === null || currentEditor.isDestroyed) return;
 
     applyMarkdownContent(currentEditor, nextMarkdown, true);
-    setHasContent(extractEditorMarkdown(currentEditor).length > 0);
+    setHasContent(tiptapMarkdownHelper.extractEditorMarkdown(currentEditor).length > 0);
   }, []);
 
   /**
@@ -1164,7 +1151,7 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
               void message.info('未识别到清晰语音内容，请靠近麦克风重试');
               return;
             }
-            const currentBase = extractEditorMarkdown(editorRef.current);
+            const currentBase = tiptapMarkdownHelper.extractEditorMarkdown(editorRef.current);
             const nextMarkdown = api.mergeVoiceTranscriptText({
               baseText: currentBase,
               spokenText: cleanText,
@@ -1228,7 +1215,7 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
 
     const sessionToken = voiceSessionTokenRef.current + 1;
     voiceSessionTokenRef.current = sessionToken;
-    voiceBaseMarkdownRef.current = extractEditorMarkdown(editorRef.current);
+    voiceBaseMarkdownRef.current = tiptapMarkdownHelper.extractEditorMarkdown(editorRef.current);
     speechRecognizedAnyRef.current = false;
 
     const SpeechCtor = resolveSpeechRecognitionCtor();
@@ -1316,7 +1303,7 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
     if (editor === null || onSendRef.current === undefined) return;
     if (disabledRef.current || (!allowContinuousSendRef.current && sendingRef.current)) return;
 
-    const markdownText = extractEditorMarkdown(editor);
+    const markdownText = tiptapMarkdownHelper.extractEditorMarkdown(editor);
     const submittedAttachments = [...attachmentsRef.current];
     const hasAnyPayload = markdownText.length > 0 || submittedAttachments.length > 0;
     if (!hasAnyPayload && !allowEmptyRef.current) return;
@@ -1370,7 +1357,7 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
       if (!shouldClear || editor.isDestroyed) return;
 
       //G 仅当用户尚未重新输入其它内容或新附件时自动恢复失败草稿与附件，防止覆盖新编辑。
-      if (markdownText.length > 0 && extractEditorMarkdown(editor).length === 0) {
+      if (markdownText.length > 0 && tiptapMarkdownHelper.extractEditorMarkdown(editor).length === 0) {
         applyMarkdownContent(editor, markdownText, true);
         setHasContent(true);
         if (submittedDraftKey !== undefined && submittedDraftKey.trim().length > 0) {
@@ -1398,7 +1385,7 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
         if (editor === null) return;
 
         applyMarkdownContent(editor, markdownText, true);
-        setHasContent(extractEditorMarkdown(editor).length > 0);
+        setHasContent(tiptapMarkdownHelper.extractEditorMarkdown(editor).length > 0);
       },
       /** 清空编辑器全部内容与待发送附件。 */
       clear: (): void => {
@@ -1417,7 +1404,7 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
         editor?.commands.focus();
       },
       /** 提取当前编辑器中的干净 Markdown 文本。 */
-      getMarkdown: (): string => extractEditorMarkdown(editor),
+      getMarkdown: (): string => tiptapMarkdownHelper.extractEditorMarkdown(editor),
       /** 立即将当前未发草稿同步写入 localStorage（供页面自动刷新前防丢字调用）。 */
       flushDraft: (): void => {
         clearDraftTimer();
@@ -1425,7 +1412,7 @@ export function TiptapComposer(props: TiptapComposerProps): react.JSX.Element {
         if (activeKey === undefined || activeKey.trim().length === 0) return;
         if (editor === null || editor.isDestroyed) return;
 
-        const currentMd = extractEditorMarkdown(editor);
+        const currentMd = tiptapMarkdownHelper.extractEditorMarkdown(editor);
         api.saveComposerDraft(activeKey, currentMd);
         draftDirtyRef.current = false;
         if (currentMd.trim().length > 0) {
