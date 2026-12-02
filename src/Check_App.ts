@@ -102,7 +102,7 @@ function collectSourceFiles(dirPath: string): string[] {
  * @returns 去除注释内容且保留原行号分布的纯代码文本。
  */
 function stripCommentsKeepLines(source: string): string {
-  //M 块注释内部只把非换行符替换为空格，确保后续字符偏移转行号完全精确。
+  // 块注释内部只把非换行符替换为空格，确保后续字符偏移转行号完全精确。
   const withoutBlock = source.replace(/\/\*[\s\S]*?\*\//gu, (match) => match.replace(/[^\n]/gu, ' '));
   return withoutBlock.replace(/\/\/[^\n]*/gu, '');
 }
@@ -162,7 +162,7 @@ function scanBusUsages(
   if (declaredEmits === undefined) {
     declaredEmits = new Set<string>();
   }
-  //M 核对模块内所有 bus.emit 调用的事件名是否已在该模块的 manifest.emits 中登记。
+  // 核对模块内所有 bus.emit 调用的事件名是否已在该模块的 manifest.emits 中登记。
   const emitBlockRe = /\bbus\.emit\(\s*\{([\s\S]*?)\}\s*\)/gu;
   for (const match of cleanText.matchAll(emitBlockRe)) {
     const eventMatch = /\bevent:\s*['"]([^'"]+)['"]/u.exec(readCaptureText(match[1]));
@@ -175,7 +175,7 @@ function scanBusUsages(
     }
   }
 
-  //M 核对所有跨模块 bus.callFn / bus.readVal 访问的成员是否列在目标服务 manifest.exports 白名单。
+  // 核对所有跨模块 bus.callFn / bus.readVal 访问的成员是否列在目标服务 manifest.exports 白名单。
   const callBlockRe = /\bbus\.(callFn|readVal)\(\s*\{([\s\S]*?)\}\s*\)/gu;
   for (const match of cleanText.matchAll(callBlockRe)) {
     const body = readCaptureText(match[2]);
@@ -214,7 +214,7 @@ function runStaticScans(
   fileEmits: ReadonlyMap<string, ReadonlySet<string>>,
   errors: string[],
 ): void {
-  //G 运行时拼装禁止词正则，避免自身源码文本误触零假桩静态扫描。
+  // 运行时拼装禁止词正则，避免自身源码文本误触零假桩静态扫描。
   const forbiddenWord = new RegExp(`\\b${'mo'}${'ck'}\\b`, 'iu');
   const bareServiceRe = /\bctx\.(resources|tools|sessions|model|trace|store|sessionStore|webApi)\.([\p{L}\p{N}_$]+)/gu;
   const bareEventRe = /\bctx\.(emit|serial|bail|parallel|on|once)\s*\(/gu;
@@ -228,7 +228,7 @@ function runStaticScans(
         errors.push(`[禁区违例] ${relPath}:${String(index + 1)} 命中禁止词`);
       }
     }
-    //G 放行底层基础设施与自检脚本自身使用 ctx 原语，其余业务与插件文件一律严格拦截。
+    // 放行底层基础设施与自检脚本自身使用 ctx 原语，其余业务与插件文件一律严格拦截。
     if (RAW_CTX_EXEMPT_FILES.has(relPath)) {
       continue;
     }
@@ -338,7 +338,7 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
   await checkProbes.检查两级会话日志(errors);
   await checkProbes.检查存储与HTTP渠道(errors, resolveWebApiFastify);
 
-  //M 验证 P0 修复：多步工具历史序列化必须保留 assistant.tool_calls。
+  // 验证 P0 修复：多步工具历史序列化必须保留 assistant.tool_calls。
   const pingCall = { id: 'tc_1', name: 'ping', arguments: { host: 'local' } };
   const history: SessionMessage[] = [
     { role: 'user', text: '查一下状态', timestamp: 1 },
@@ -394,7 +394,7 @@ async function checkBusFirstAndLogFile(errors: string[]): Promise<void> {
       reason: '验证 first 短路后绝不被触发', handler: () => { secondCalls += 1; return true; },
     });
 
-    //M 发出 first 模式事件，验证首个返回 true 的监听器立即截断后续监听执行。
+    // 发出 first 模式事件，验证首个返回 true 的监听器立即截断后续监听执行。
     const handled = await probeBus.emit({
       from: 'sessions', event: 'session/call-model', mode: 'first',
       payload: {} as never, reason: '自检测试 first 短路与竖线日志输出',
@@ -475,7 +475,7 @@ if (import.meta.main) {
   runChecks()
     .then((code) => process.exit(code))
     .catch((error: unknown) => {
-      //G 兜底捕获自检执行期意外异常并返回失败退出码 1。
+      // 兜底捕获自检执行期意外异常并返回失败退出码 1。
       console.error(`[Check_App] 运行异常：${String(error)}`);
       process.exit(1);
     });

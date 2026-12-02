@@ -48,7 +48,7 @@ function assertAuthorized(bus, req) {
     reason: '读取配置快照校验请求鉴权边界',
   });
   const auth = webChatHelpers.核验请求鉴权(req, config);
-  //G 远端请求未携带合法 Bearer token 时立即抛出 401 终止后续路由处理。
+  // 远端请求未携带合法 Bearer token 时立即抛出 401 终止后续路由处理。
   if (!auth.verified) {
     const err = /** @type {Error & { statusCode?: number }} */ (new Error('未授权的远端请求'));
     err.statusCode = 401;
@@ -108,7 +108,7 @@ export function 注册系统与配置路由(deps) {
       shellVersion: '',
       dbPath,
       plugins: pluginNames,
-      //M 现阶段仅启用 Bots 对话与设置/主题/引导开关，隐藏尚未挂载的面板避免前端 404 红错。
+      // 现阶段仅启用 Bots 对话与设置/主题/引导开关，隐藏尚未挂载的面板避免前端 404 红错。
       enabledNavs: ['bots'],
       capabilities: 构造前端能力开关(),
     };

@@ -48,7 +48,7 @@ export function parseServeArgs(argv) {
   let port = DEFAULT_SERVE_PORT;
   if (parsed.values.port !== undefined) {
     const parsedPort = Number(parsed.values.port);
-    //G 严格拦截非整数或越界端口号，防止底层 Fastify 抛出模糊绑定异常。
+    // 严格拦截非整数或越界端口号，防止底层 Fastify 抛出模糊绑定异常。
     if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
       throw new Error(`非法端口号：${parsed.values.port}`);
     }
@@ -103,7 +103,7 @@ if (import.meta.main) {
        * @returns {void} 无返回值。
        */
       const handleShutdown = () => {
-        //G 防止连续触发 Ctrl+C 导致重复调用 app.close()。
+        // 防止连续触发 Ctrl+C 导致重复调用 app.close()。
         if (closing) return;
 
         closing = true;
@@ -113,7 +113,7 @@ if (import.meta.main) {
       process.on('SIGTERM', handleShutdown);
     })
     .catch((/** @type {unknown} */ error) => {
-      //G 兜底捕获服务启动失败异常并打印简洁中文错误后非零退出。
+      // 兜底捕获服务启动失败异常并打印简洁中文错误后非零退出。
       let detail = String(error);
       if (error instanceof Error) {
         detail = error.message;

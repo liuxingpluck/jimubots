@@ -109,13 +109,13 @@ export class Resources extends cordis.Service {
    */
   resolveModel(fullModel) {
     const slashIndex = fullModel.indexOf('/');
-    //G 必须包含有效 provider/model 分隔斜杠，缺失前缀或模型名直接返回未命中。
+    // 必须包含有效 provider/model 分隔斜杠，缺失前缀或模型名直接返回未命中。
     if (slashIndex <= 0 || slashIndex >= fullModel.length - 1) return undefined;
 
-    const providerId = fullModel.slice(0, slashIndex).trim();    //M 第一段作为供应商 ID
-    const modelId = fullModel.slice(slashIndex + 1).trim();      //M 剩余部分作为上游模型名
+    const providerId = fullModel.slice(0, slashIndex).trim();    // 第一段作为供应商 ID
+    const modelId = fullModel.slice(slashIndex + 1).trim();      // 剩余部分作为上游模型名
     const provider = this.config.providers[providerId];
-    //G 配置中不存在对应供应商时返回 undefined，由上游调用方显式报错。
+    // 配置中不存在对应供应商时返回 undefined，由上游调用方显式报错。
     if (provider === undefined) return undefined;
 
     return {
@@ -156,10 +156,10 @@ export class Resources extends cordis.Service {
    * @returns {boolean} 首次登记成功返回 true；已存在同名清单返回 false。
    */
   recordModuleManifest(manifest) {
-    //G 同名模块清单已存在时幂等返回 false，避免重复挂载产生重复条目。
+    // 同名模块清单已存在时幂等返回 false，避免重复挂载产生重复条目。
     if (this.moduleManifests.some((entry) => entry.name === manifest.name)) return false;
 
-    const manifests = this.moduleManifests;  //M 供卸载回调捕获清单数组引用
+    const manifests = this.moduleManifests;  // 供卸载回调捕获清单数组引用
     this.ctx.effect(() => {
       manifests.push(manifest);
       return () => {
@@ -169,7 +169,7 @@ export class Resources extends cordis.Service {
         }
       };
     });
-    //M 自动将 manifest.listens 同步登记到 eventBindings，消除手工重复登记。
+    // 自动将 manifest.listens 同步登记到 eventBindings，消除手工重复登记。
     for (const listenSpec of manifest.listens) {
       this.recordEventBinding({
         event: listenSpec.event,        /** 监听的事件名称 */
@@ -198,7 +198,7 @@ export class Resources extends cordis.Service {
     );
     if (exists) return;
 
-    const bindings = this.eventBindings;  //M 供卸载回调捕获登记表引用
+    const bindings = this.eventBindings;  // 供卸载回调捕获登记表引用
     this.ctx.effect(() => {
       bindings.push(binding);
       return () => {
@@ -238,7 +238,7 @@ export class Resources extends cordis.Service {
   getRuntimeDir(subDir) {
     const segments = subDir.split(/[\\/]/u);
     const hasInvalidPrefix = subDir.length === 0 || subDir.startsWith('\\') || /^[A-Za-z]:/u.test(subDir);
-    //G 拦截空路径、盘符绝对路径与 .. 越权段，杜绝目录穿越逃逸出数据根目录。
+    // 拦截空路径、盘符绝对路径与 .. 越权段，杜绝目录穿越逃逸出数据根目录。
     if (hasInvalidPrefix || path.isAbsolute(subDir) || segments.includes('..')) {
       throw new Error(`非法运行时子目录名：${subDir}`);
     }

@@ -46,7 +46,7 @@ export class Tools extends cordis.Service {
    * @param {import('./Types.ts').ToolSpec} toolSpec 工具元数据、参数 Schema 与执行回调。
    */
   register(toolSpec) {
-    //G 禁止同名工具静默覆盖，保障工具登记表归属唯一。
+    // 禁止同名工具静默覆盖，保障工具登记表归属唯一。
     if (this.toolSpecs.has(toolSpec.name)) {
       throw new Error(`工具 ${toolSpec.name} 已经登记过了`);
     }
@@ -90,14 +90,14 @@ export class Tools extends cordis.Service {
    * @returns {Promise<import('./Types.ts').ToolOutcome>} 工具执行产出或拦截摘要。
    */
   async execute(toolCall, session, abortSignal) {
-    //G 会话已退出运行态或中止信号触发时直接拒执行。
+    // 会话已退出运行态或中止信号触发时直接拒执行。
     if (session.row.state !== 'running' || abortSignal.aborted) {
       return { text: '未执行：会话已停止', isError: true };
     }
 
     /** @type {import('./Types.ts').ToolGate} */
     const toolGate = { session, call: toolCall };
-    //M 关口三：顺序询问安全/策略插件是否拒单次(deny)或喊停整轮(stop)。
+    // 关口三：顺序询问安全/策略插件是否拒单次(deny)或喊停整轮(stop)。
     await this.bus.emit({
       from: 'tools',
       event: 'session/before-tool',
@@ -105,10 +105,10 @@ export class Tools extends cordis.Service {
       payload: toolGate,
       reason: '关口三：执行工具前串行审查 deny 或 stop',
     });
-    //G 关口三等待期间若外部已喊停会话，立即终止本次执行。
+    // 关口三等待期间若外部已喊停会话，立即终止本次执行。
     if (abortSignal.aborted) return { text: '未执行：会话已停止', isError: true };
 
-    //G 区分 stop（喊停整轮会话）与 deny（仅拦截本次工具调用）两类关口裁决。
+    // 区分 stop（喊停整轮会话）与 deny（仅拦截本次工具调用）两类关口裁决。
     if (toolGate.stop !== undefined) {
       session.stop(toolGate.stop);
       return { text: `未执行：${toolGate.stop}`, isError: true };
@@ -118,7 +118,7 @@ export class Tools extends cordis.Service {
     const toolSpec = this.toolSpecs.get(toolCall.name);
     if (toolSpec === undefined) return { text: `没有这个工具：${toolCall.name}`, isError: true };
 
-    //G 工具未向当前会话类型开放时收敛为可读错误结果。
+    // 工具未向当前会话类型开放时收敛为可读错误结果。
     if (!toolSpec.sessionKinds.includes(session.row.kind)) {
       return { text: `没有这个工具：${toolCall.name}`, isError: true };
     }

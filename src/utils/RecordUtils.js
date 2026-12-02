@@ -24,7 +24,7 @@ export function generateId20(now = new Date()) {
   const mi = String(now.getMinutes()).padStart(2, '0');
   const ss = String(now.getSeconds()).padStart(2, '0');
   const ms = String(now.getMilliseconds()).padStart(3, '0');
-  const rand3 = String(crypto.randomInt(0, 1000)).padStart(3, '0');  //M 3 位加密随机补齐到 20 位
+  const rand3 = String(crypto.randomInt(0, 1000)).padStart(3, '0');  // 3 位加密随机补齐到 20 位
   return `${yyyy}${mm}${dd}${hh}${mi}${ss}${ms}${rand3}`;
 }
 
@@ -73,7 +73,7 @@ export function readStringList(rawList) {
   if (!Array.isArray(rawList)) return [];
 
   /** @type {string[]} */
-  const items = [];  //M 过滤后的有效字符串集合
+  const items = [];  // 过滤后的有效字符串集合
   for (const item of rawList) {
     if (typeof item === 'string' && item.trim().length > 0) {
       items.push(item.trim());
@@ -104,7 +104,7 @@ export function getErrorMessage(error) {
 export function 观察执行结果(runner, onDone) {
   try {
     const raw = runner();
-    //M 按鸭子类型识别 PromiseLike 异步结果：异步挂接 .then 回调，同步立即执行 onDone。
+    // 按鸭子类型识别 PromiseLike 异步结果：异步挂接 .then 回调，同步立即执行 onDone。
     const isAsync = (typeof raw === 'object' || typeof raw === 'function')
       && raw !== null && typeof (/** @type {{ readonly then?: unknown }} */ (raw)).then === 'function';
     if (isAsync) {

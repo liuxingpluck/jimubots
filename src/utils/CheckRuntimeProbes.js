@@ -89,7 +89,7 @@ export async function 检查两级会话日志(errors) {
 
     const masterText = fs.readFileSync(app.bus.logFilePath, 'utf8');
     const pointerTarget = `logs/sessions/${sessionId}.log`;
-    //M 验证总日志仅保留唯一一条 [SESSION] 指针，绝不混入单会话细节轨迹。
+    // 验证总日志仅保留唯一一条 [SESSION] 指针，绝不混入单会话细节轨迹。
     if (!masterText.includes(`[SESSION] ${sessionId}`) || !masterText.includes(pointerTarget)) {
       errors.push('[总日志指针缺失] jimu-YYYYMMDD.log 未登记 [SESSION] 切片指针行');
     }
@@ -205,7 +205,11 @@ async function 检查Store与会话落盘(app, errors) {
       {
         plugin: 'check',
         name: 'check_probe_items',
-        createSql: 'CREATE TABLE IF NOT EXISTS check_probe_items (id TEXT PRIMARY KEY, label TEXT NOT NULL);',
+        createSql: `
+CREATE TABLE IF NOT EXISTS check_probe_items (
+  id          TEXT    PRIMARY KEY,       -- 探针测试记录主键
+  label       TEXT    NOT NULL           -- 探针测试标签文本
+);`.trim(),
       },
     ],
     reason: '验证插件通过 Store 注册自定义业务表',

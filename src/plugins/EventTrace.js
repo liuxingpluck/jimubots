@@ -53,7 +53,7 @@ export class EventTrace extends cordis.Service {
     /** @readonly @type {readonly string[]} */
     this.events = [...subscribed];
 
-    //M 遍历在线模块清单全部 emits，动态挂载只读旁听观察函数。
+    // 遍历在线模块清单全部 emits，动态挂载只读旁听观察函数。
     for (const eventName of this.events) {
       ctx.on(/** @type {never} */ (eventName), (/** @type {unknown[]} */ ...args) => {
         this.onEvent(eventName, args);

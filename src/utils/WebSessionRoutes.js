@@ -361,7 +361,7 @@ export function 注册会话与对话路由(deps) {
     });
     prepared.session.send(messageText);
 
-    //M 异步后台推进模型主循环，立即返回 202 Accepted 与 sessionId 供前端接 SSE 流。
+    // 异步后台推进模型主循环，立即返回 202 Accepted 与 sessionId 供前端接 SSE 流。
     void prepared.session.run();
 
     await reply.code(202).send({

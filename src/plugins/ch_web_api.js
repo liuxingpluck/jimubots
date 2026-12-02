@@ -19,14 +19,13 @@ const DEFAULT_HTTP_HOST = '127.0.0.1';
 /** 默认独立开发端口号（严格与线上 30186 隔离）。 */
 const DEFAULT_HTTP_PORT = 30086;
 
-/** web_preferences 表建表 SQL（由 ch_web_api 自行定义并交 Store 登记）。 */
-const WEB_PREFS_CREATE_SQL = [
-  'CREATE TABLE IF NOT EXISTS web_preferences (',
-  '  pref_key TEXT PRIMARY KEY,',
-  '  value_json TEXT NOT NULL,',
-  '  updated_at INTEGER NOT NULL',
-  ');',
-].join('\n');
+/** web_preferences 表建表 SQL（由 ch_web_api 自行定义并交 Store 登记，每列附对齐 SQL 中文注释）。 */
+const WEB_PREFS_CREATE_SQL = `
+CREATE TABLE IF NOT EXISTS web_preferences (
+  pref_key    TEXT    PRIMARY KEY,       -- 前端偏好配置唯一键名（如 console_prefs）
+  value_json  TEXT    NOT NULL,          -- 序列化后的偏好配置 JSON 内容
+  updated_at  INTEGER NOT NULL           -- 最近保存毫秒时间戳
+);`.trim();
 
 /** Cordis HTTP 渠道服务（遵循 ch_ 前缀规范）。 */
 export class WebApiChannel extends cordis.Service {
@@ -86,7 +85,7 @@ export class WebApiChannel extends cordis.Service {
     /** @private @readonly @type {string} */
     this.appVersion = webChatHelpers.readPackageVersion();
 
-    //M 向 Store 自声明并幂等注册 web_preferences 表，独立管理前端界面引导偏好。
+    // 向 Store 自声明并幂等注册 web_preferences 表，独立管理前端界面引导偏好。
     this.bus.callFn({
       from: 'ch_web_api',
       plugin: 'store',
@@ -101,7 +100,7 @@ export class WebApiChannel extends cordis.Service {
       reason: '注册前端引导与界面偏好持久化表',
     });
 
-    //M 创建无噪声 Fastify 实例并挂载请求日志钩子，按静态资源 -> 系统配置 -> 会话对话顺序注册路由。
+    // 创建无噪声 Fastify 实例并挂载请求日志钩子，按静态资源 -> 系统配置 -> 会话对话顺序注册路由。
     /** @private @readonly @type {import('fastify').FastifyInstance} */
     this.app = fastifyMod.fastify({ logger: false });
     webHttpTrace.挂载请求日志钩子(this.app, this.bus);
@@ -157,7 +156,7 @@ export class WebApiChannel extends cordis.Service {
    */
   async 启动监听() {
     await this.app.listen({ host: this.host, port: this.port });
-    //M 当传入 port=0 申请临时端口时，回写系统分配的真实端口与完整基址。
+    // 当传入 port=0 申请临时端口时，回写系统分配的真实端口与完整基址。
     const addr = this.app.server.address();
     if (addr !== null && typeof addr !== 'string') {
       this.port = addr.port;

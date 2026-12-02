@@ -56,7 +56,7 @@ export class WebSseHub {
    * @returns {void} 无返回值。
    */
   attachStream(sessionId, req, reply, snapshot) {
-    //M 接管 Fastify 底层响应流，自行下发 SSE 响应头并维持持久连接。
+    // 接管 Fastify 底层响应流，自行下发 SSE 响应头并维持持久连接。
     void reply.hijack();
     reply.raw.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
@@ -108,7 +108,7 @@ export class WebSseHub {
      * @returns {void} 无返回值。
      */
     const cleanup = () => {
-      //G 防止 req.close / reply.close / end() 多路径并发触发导致重复清理。
+      // 防止 req.close / reply.close / end() 多路径并发触发导致重复清理。
       if (closed) return;
 
       closed = true;
@@ -126,7 +126,7 @@ export class WebSseHub {
     heartbeat = setInterval(() => {
       handle.write(': ping\n\n');
     }, SSE_HEARTBEAT_MS);
-    //M 调用 unref() 避免空转心跳定时器阻止服务端优雅停机退出。
+    // 调用 unref() 避免空转心跳定时器阻止服务端优雅停机退出。
     heartbeat.unref();
 
     req.raw.on('close', cleanup);
@@ -147,7 +147,7 @@ export class WebSseHub {
     };
     handle.write(formatSseFrame('session', sessionPayload));
 
-    //G 若建连瞬间会话已到达终态，首推 session 后立即补发 done 并收口关闭连接。
+    // 若建连瞬间会话已到达终态，首推 session 后立即补发 done 并收口关闭连接。
     if (TERMINAL_STATES.has(snapshot.state)) {
       handle.write(
         formatSseFrame('done', {

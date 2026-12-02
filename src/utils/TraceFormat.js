@@ -75,7 +75,7 @@ export function 解析总线日志路径(options, defaultDataDir) {
   if (rawLogDir === undefined) {
     rawLogDir = path.join(path.resolve(dataDir), 'logs');
   }
-  //G 禁用日志总开关或显式传入空 logDir 时返回空串，关闭后续一切写盘动作。
+  // 禁用日志总开关或显式传入空 logDir 时返回空串，关闭后续一切写盘动作。
   if (!enableLog || rawLogDir.length === 0) {
     return { resolvedDir: '', sessionsLogDirPath: '', logFilePath: '' };
   }
@@ -134,7 +134,7 @@ function 解析单行堆栈(stackLine) {
     return undefined;
   }
 
-  //M 将 ESM 堆栈中的 file:// URL 还原为本地文件系统路径后再做相对化。
+  // 将 ESM 堆栈中的 file:// URL 还原为本地文件系统路径后再做相对化。
   if (rawFile.startsWith('file://')) {
     rawFile = url.fileURLToPath(rawFile);
   }
@@ -163,7 +163,7 @@ export function 抓取调用位置(stackText, rootDir) {
     }
 
     const relPath = path.relative(rootDir, parsed.filePath).split(path.sep).join('/');
-    //G 跳过 Bus 门面与格式化工具自身栈帧，精准命中真实发起跨模块调用的业务位置。
+    // 跳过 Bus 门面与格式化工具自身栈帧，精准命中真实发起跨模块调用的业务位置。
     if (!relPath.startsWith('..')) {
       if (BUS_INTERNAL_PATHS.has(relPath)) {
         continue;

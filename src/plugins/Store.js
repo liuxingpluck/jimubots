@@ -19,15 +19,14 @@ const SAFE_TABLE_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 /** 迁移账本表物理名称。 */
 const STORE_LEDGER_TABLE = '_store_tables';
 
-/** 迁移账本建表语句。 */
-const STORE_LEDGER_DDL = [
-  `CREATE TABLE IF NOT EXISTS ${STORE_LEDGER_TABLE} (`,
-  '  table_name TEXT PRIMARY KEY,',
-  '  plugin TEXT NOT NULL,',
-  '  create_sql TEXT NOT NULL,',
-  '  updated_at INTEGER NOT NULL',
-  ');',
-].join('\n');
+/** 迁移账本建表语句（每列附对齐 SQL 中文注释）。 */
+const STORE_LEDGER_DDL = `
+CREATE TABLE IF NOT EXISTS ${STORE_LEDGER_TABLE} (
+  table_name  TEXT    PRIMARY KEY,       -- 已登记的物理数据表名
+  plugin      TEXT    NOT NULL,          -- 注册该表的业务插件名称
+  create_sql  TEXT    NOT NULL,          -- 建表 DDL 原始语句快照
+  updated_at  INTEGER NOT NULL           -- 最近登记毫秒时间戳
+);`.trim();
 
 /**
  * 将 SQLite 原始绑定参数规整为 Node v24 与 Bun 均兼容的标量数组。
@@ -252,7 +251,7 @@ function 打开双运行时连接(dbPath) {
             stmt.run(...bindings);
             return { rows: [] };
           }
-          //M Bun sqlite 使用 stmt.values() 直接返回按列顺序排列的值数组供 Drizzle 映射。
+          // Bun sqlite 使用 stmt.values() 直接返回按列顺序排列的值数组供 Drizzle 映射。
           const valueRows = stmt.values(...bindings);
           if (method === 'get') return { rows: valueRows[0] };
 
@@ -268,7 +267,7 @@ function 打开双运行时连接(dbPath) {
           try {
             rawDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');
           } catch {
-            //G 忽略关闭前只读库或无 WAL 时的检查点告警。
+            // 忽略关闭前只读库或无 WAL 时的检查点告警。
           }
         }
         rawDb.close();
@@ -276,7 +275,7 @@ function 打开双运行时连接(dbPath) {
     };
   }
 
-  //M Node v24 分支：加载内置 node:sqlite DatabaseSync 并开启 WAL + 5s 锁等待。
+  // Node v24 分支：加载内置 node:sqlite DatabaseSync 并开启 WAL + 5s 锁等待。
   const nodeSqlite = /** @type {typeof import('node:sqlite')} */ (加载内置模块('node:sqlite'));
   const rawDb = new nodeSqlite.DatabaseSync(dbPath);
   rawDb.exec('PRAGMA journal_mode = WAL;');
@@ -425,7 +424,7 @@ export class Store extends cordis.Service {
           try {
             adapterRef.close();
           } catch {
-            //G 忽略重复关闭导致的句柄异常，确保容器卸载不崩。
+            // 忽略重复关闭导致的句柄异常，确保容器卸载不崩。
           }
         }
       };

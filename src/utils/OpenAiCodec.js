@@ -68,7 +68,7 @@ export function buildOpenAiMessages(systemPrompts, messages) {
   }
 
   for (const item of messages) {
-    //M 将工具执行结果映射为 OpenAI 协议的 role=tool 消息。
+    // 将工具执行结果映射为 OpenAI 协议的 role=tool 消息。
     if (item.role === 'toolResult') {
       let toolCallId = '';
       if (item.toolCallId !== undefined) {
@@ -78,7 +78,7 @@ export function buildOpenAiMessages(systemPrompts, messages) {
       continue;
     }
 
-    //M 保留助手消息的 tool_calls，避免后续 role=tool 消息因缺少前置 tool_calls 导致上游 400 报错。
+    // 保留助手消息的 tool_calls，避免后续 role=tool 消息因缺少前置 tool_calls 导致上游 400 报错。
     if (item.role === 'assistant' && item.toolCalls !== undefined && item.toolCalls.length > 0) {
       /** @type {OpenAiToolCallPayload[]} */
       const serializedCalls = [];
@@ -163,7 +163,7 @@ export function parseOpenAiResponse(rawJson) {
     if (typeof fn.name === 'string') {
       toolName = fn.name;
     }
-    //G 忽略缺少工具名的畸形调用项，防止生成无效工具调用。
+    // 忽略缺少工具名的畸形调用项，防止生成无效工具调用。
     if (toolName.length === 0) {
       continue;
     }
@@ -175,7 +175,7 @@ export function parseOpenAiResponse(rawJson) {
         const decoded = JSON.parse(fn.arguments);
         parsedArgs = recordUtils.转为普通对象(decoded);
       } catch {
-        //G 上游模型返回非法 JSON 工具参数时兜底回落为空对象，交给工具参数校验层给出清晰提示。
+        // 上游模型返回非法 JSON 工具参数时兜底回落为空对象，交给工具参数校验层给出清晰提示。
         parsedArgs = {};
       }
     }

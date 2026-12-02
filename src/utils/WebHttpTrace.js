@@ -104,7 +104,7 @@ function 提取请求会话编号(req) {
  * @returns {void} 无返回值。
  */
 export function 挂载请求日志钩子(app, bus) {
-  //M onRequest 阶段利用 AsyncLocalStorage 静默高频只读轮询的整条异步链路，绝不污染总日志。
+  // onRequest 阶段利用 AsyncLocalStorage 静默高频只读轮询的整条异步链路，绝不污染总日志。
   app.addHook('onRequest', (req, _reply, done) => {
     const pathname = 提取纯路径(req.url);
     if (是否静默轮询请求(req.method, pathname)) {
@@ -116,7 +116,7 @@ export function 挂载请求日志钩子(app, bus) {
     done();
   });
 
-  //M preHandler 阶段已完成路径与请求体解析，提前打印顶层 [HTTP] 入口行排在下游 [CALL]/[EMIT] 之前。
+  // preHandler 阶段已完成路径与请求体解析，提前打印顶层 [HTTP] 入口行排在下游 [CALL]/[EMIT] 之前。
   app.addHook('preHandler', (req, _reply, done) => {
     const pathname = 提取纯路径(req.url);
     if (是否静默轮询请求(req.method, pathname)) {

@@ -62,7 +62,7 @@ export class Bus {
     this.enableLog = options.enableLog !== false;
     this.onLog = options.onLog;
 
-    //M 委托纯辅助函数推导总日志与切片日志路径，启用写盘时预先建好 logs 根目录。
+    // 委托纯辅助函数推导总日志与切片日志路径，启用写盘时预先建好 logs 根目录。
     const paths = traceFormat.解析总线日志路径(options, DEFAULT_DATA_DIR);
     if (paths.resolvedDir.length > 0) {
       fs.mkdirSync(paths.resolvedDir, { recursive: true });
@@ -172,7 +172,7 @@ export class Bus {
         if (error === undefined) {
           out = traceSummary.提炼值摘要(result);
         }
-        //M 若当前无 ALS 会话上下文（如 sessions.create 新建瞬间），尝试从返回值提炼会话 ID。
+        // 若当前无 ALS 会话上下文（如 sessions.create 新建瞬间），尝试从返回值提炼会话 ID。
         let targetSid = activeSid;
         if (targetSid.length === 0 && error === undefined) {
           targetSid = traceSummary.提取会话编号(result);
@@ -303,7 +303,7 @@ export class Bus {
       const invokeHandler = (): BusEventMap[E]['result'] => {
         return this.runWithSession(sid, () => params.handler(payload as BusEventMap[E]['payload']));
       };
-      //G 用观察包装记录 [HANDLE] 耗时并原样透传返回值，绝不干扰 first 语义短路判断。
+      // 用观察包装记录 [HANDLE] 耗时并原样透传返回值，绝不干扰 first 语义短路判断。
       return recordUtils.观察执行结果(invokeHandler, (result, error) => {
         const ms = traceFormat.formatElapsedMs(startMs);
         const line = traceFormat.formatBusLine('HANDLE', {
@@ -357,7 +357,7 @@ export class Bus {
 
     for (const arg of args) {
       if (typeof arg === 'string') {
-        //G 仅对 sessions/sessionStore 的首参字符串按会话 ID 匹配，防文件路径误匹配。
+        // 仅对 sessions/sessionStore 的首参字符串按会话 ID 匹配，防文件路径误匹配。
         if (plugin === 'sessions' || plugin === 'sessionStore') {
           const directSid = traceSummary.提取会话编号(arg);
           if (directSid.length > 0) return directSid;
@@ -537,7 +537,7 @@ export class Bus {
   private writeLog(line: string, sessionId: string): void {
     if (!this.enableLog || this.silentStorage.getStore() === true) return;
 
-    //M 有归属会话时：总日志仅打一次 [SESSION] 指针行，细节全量路由到单会话切片文件。
+    // 有归属会话时：总日志仅打一次 [SESSION] 指针行，细节全量路由到单会话切片文件。
     if (sessionId.length > 0) {
       this.announceSessionPointer(sessionId);
       let sessionLogFile = '';

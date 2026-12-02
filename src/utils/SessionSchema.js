@@ -37,39 +37,37 @@ export const messagesTable = sqliteCore.sqliteTable('messages', {
   timestamp: sqliteCore.integer('timestamp').notNull(),           /** 消息写入毫秒时间戳 */
 });
 
-/** sessions 表幂等建表 DDL。 */
-export const SESSIONS_CREATE_SQL = [
-  'CREATE TABLE IF NOT EXISTS sessions (',
-  '  id TEXT PRIMARY KEY,',
-  '  bot_id TEXT NOT NULL,',
-  '  bot_name TEXT NOT NULL,',
-  '  workspace TEXT NOT NULL,',
-  '  kind TEXT NOT NULL,',
-  '  channel TEXT NOT NULL,',
-  '  model TEXT NOT NULL,',
-  '  state TEXT NOT NULL,',
-  '  steps INTEGER NOT NULL,',
-  '  reply TEXT NOT NULL,',
-  '  meta_json TEXT NOT NULL,',
-  '  created_at INTEGER NOT NULL,',
-  '  updated_at INTEGER NOT NULL',
-  ');',
-].join('\n');
+/** sessions 表幂等建表 DDL（每列附对齐 SQL 中文注释，入库 .schema 亦清晰可读）。 */
+export const SESSIONS_CREATE_SQL = `
+CREATE TABLE IF NOT EXISTS sessions (
+  id          TEXT    PRIMARY KEY,       -- 20 位时间有序会话编号
+  bot_id      TEXT    NOT NULL,          -- 归属机器人 ID
+  bot_name    TEXT    NOT NULL,          -- 归属机器人展示名称
+  workspace   TEXT    NOT NULL,          -- 关联工作区名称
+  kind        TEXT    NOT NULL,          -- 会话类型（front / back）
+  channel     TEXT    NOT NULL,          -- 来源渠道标识（http / cli / feishu）
+  model       TEXT    NOT NULL,          -- 当前会话绑定的模型标识
+  state       TEXT    NOT NULL,          -- 运行状态（idle / running / done / stopped / failed）
+  steps       INTEGER NOT NULL,          -- 已推进的推理轮次数
+  reply       TEXT    NOT NULL,          -- 最近一次最终回复或中止说明
+  meta_json   TEXT    NOT NULL,          -- 序列化后的扩展元数据 JSON
+  created_at  INTEGER NOT NULL,          -- 创建毫秒时间戳
+  updated_at  INTEGER NOT NULL           -- 最近更新毫秒时间戳
+);`.trim();
 
-/** messages 表幂等建表 DDL。 */
-export const MESSAGES_CREATE_SQL = [
-  'CREATE TABLE IF NOT EXISTS messages (',
-  '  id TEXT PRIMARY KEY,',
-  '  session_id TEXT NOT NULL,',
-  '  seq INTEGER NOT NULL,',
-  '  role TEXT NOT NULL,',
-  '  text TEXT NOT NULL,',
-  '  tool_calls_json TEXT NOT NULL,',
-  '  tool_call_id TEXT NOT NULL,',
-  '  is_error INTEGER NOT NULL,',
-  '  timestamp INTEGER NOT NULL',
-  ');',
-].join('\n');
+/** messages 表幂等建表 DDL（每列附对齐 SQL 中文注释，入库 .schema 亦清晰可读）。 */
+export const MESSAGES_CREATE_SQL = `
+CREATE TABLE IF NOT EXISTS messages (
+  id              TEXT    PRIMARY KEY,   -- 20 位时间有序消息编号
+  session_id      TEXT    NOT NULL,      -- 所属会话编号
+  seq             INTEGER NOT NULL,      -- 会话内从 0 递增的消息序号
+  role            TEXT    NOT NULL,      -- 角色（user / assistant / toolResult）
+  text            TEXT    NOT NULL,      -- 消息正文或工具输出文本
+  tool_calls_json TEXT    NOT NULL,      -- 序列化工具调用数组 JSON
+  tool_call_id    TEXT    NOT NULL,      -- 工具结果关联的调用 ID
+  is_error        INTEGER NOT NULL,      -- 是否表示工具报错（0/1）
+  timestamp       INTEGER NOT NULL       -- 消息写入毫秒时间戳
+);`.trim();
 
 /** 会话与消息表加速查询索引 DDL 列表。 */
 export const SESSION_INDEXES_SQL = [
@@ -107,7 +105,7 @@ export function 转为会话摘要(dbRow) {
       const decoded = JSON.parse(dbRow.metaJson);
       parsedMeta = recordUtils.转为普通对象(decoded);
     } catch {
-      //G 损坏或非对象 JSON 兜底回落为空扩展字典，防止历史查询整页失败。
+      // 损坏或非对象 JSON 兜底回落为空扩展字典，防止历史查询整页失败。
       parsedMeta = {};
     }
   }

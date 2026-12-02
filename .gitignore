@@ -27,17 +27,16 @@ config.yaml
 .env
 .env.*
 
-# 内部协作笔记与本机运维脚本（保留 ztools/eslint-plugin-jimubots 与 ztools/check-rules）
+# 内部协作笔记、架构文档、本地自检规则与运维脚本（绝不入公网库）
 docs/协作/
 docs/开发进度/
 docs/架构文档/
 docs/WINDOWS_BIGBROTHER_COLLAB_GUIDE.md
 apps/shell/README.md
 .test_runner.sh
-ztools/dsh-control/
-ztools/wait-relay/
-ztools/checklist-worker/
-ztools/sys-watch/
+eslint.config.mjs
+ztools/
+rules/
 
 # 临时安装包与杂项大文件
 zohters/

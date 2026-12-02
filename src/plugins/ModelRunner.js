@@ -20,7 +20,7 @@ export { buildOpenAiMessages } from '../utils/OpenAiCodec.js';
 async function 请求兼容模型接口(provider, modelId, request) {
   const cleanBase = provider.baseUrl.replace(/\/+$/u, '');
   let endpoint = `${cleanBase}/chat/completions`;
-  //M 兼容配置中已包含完整 /chat/completions 路径的上游供应商地址。
+  // 兼容配置中已包含完整 /chat/completions 路径的上游供应商地址。
   if (cleanBase.endsWith('/chat/completions')) {
     endpoint = cleanBase;
   }
@@ -47,7 +47,7 @@ async function 请求兼容模型接口(provider, modelId, request) {
     signal: request.signal,               /** 关联会话中止信号 */
   });
   const responseText = await response.text();
-  //G 上游非 2xx 响应直接截断正文并显式抛错，由会话主循环收敛为 failed。
+  // 上游非 2xx 响应直接截断正文并显式抛错，由会话主循环收敛为 failed。
   if (!response.ok) {
     throw new Error(`上游模型接口报错（HTTP ${String(response.status)}）：${responseText.slice(0, 300)}`);
   }
@@ -105,7 +105,7 @@ export class ModelRunner extends cordis.Service {
    * @returns {Promise<boolean>} 已处理并收口时返回 true。
    */
   async handleCallModel(request) {
-    //G 若前置或同级监听器已填充回复或写入 stop，直接返回 true 收口避免重复发起上游请求。
+    // 若前置或同级监听器已填充回复或写入 stop，直接返回 true 收口避免重复发起上游请求。
     if (request.answer !== undefined || request.stop !== undefined) return true;
 
     const target = this.bus.callFn({
@@ -115,7 +115,7 @@ export class ModelRunner extends cordis.Service {
       args: [request.model],
       reason: '按 provider/model 解析上游供应商配置与纯模型名',
     });
-    //G 找不到对应供应商或缺少 base_url 时直接显式报错，严禁假回复兜底。
+    // 找不到对应供应商或缺少 base_url 时直接显式报错，严禁假回复兜底。
     if (target === undefined) {
       throw new Error(`在 config.yaml 的 providers 中找不到模型对应的供应商：${request.model}`);
     }

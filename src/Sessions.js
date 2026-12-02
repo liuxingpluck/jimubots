@@ -82,7 +82,7 @@ export class Session {
    * @param {unknown} value 可序列化的扩展数据。
    */
   写入扩展数据(key, value) {
-    //G 拒绝写入原型污染保留键，确保会话扩展字典安全。
+    // 拒绝写入原型污染保留键，确保会话扩展字典安全。
     if (recordUtils.RESERVED_PROTO_KEYS.has(key)) {
       throw new Error(`非法会话扩展键名：${key}`);
     }
@@ -94,7 +94,7 @@ export class Session {
    * @returns {Promise<import('./Types.ts').SessionRow>} 推进完成后的最终会话状态行快照。
    */
   async run() {
-    //G 防止同一会话实例并发重入主循环。
+    // 防止同一会话实例并发重入主循环。
     if (this.row.state === 'running') return this.row;
 
     return this.bus.runWithSession(this.row.id, async () => {
@@ -111,7 +111,7 @@ export class Session {
         this.切换状态('stopped');
         return this.row;
       } catch (loopError) {
-        //G 捕获主循环未预料异常并收敛为 failed 状态，避免未处理拒绝拖垮进程。
+        // 捕获主循环未预料异常并收敛为 failed 状态，避免未处理拒绝拖垮进程。
         this.row.reply = recordUtils.getErrorMessage(loopError);
         this.切换状态('failed');
         return this.row;
@@ -146,7 +146,7 @@ export class Session {
       signal: abortSignal,              /** 本轮运行的中止控制信号 */
     };
 
-    //M 阶段一（前置关口）：仅询问各插件是否要改写提示词/上下文或拦停，绝不在此调模型。
+    // 阶段一（前置关口）：仅询问各插件是否要改写提示词/上下文或拦停，绝不在此调模型。
     await this.bus.emit({
       from: 'sessions',
       event: 'session/before-model',
@@ -159,7 +159,7 @@ export class Session {
       return 'halt';
     }
 
-    //M 阶段二（模型执行）：以 first 语义触发 session/call-model，首个回写并收口的模型服务立即结束。
+    // 阶段二（模型执行）：以 first 语义触发 session/call-model，首个回写并收口的模型服务立即结束。
     await this.bus.emit({
       from: 'sessions',
       event: 'session/call-model',
@@ -171,14 +171,14 @@ export class Session {
       this.stop(chatRequest.stop);
       return 'halt';
     }
-    //G 无任何模型服务回写 answer 时显式收敛为 failed（严禁假回复兜底）。
+    // 无任何模型服务回写 answer 时显式收敛为 failed（严禁假回复兜底）。
     if (chatRequest.answer === undefined) {
       this.row.reply = '失败：未挂载响应 session/call-model 的模型服务';
       this.切换状态('failed');
       return 'halt';
     }
 
-    //M 阶段三（后置关口）：模型返回后允许各插件审查、改写或拦停。
+    // 阶段三（后置关口）：模型返回后允许各插件审查、改写或拦停。
     /** @type {import('./Types.ts').AnsweredRequest} */
     const answeredRequest = { ...chatRequest, answer: chatRequest.answer };
     await this.bus.emit({
@@ -213,7 +213,7 @@ export class Session {
    */
   async executeToolCalls(toolCalls, abortSignal) {
     for (const toolCall of toolCalls) {
-      //M 经 Tools.execute 过关口三执行单个工具，再过关口四审查或改写结果后追加进历史。
+      // 经 Tools.execute 过关口三执行单个工具，再过关口四审查或改写结果后追加进历史。
       const toolOutcome = await this.bus.callFn({
         from: 'sessions',
         plugin: 'tools',
@@ -347,7 +347,7 @@ export class Sessions extends cordis.Service {
     }
 
     const existing = this.sessionRecords.get(sessionId);
-    //M 命中已有会话时按需覆盖模型并刷新缓存顺序，避免重复创建同 ID 会话。
+    // 命中已有会话时按需覆盖模型并刷新缓存顺序，避免重复创建同 ID 会话。
     if (existing !== undefined) {
       if (options !== undefined && options.model !== undefined) {
         existing.row.model = options.model;
@@ -412,7 +412,7 @@ export class Sessions extends cordis.Service {
       if (this.sessionRecords.size <= this.maxCachedSessions) {
         break;
       }
-      //G 仅清理非 running 会话，避免驱逐正在推进主循环的活跃实例。
+      // 仅清理非 running 会话，避免驱逐正在推进主循环的活跃实例。
       if (session.row.state !== 'running') {
         this.sessionRecords.delete(id);
       }

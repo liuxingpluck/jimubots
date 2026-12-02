@@ -52,7 +52,7 @@ export function parseCliArgs(argv) {
  */
 export async function runCli(argv) {
   const options = parseCliArgs(argv);
-  //G 缺少提问文本时直接打印用法并退出 2，不进入多余交互循环。
+  // 缺少提问文本时直接打印用法并退出 2，不进入多余交互循环。
   if (options.message.length === 0) {
     console.error('用法：node Cli.js [--data <dir>] [--bot <id>] [--model <provider/model>] "<提问内容>"');
     return 2;
@@ -73,7 +73,7 @@ export async function runCli(argv) {
       reason: '按命令行参数或默认配置定位机器人',
     });
 
-    //M 模型解析优先级：命令行 --model > 机器人默认 model。
+    // 模型解析优先级：命令行 --model > 机器人默认 model。
     let activeModel = '';
     if (selectedBot !== undefined) {
       activeModel = selectedBot.model;
@@ -81,7 +81,7 @@ export async function runCli(argv) {
     if (options.model !== undefined && options.model.length > 0) {
       activeModel = options.model;
     }
-    //G 未指定模型且机器人配置缺少 model 时直接显式报错，绝不回落假实现。
+    // 未指定模型且机器人配置缺少 model 时直接显式报错，绝不回落假实现。
     if (activeModel.length === 0) {
       console.error('[jimu] 未指定模型且 config.yaml 对应机器人未配置 model 字段。');
       return 2;
@@ -171,7 +171,7 @@ if (import.meta.main) {
   runCli(process.argv.slice(2))
     .then((exitCode) => process.exit(exitCode))
     .catch((/** @type {unknown} */ error) => {
-      //G 兜底捕获未处理启动异常并输出简洁错误，防止打印失控堆栈。
+      // 兜底捕获未处理启动异常并输出简洁错误，防止打印失控堆栈。
       let detail = String(error);
       if (error instanceof Error) {
         detail = error.message;

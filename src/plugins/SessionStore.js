@@ -232,7 +232,7 @@ export class SessionStore extends cordis.Service {
   enqueueSessionWrite(sessionId, taskFn) {
     if (this.disposed) return;
 
-    //M 按会话维护尾随 Promise 链，保证同会话增量落盘严格有序而不同会话互不阻塞。
+    // 按会话维护尾随 Promise 链，保证同会话增量落盘严格有序而不同会话互不阻塞。
     let prev = this.writeTailBySession.get(sessionId);
     if (prev === undefined) {
       prev = Promise.resolve();
@@ -244,7 +244,7 @@ export class SessionStore extends cordis.Service {
         }
       })
       .catch(() => {
-        //G 防止单条落盘异常中断同会话后续持久化链。
+        // 防止单条落盘异常中断同会话后续持久化链。
       });
 
     this.writeTailBySession.set(sessionId, nextTask);
@@ -287,7 +287,7 @@ export class SessionStore extends cordis.Service {
     /** @type {Record<string, unknown>} */
     const safeMeta = {};
     for (const [key, val] of Object.entries(row.meta)) {
-      //G systemPrompt 仅供当次推理注入，不重复冗余落盘或外泄。
+      // systemPrompt 仅供当次推理注入，不重复冗余落盘或外泄。
       if (key === 'systemPrompt') {
         continue;
       }

@@ -19,7 +19,7 @@ export function parseProviders(rawProviders) {
   const providers = {};
   for (const [rawId, entry] of Object.entries(rawProviders)) {
     const providerId = rawId.trim();
-    //G 忽略空 ID、原型污染保留键及非对象供应商项，防止配置污染对象原型。
+    // 忽略空 ID、原型污染保留键及非对象供应商项，防止配置污染对象原型。
     if (
       providerId.length === 0
       || recordUtils.RESERVED_PROTO_KEYS.has(providerId)
@@ -107,7 +107,7 @@ export function parsePlugins(rawPlugins) {
   /** @type {import('../Types.ts').PluginMountConfig[]} */
   const plugins = [];
   for (const item of rawPlugins) {
-    //M 支持纯字符串简写（视为无参插件）与带 config 字段的对象完整声明两种格式。
+    // 支持纯字符串简写（视为无参插件）与带 config 字段的对象完整声明两种格式。
     if (typeof item === 'string' && item.trim().length > 0) {
       plugins.push({ name: item.trim(), config: {} });
       continue;
@@ -153,14 +153,14 @@ export function parseConfigYaml(yamlText) {
  * @returns {import('../Types.ts').ConfigSnapshot} 初始只读配置快照。
  */
 export function 加载初始配置(input) {
-  //M 优先级 1：显式注入的内联 YAML 文本。
+  // 优先级 1：显式注入的内联 YAML 文本。
   if (input.configYaml !== undefined) return parseConfigYaml(input.configYaml);
 
-  //M 优先级 2：直接从磁盘无损读取 config.yaml。
+  // 优先级 2：直接从磁盘无损读取 config.yaml。
   if (fs.existsSync(input.configPath)) {
     return parseConfigYaml(fs.readFileSync(input.configPath, 'utf8'));
   }
 
-  //G 优先级 3：尚无配置文件时回落为空配置快照。
+  // 优先级 3：尚无配置文件时回落为空配置快照。
   return parseConfigYaml('');
 }

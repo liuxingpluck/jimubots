@@ -17,7 +17,7 @@ export function 构造初始会话行(id, options) {
   if (options !== undefined && options.seed !== undefined && options.seed.state !== undefined) {
     initialState = options.seed.state;
   }
-  //G 历史种子残留的 running 状态已无存活执行循环，恢复时降级为 idle 防重入死锁。
+  // 历史种子残留的 running 状态已无存活执行循环，恢复时降级为 idle 防重入死锁。
   if (initialState === 'running') {
     initialState = 'idle';
   }
@@ -35,7 +35,7 @@ export function 构造初始会话行(id, options) {
   const initialMeta = {};
   if (rawMeta !== undefined) {
     for (const [key, value] of Object.entries(rawMeta)) {
-      //G 拦截原型污染保留键，防止外部种子数据污染 session.row.meta 原型链。
+      // 拦截原型污染保留键，防止外部种子数据污染 session.row.meta 原型链。
       if (recordUtils.RESERVED_PROTO_KEYS.has(key)) {
         continue;
       }
@@ -95,7 +95,7 @@ export function 刷新缓存顺序(map, key, value) {
 export async function 安全执行工具(requiredParams, toolCall, runner) {
   if (requiredParams !== undefined) {
     for (const paramName of requiredParams) {
-      //G 缺失必填参数时直接收敛为错误结果，避免进入工具本体抛出未校验异常。
+      // 缺失必填参数时直接收敛为错误结果，避免进入工具本体抛出未校验异常。
       if (toolCall.arguments[paramName] === undefined) {
         return { text: `参数校验失败：缺少必填字段 ${paramName}`, isError: true };
       }
@@ -105,7 +105,7 @@ export async function 安全执行工具(requiredParams, toolCall, runner) {
     const outputText = await runner();
     return { text: outputText, isError: false };
   } catch (error) {
-    //G 工具本体抛出的异常统一收敛为 isError，防止单个工具故障拖垮会话主循环。
+    // 工具本体抛出的异常统一收敛为 isError，防止单个工具故障拖垮会话主循环。
     return { text: `出错：${recordUtils.getErrorMessage(error)}`, isError: true };
   }
 }

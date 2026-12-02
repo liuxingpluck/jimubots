@@ -44,7 +44,7 @@ export function 转为对象视图(value) {
  * @returns {string} 合法会话 ID；提取不到或格式非法返回空串。
  */
 export function 提取会话编号(source) {
-  //G 严格使用 SAFE_SESSION_ID_RE 白名单正则校验，防止非法路径字符混入切片文件名。
+  // 严格使用 SAFE_SESSION_ID_RE 白名单正则校验，防止非法路径字符混入切片文件名。
   if (typeof source === 'string') {
     const cleanText = source.trim();
     if (SAFE_SESSION_ID_RE.test(cleanText)) return cleanText;

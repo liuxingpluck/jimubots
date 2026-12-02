@@ -70,7 +70,7 @@ function getStaticMimeType(filePath) {
 export async function 发送前端静态文件(webDistDir, relativePath, reply) {
   if (webDistDir === undefined) return false;
 
-  //G 拦截空字节、父级目录穿越与反斜杠路径，防止任意本地文件读取。
+  // 拦截空字节、父级目录穿越与反斜杠路径，防止任意本地文件读取。
   if (relativePath.includes('\0') || relativePath.includes('..') || relativePath.includes('\\')) {
     await reply.code(403).send({ ok: false, error: 'forbidden_static_path' });
     return true;
@@ -91,7 +91,7 @@ export async function 发送前端静态文件(webDistDir, relativePath, reply) 
     const fileStat = await fs.stat(candidatePath);
     if (!fileStat.isFile()) return false;
 
-    //G 二次经 realpath 校验符号链接真实目标，阻止 symlink 越权逃逸出 dist/web。
+    // 二次经 realpath 校验符号链接真实目标，阻止 symlink 越权逃逸出 dist/web。
     const realRoot = await fs.realpath(webDistDir);
     const realTarget = await fs.realpath(candidatePath);
     const realRel = path.relative(realRoot, realTarget);
