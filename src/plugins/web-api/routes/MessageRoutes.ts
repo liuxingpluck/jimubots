@@ -179,10 +179,9 @@ export function registerMessageRoutes(deps: routeTypes.WebApiRouteDeps): void {
       });
     }
 
-    //M 调度机器人收消息并持久化全链路记录（优先经 sessionQueue 共用同会话 FIFO）；SecurityError 交由统一错误处理器映射状态码。
+    //M 调度机器人收消息并持久化全链路记录（统一经 bots 入站门面共用同会话 FIFO）；SecurityError 交由统一错误处理器映射状态码。
     try {
       const requestArrivedAt = Date.now();
-      const sessionQueueSvc = deps.ctx.get('sessionQueue');
       const isAdminDebugAllowed = requestAuth.verified && requestAuth.role === 'boss_admin';
       const effectiveDebugFlag = isAdminDebugAllowed && payload.debug === true;
       const isDebug = isAdminDebugAllowed && (paramDiff.isStackDocDebugText(payload.text) || effectiveDebugFlag);
@@ -205,85 +204,62 @@ export function registerMessageRoutes(deps: routeTypes.WebApiRouteDeps): void {
         sessionId: payload.sessionId?.trim() ?? '',
         params: syncTraceParams,
         run: async (): Promise<ReceiveMessageResult> => {
-          let result: ReceiveMessageResult | undefined;
-          if (sessionQueueSvc !== undefined) {
-            let syncSessionId = `ses_${crypto.randomBytes(4).toString('hex')}`;
-            if (payload.sessionId !== undefined && payload.sessionId.trim().length > 0) {
-              syncSessionId = payload.sessionId.trim();
-            }
-            let syncClaimKey = `web:sync:${crypto.randomBytes(8).toString('hex')}`;
-            if (payload.clientMsgId !== undefined) {
-              syncClaimKey = `web:${requestAuth.userId ?? 'local'}:${payload.clientMsgId}`;
-            }
-            const handle = await sessionQueueSvc.enqueue({
-              sessionId: syncSessionId,
-              claimKey: syncClaimKey,
-              kind: 'user',
-              observedAt: requestArrivedAt,
-              awaitResult: true,
-              origin: {
-                channel: 'http',
-                ...(payload.clientMsgId !== undefined && { clientMsgId: payload.clientMsgId }),
-              },
-              input: {
-                text: payload.text,
-                bot: payload.bot,
-                from: payload.from,
-                channel: 'http',
-                workspace: payload.workspace,
-                kind: payload.kind,
-                taskId: payload.taskId,
-                thinkingEffort: payload.thinkingEffort,
-                model: payload.model,
-                attachments: payload.attachments,
-                debug: effectiveDebugFlag,
-                traceEnabled: payload.traceEnabled,
-                owner: serverOwner,
-                actor: parsers.buildPersistedQueueActor(requestAuth),
-              },
-            });
-            const settled = await handle.settled;
-            if (settled.error !== undefined) {
-              if (settled.error instanceof Error) {
-                throw settled.error;
-              }
-              throw new Error(parsers.getErrorMessage(settled.error));
-            }
-            result = settled.receiveResult ?? {
-              ok: settled.outcome.ok,
-              messageId: settled.outcome.messageId,
-              sessionId: handle.item.sessionId,
-              turnNodeId: settled.outcome.turnNodeId ?? '',
-              bot: previewBot?.name ?? payload.bot ?? 'default',
-              reply: settled.outcome.reply,
-              status: settled.outcome.status,
-              steps: 0,
-              toolRecords: [],
+          let syncSessionId = `ses_${crypto.randomBytes(4).toString('hex')}`;
+          if (payload.sessionId !== undefined && payload.sessionId.trim().length > 0) {
+            syncSessionId = payload.sessionId.trim();
+          }
+          let syncClaimKey = `web:sync:${crypto.randomBytes(8).toString('hex')}`;
+          if (payload.clientMsgId !== undefined) {
+            syncClaimKey = `web:${requestAuth.userId ?? 'local'}:${payload.clientMsgId}`;
+          }
+          const handle = await deps.ctx.bots.enqueueMessage({
+            sessionId: syncSessionId,
+            claimKey: syncClaimKey,
+            kind: 'user',
+            observedAt: requestArrivedAt,
+            awaitResult: true,
+            origin: {
               channel: 'http',
-              routedTo: settled.outcome.routedTo,
-              relayMessageId: settled.outcome.relayMessageId,
-            };
+              ...(payload.clientMsgId !== undefined && { clientMsgId: payload.clientMsgId }),
+            },
+            input: {
+              text: payload.text,
+              bot: payload.bot,
+              from: payload.from,
+              channel: 'http',
+              workspace: payload.workspace,
+              kind: payload.kind,
+              taskId: payload.taskId,
+              thinkingEffort: payload.thinkingEffort,
+              model: payload.model,
+              attachments: payload.attachments,
+              debug: effectiveDebugFlag,
+              traceEnabled: payload.traceEnabled,
+              owner: serverOwner,
+              actor: parsers.buildPersistedQueueActor(requestAuth),
+            },
+          });
+          const settled = await handle.settled;
+          if (settled.error !== undefined) {
+            if (settled.error instanceof Error) {
+              throw settled.error;
+            }
+            throw new Error(parsers.getErrorMessage(settled.error));
           }
-          if (result === undefined) {
-            result = await deps.ctx.bots.receiveMessage({
-              text: payload.text,                        /** 用户发送的原始消息文本 */
-              bot: payload.bot,                          /** 可选目标机器人名称或 ID */
-              from: payload.from,                        /** 可选发信来源或发送者标识 */
-              channel: 'http',                           /** 服务端强制声明 HTTP 渠道（防 R-01 伪造 from 绕过 A1） */
-              workspace: payload.workspace,              /** 可选覆盖绑定的工作区名称 */
-              sessionId: payload.sessionId,              /** 可选复用的历史会话 ID */
-              kind: payload.kind,                        /** 可选会话类型 */
-              taskId: payload.taskId,                    /** 可选任务 ID */
-              thinkingEffort: payload.thinkingEffort,    /** 可选思考强度 */
-              model: payload.model,                      /** 可选单轮模型覆盖标识 */
-              attachments: payload.attachments,          /** 可选图片或文本文件附件列表 */
-              debug: effectiveDebugFlag,                 /** 仅 boss_admin 允许单轮开启全链路事件轨迹调试录制 */
-              traceEnabled: payload.traceEnabled,        /** 可选新建会话时直接持久化开启调试录制 */
-              owner: serverOwner,                        /** 服务端依据 requestAuth 强制写入的只读会话归属信息 */
-              actor: requestAuth,                        /** 服务端鉴权上下文（服务层纵深校验归属与工作区边界） */
-              clientMsgId: payload.clientMsgId,          /** 可选客户端幂等消息 ID */
-            });
-          }
+          const result: ReceiveMessageResult = settled.receiveResult ?? {
+            ok: settled.outcome.ok,
+            messageId: settled.outcome.messageId,
+            sessionId: handle.item.sessionId,
+            turnNodeId: settled.outcome.turnNodeId ?? '',
+            bot: previewBot?.name ?? payload.bot ?? 'default',
+            reply: settled.outcome.reply,
+            status: settled.outcome.status,
+            steps: 0,
+            toolRecords: [],
+            channel: 'http',
+            routedTo: settled.outcome.routedTo,
+            relayMessageId: settled.outcome.relayMessageId,
+          };
           syncTraceParams.sessionId = result.sessionId;
           syncTraceParams.status = result.status;
           syncTraceParams.replyLength = result.reply.length;

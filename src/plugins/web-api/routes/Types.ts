@@ -15,7 +15,7 @@ import type {
   ThinkingEffort,
 } from '../../../types/AgentCore.ts';
 import type * as security from '../../../utils/Security.ts';
-import type { EnqueueResult } from '../../agent-core/SessionQueue.ts';
+import type { EnqueueResult } from '../../agent-core/BotIngressTypes.ts';
 import type { TraceService } from '../../trace/index.ts';
 
 /** 默认 SSE 心跳间隔（毫秒，防止 Nginx / frp 代理长连接空闲断开）。 */

@@ -5,7 +5,6 @@ import * as crypto from 'node:crypto';
 import * as channelHelpers from '../../../utils/ChannelHelpers.ts';
 import * as security from '../../../utils/Security.ts';
 import type { BotSessionKind, MessageChannel, ReceiveMessageInput } from '../../../types/AgentCore.ts';
-import type { EnqueueResult } from '../../agent-core/SessionQueue.ts';
 import type {} from '../../peer-node/index.ts';
 import * as sessionExportMod from '../SessionExport.ts';
 import * as accessHelpers from './AccessHelpers.ts';
@@ -190,60 +189,56 @@ export function registerMessageAsyncRoute(deps: routeTypes.WebApiRouteDeps): voi
       clientMsgId: payload.clientMsgId,
     };
 
-    const sessionQueueSvc = deps.ctx.get('sessionQueue');
-    let queueHandle: EnqueueResult | undefined;
-    if (sessionQueueSvc !== undefined) {
-      let claimKey = `web:async:${crypto.randomBytes(8).toString('hex')}`;
-      if (payload.clientMsgId !== undefined) {
-        claimKey = `web:${requestAuth.userId ?? 'local'}:${payload.clientMsgId}`;
+    let claimKey = `web:async:${crypto.randomBytes(8).toString('hex')}`;
+    if (payload.clientMsgId !== undefined) {
+      claimKey = `web:${requestAuth.userId ?? 'local'}:${payload.clientMsgId}`;
+    }
+    const queueHandle = await deps.ctx.bots.enqueueMessage({
+      sessionId: targetSessionId,
+      claimKey,
+      kind: 'user',
+      observedAt: requestArrivedAt,
+      awaitResult: true,
+      origin: {
+        channel: 'http',
+        ...(payload.clientMsgId !== undefined && { clientMsgId: payload.clientMsgId }),
+      },
+      input: {
+        text: payload.text,
+        bot: resolvedBot.id,
+        from: payload.from,
+        channel: 'http',
+        workspace: wsInfo.name,
+        kind: payload.kind,
+        taskId: payload.taskId,
+        thinkingEffort: payload.thinkingEffort,
+        model: payload.model,
+        attachments: payload.attachments,
+        debug: effectiveDebugFlag,
+        traceEnabled: payload.traceEnabled,
+        owner: serverOwner,
+        actor: parsers.buildPersistedQueueActor(requestAuth),
+      },
+    });
+    if (queueHandle.duplicate) {
+      let dupStatus = queueHandle.item.status;
+      if (dupStatus === 'pending' || dupStatus === 'processing') {
+        dupStatus = 'running' as typeof dupStatus;
       }
-      queueHandle = await sessionQueueSvc.enqueue({
-        sessionId: targetSessionId,
-        claimKey,
-        kind: 'user',
-        observedAt: requestArrivedAt,
-        awaitResult: true,
-        origin: {
-          channel: 'http',
-          ...(payload.clientMsgId !== undefined && { clientMsgId: payload.clientMsgId }),
-        },
-        input: {
-          text: payload.text,
-          bot: resolvedBot.id,
-          from: payload.from,
-          channel: 'http',
-          workspace: wsInfo.name,
-          kind: payload.kind,
-          taskId: payload.taskId,
-          thinkingEffort: payload.thinkingEffort,
-          model: payload.model,
-          attachments: payload.attachments,
-          debug: effectiveDebugFlag,
-          traceEnabled: payload.traceEnabled,
-          owner: serverOwner,
-          actor: parsers.buildPersistedQueueActor(requestAuth),
-        },
+      await reply.code(200).send({
+        ok: true,
+        duplicate: true,
+        accepted: true,
+        sessionId: queueHandle.item.sessionId,
+        botId: resolvedBot.id,
+        botName: resolvedBot.name,
+        status: dupStatus,
+        messageId: queueHandle.item.messageId,
+        queueItemId: queueHandle.item.id,
+        queueStatus: queueHandle.item.status,
+        position: queueHandle.position,
       });
-      if (queueHandle.duplicate) {
-        let dupStatus = queueHandle.item.status;
-        if (dupStatus === 'pending' || dupStatus === 'processing') {
-          dupStatus = 'running' as typeof dupStatus;
-        }
-        await reply.code(200).send({
-          ok: true,
-          duplicate: true,
-          accepted: true,
-          sessionId: queueHandle.item.sessionId,
-          botId: resolvedBot.id,
-          botName: resolvedBot.name,
-          status: dupStatus,
-          messageId: queueHandle.item.messageId,
-          queueItemId: queueHandle.item.id,
-          queueStatus: queueHandle.item.status,
-          position: queueHandle.position,
-        });
-        return;
-      }
+      return;
     }
 
     const runState = deps.markAsyncRunStarted({

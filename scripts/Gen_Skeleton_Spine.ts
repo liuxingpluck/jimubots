@@ -182,8 +182,6 @@ const LISTENER_ROLE_MAP: Readonly<Record<string, string>> = {
   'agent-core/ContextFit.ts|session/before-model': '前置排序工具清单并执行稳定前缀裁剪与去重',
   'agent-core/ModelPi.ts|config/reloaded': '热刷新模型供应商凭证与可用模型路由表',
   'agent-core/ModelPi.ts|session/before-model': '调用底层大模型 API 生成回答并填入 req.answer',
-  'agent-core/SessionQueue.ts|ready': '启动会话串行队列并恢复未完成排队任务',
-  'agent-core/SessionQueue.ts|session/before-tool': '在结果整理轮次禁止再次派发子会话以防死循环',
   'agent-core/SubSessions.ts|ready': '注册子会话派发工具并挂载已有 HTTP 实例',
   'agent-core/SubSessions.ts|http/register': '挂载子会话派发、状态查询与取消路由',
   'agent-core/Genes.ts|ready': '注册按需读取技能基因文档的 load_skill 工具',

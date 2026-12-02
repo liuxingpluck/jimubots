@@ -547,7 +547,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/SubSessions.ts",
           "fileShortName": "SubSessions.ts",
           "eventName": "http/register",
-          "line": 309,
+          "line": 306,
           "prepend": false,
           "roleSummary": "挂载子会话派发、状态查询与取消路由"
         },
@@ -758,20 +758,10 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
         {
           "pluginName": "agent-core",
           "pluginTier": "canonical",
-          "fileRelPath": "src/plugins/agent-core/SessionQueue.ts",
-          "fileShortName": "SessionQueue.ts",
-          "eventName": "ready",
-          "line": 655,
-          "prepend": false,
-          "roleSummary": "启动会话串行队列并恢复未完成排队任务"
-        },
-        {
-          "pluginName": "agent-core",
-          "pluginTier": "canonical",
           "fileRelPath": "src/plugins/agent-core/SubSessions.ts",
           "fileShortName": "SubSessions.ts",
           "eventName": "ready",
-          "line": 305,
+          "line": 302,
           "prepend": false,
           "roleSummary": "注册子会话派发工具并挂载已有 HTTP 实例"
         },
@@ -905,7 +895,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/Bots.ts",
           "fileShortName": "Bots.ts",
           "eventName": "config/reloaded",
-          "line": 2034,
+          "line": 1962,
           "prepend": false,
           "roleSummary": "热同步机器人列表、默认模型与人设配置"
         },
@@ -1019,7 +1009,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/Bots.ts",
           "fileShortName": "Bots.ts",
           "eventName": "session/before-model",
-          "line": 2044,
+          "line": 1973,
           "prepend": true,
           "roleSummary": "前置注入基因提示词、活跃消息窗口与访客隔离护栏"
         },
@@ -1108,7 +1098,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/Bots.ts",
           "fileShortName": "Bots.ts",
           "eventName": "session/after-model",
-          "line": 2387,
+          "line": 2318,
           "prepend": false,
           "roleSummary": "拦截访客工具调用并校验对话思考强度上限"
         },
@@ -1177,19 +1167,9 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/Bots.ts",
           "fileShortName": "Bots.ts",
           "eventName": "session/before-tool",
-          "line": 2410,
+          "line": 2341,
           "prepend": true,
           "roleSummary": "按访客与轮次工具策略阻断越权工具调用"
-        },
-        {
-          "pluginName": "agent-core",
-          "pluginTier": "canonical",
-          "fileRelPath": "src/plugins/agent-core/SessionQueue.ts",
-          "fileShortName": "SessionQueue.ts",
-          "eventName": "session/before-tool",
-          "line": 661,
-          "prepend": false,
-          "roleSummary": "在结果整理轮次禁止再次派发子会话以防死循环"
         },
         {
           "pluginName": "trace",

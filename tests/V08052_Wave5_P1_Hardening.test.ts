@@ -19,8 +19,6 @@ import * as sessionsMod from '../src/Sessions.ts';
 import type { ChatRequest } from '../src/Sessions.ts';
 import * as toolsMod from '../src/Tools.ts';
 import * as pluginsIndex from '../src/plugins/Index.ts';
-import * as sessionQueueMod from '../src/plugins/agent-core/SessionQueue.ts';
-import * as queueSchema from '../src/plugins/agent-core/SessionQueueSchema.ts';
 import * as spokeMod from '../src/plugins/peer-node/SpokeClient.ts';
 import * as redlinesMod from '../src/plugins/security-gate/Redlines.ts';
 import * as sessionExportMod from '../src/plugins/web-api/SessionExport.ts';
@@ -60,15 +58,6 @@ function buildTestConfigYaml(plugins?: readonly string[]): string {
     'plugins:',
     ...enabledPlugins.map((name) => `  - ${name}`),
   ].join('\n');
-}
-
-/** 构造可手动阻塞/释放的 Deferred 句柄。 */
-function createDeferred(): { readonly promise: Promise<void>; readonly resolve: () => void } {
-  let resolveFn!: () => void;
-  const promise = new Promise<void>((resolve) => {
-    resolveFn = resolve;
-  });
-  return { promise, resolve: resolveFn };
 }
 
 /** 轮询等待异步条件成立。 */
@@ -331,77 +320,8 @@ void test.describe('v0.8.052 Wave-5 P1 安全与并发封口回归', () => {
     }
   });
 
-  void test.it('B1：消除 claimNext 到 session.run() 间的停止竞态，被停止的已认领轮次绝不执行模型', async () => {
-    const tmpDir = testTmp.createTestTempDir('jimu-w5-b1-');
-    const jimu = await mainMod.createApp({
-      dataDir: tmpDir,
-      configYaml: buildTestConfigYaml(),
-      startHttp: false,
-    });
-    try {
-      const sid = 'ses_b1_stop_race';
-      const enteredProcessing = createDeferred();
-      const releaseHook = createDeferred();
-      let modelCalls = 0;
-
-      //M 在 claimNext 刚把队列项置为 processing、尚未进入 executeBatch/session.run() 的精确竞态窗口注入暂停。
-      jimu.ctx.on('session-queue/changed', (change) => {
-        if (change.sessionId === sid && change.status === 'processing') {
-          enteredProcessing.resolve();
-        }
-      });
-
-      const originalReceive = jimu.ctx.bots.receiveMessage.bind(jimu.ctx.bots);
-      jimu.ctx.bots.receiveMessage = async (input) => {
-        if (input.sessionId === sid) {
-          await releaseHook.promise;
-        }
-        return originalReceive(input);
-      };
-
-      jimu.ctx.on(
-        'session/before-model',
-        (req: ChatRequest) => {
-          if (req.session.row.id === sid) {
-            modelCalls += 1;
-          }
-        },
-        { prepend: true },
-      );
-
-      const handle = await jimu.ctx.sessionQueue.enqueue({
-        sessionId: sid,
-        claimKey: 'web:test:b1_race_1',
-        kind: 'user',
-        awaitResult: true,
-        origin: { channel: 'http' },
-        input: {
-          bot: 'bot_a',
-          text: '这条消息将在 claimNext 后、session.run 前被停止',
-          from: 'web:boss',
-        },
-      });
-
-      await enteredProcessing.promise;
-      //M 此时队列项已是 processing，尚未进入 session.run()；立即触发 cancelPending。
-      const cancelRes = await jimu.ctx.sessionQueue.cancelPending({
-        sessionId: sid,
-        reason: 'user_clicked_stop_in_race_window',
-      });
-      assert.ok(cancelRes.stopMarkerId > 0);
-      releaseHook.resolve();
-
-      const settled = await handle.settled;
-      assert.equal(modelCalls, 0, '在 claimNext -> session.run 窗口被停止的轮次绝不可执行模型');
-      assert.equal(settled.item.status, 'cancelled');
-      assert.equal(settled.outcome.status, 'stopped');
-    } finally {
-      await jimu.close();
-    }
-  });
-
   void test.it(
-    'B2：turnPolicy 从父会话完整透传至后台子会话与父会话 result 轮，绝不退化为 privateContext: true',
+    'B2：turnPolicy 从父会话完整透传至后台子会话，绝不退化为 privateContext: true',
     async () => {
     const tmpDir = testTmp.createTestTempDir('jimu-w5-b2-');
     const jimu = await mainMod.createApp({
@@ -416,8 +336,10 @@ void test.describe('v0.8.052 Wave-5 P1 安全与并发封口回归', () => {
         privateContext: false,
         memoryScopes: ['feishu:group:oc_test_group'],
       };
-      const observedPolicies = new Map<string, { readonly role?: string; readonly privateContext?: boolean }>();
-      let parentResultSeen = false;
+      const observedPolicies = new Map<
+        string,
+        { readonly role?: string; readonly privateContext?: boolean; readonly memoryScopes?: readonly string[] }
+      >();
 
       jimu.ctx.on(
         'session/before-model',
@@ -427,12 +349,8 @@ void test.describe('v0.8.052 Wave-5 P1 安全与并发封口回归', () => {
           observedPolicies.set(sid, {
             role: policy?.role,
             privateContext: policy?.privateContext,
+            memoryScopes: policy?.memoryScopes,
           });
-          if (sid === parentSid && req.messages.some((m) => m.text.includes('后台子会话'))) {
-            parentResultSeen = true;
-            assert.equal(policy?.privateContext, false, '父会话整理后台 result 轮必须保持 privateContext=false');
-            assert.deepEqual(policy?.memoryScopes, ['feishu:group:oc_test_group']);
-          }
         },
         { prepend: true },
       );
@@ -464,154 +382,15 @@ void test.describe('v0.8.052 Wave-5 P1 安全与并发封口回归', () => {
       });
 
       await waitUntil({
-        label: '等待后台子会话与父会话 result 轮全部完成',
-        check: () => parentResultSeen && observedPolicies.has(spawned.subSessionId),
+        label: '等待后台子会话完成执行',
+        check: () => observedPolicies.has(spawned.subSessionId),
       });
 
       const childPolicy = observedPolicies.get(spawned.subSessionId);
       assert.equal(childPolicy?.privateContext, false, '后台子会话必须继承父会话 privateContext=false');
+      assert.deepEqual(childPolicy?.memoryScopes, ['feishu:group:oc_test_group']);
     } finally {
       await jimu.close();
-    }
-  });
-
-  void test.it('B3：settleBatch 持久失败时绝不静默吞错或永久挂起同步 awaitResult 等待者', async () => {
-    const tmpDir = testTmp.createTestTempDir('jimu-w5-b3-');
-    const jimu = await mainMod.createApp({
-      dataDir: tmpDir,
-      configYaml: buildTestConfigYaml(),
-      startHttp: false,
-    });
-    try {
-      const sid = 'ses_b3_settle_fail';
-      const internalQueue = jimu.ctx.sessionQueue as unknown as {
-        settleBatch: () => Promise<void>;
-      };
-      const origSettle = internalQueue.settleBatch.bind(jimu.ctx.sessionQueue);
-      let settleAttempts = 0;
-      internalQueue.settleBatch = async () => {
-        settleAttempts += 1;
-        throw new Error('SQLITE_BUSY: simulated persistent settle failure');
-      };
-
-      try {
-        const handle = await jimu.ctx.sessionQueue.enqueue({
-          sessionId: sid,
-          claimKey: 'web:test:b3_settle_err',
-          kind: 'user',
-          awaitResult: true,
-          origin: { channel: 'http' },
-          input: {
-            bot: 'bot_a',
-            text: '触发 settleBatch 异常但绝不可挂死调用方',
-            from: 'web:boss',
-          },
-        });
-
-        //M 同步等待者必须在有限时间内收到 dead(error) 终态，绝不永久挂起。
-        const settled = await Promise.race([
-          handle.settled,
-          new Promise<never>((_, reject) => {
-            setTimeout(() => reject(new Error('awaitResult 永久挂起未收敛')), 3_000);
-          }),
-        ]);
-        assert.ok(settleAttempts >= 2, '应自动执行退避重试');
-        assert.equal(settled.item.status, 'dead');
-        assert.equal(settled.outcome.deadReason, 'error');
-        assert.ok(settled.error !== undefined, '应将底层异常透传给等待者');
-      } finally {
-        internalQueue.settleBatch = origSettle;
-      }
-    } finally {
-      await jimu.close();
-    }
-  });
-
-  void test.it('B4：新入站请求早于 ready 触发 draining 时不跳过启动恢复且严守 FIFO 不倒置', async () => {
-    const tmpDir = testTmp.createTestTempDir('jimu-w5-b4-');
-    const sid = 'ses_b4_recovery_fifo';
-    const executionOrder: string[] = [];
-
-    //M 1. 先初始化一次写入一条崩溃残留的 `processing` 行（id=1，无对应 messages 行 -> 应重排队优先执行）。
-    const jimu1 = await mainMod.createApp({
-      dataDir: tmpDir,
-      configYaml: buildTestConfigYaml(),
-      startHttp: false,
-    });
-    try {
-      const now = Date.now();
-      await jimu1.ctx.db.insert(queueSchema.sessionQueueTable, {
-        id: 1,
-        sessionId: sid,
-        claimKey: 'web:test:b4_orphan_1',
-        kind: 'user',
-        status: 'processing',
-        attempts: 1,
-        messageId: 'msg_00000000b401',
-        payloadJson: JSON.stringify({
-          bot: 'bot_a',
-          text: 'ORPHAN_FIRST_MSG',
-          from: 'web:boss',
-        }),
-        originJson: JSON.stringify({ channel: 'http' }),
-        outcomeJson: '{}',
-        returnTo: '',
-        observedAt: now - 5_000,
-        createdAt: now - 5_000,
-        updatedAt: now - 5_000,
-      });
-    } finally {
-      await jimu1.close();
-    }
-
-    //M 2. 第二次启动（新进程实例），在模拟“新消息立即入队触发 draining”场景下验证残留行先恢复并先于新消息执行。
-    const jimu2 = await mainMod.createApp({
-      dataDir: tmpDir,
-      configYaml: buildTestConfigYaml(),
-      startHttp: false,
-    });
-    try {
-      jimu2.ctx.on(
-        'session/before-model',
-        (req: ChatRequest) => {
-          if (req.session.row.id !== sid) return;
-
-          const lastUser = [...req.messages].reverse().find((m) => m.role === 'user');
-          if (lastUser !== undefined) {
-            executionOrder.push(lastUser.text);
-          }
-        },
-        { prepend: true },
-      );
-
-      const handle2 = await jimu2.ctx.sessionQueue.enqueue({
-        sessionId: sid,
-        claimKey: 'web:test:b4_new_2',
-        kind: 'user',
-        awaitResult: true,
-        origin: { channel: 'http' },
-        input: {
-          bot: 'bot_a',
-          text: 'NEW_SECOND_MSG',
-          from: 'web:boss',
-        },
-      });
-
-      const settled2 = await handle2.settled;
-      assert.equal(settled2.item.status, 'done');
-
-      const allItems = await jimu2.ctx.sessionQueue.listForSession({ sessionId: sid, limit: 10 });
-      const orphanItem = allItems.find((entry) => entry.claimKey === 'web:test:b4_orphan_1');
-      assert.equal(orphanItem?.status, 'done', '残留 processing 行绝不可被跳过滞留');
-      const hasActive = await jimu2.ctx.sessionQueue.hasActiveItems(sid);
-      assert.equal(hasActive, false);
-      assert.deepEqual(
-        executionOrder,
-        ['ORPHAN_FIRST_MSG', 'NEW_SECOND_MSG'],
-        '残留旧消息必须先于新入队消息执行（零 FIFO 倒置）',
-      );
-    } finally {
-      await jimu2.close();
     }
   });
 
@@ -890,91 +669,6 @@ void test.describe('v0.8.052 Wave-5 P1 安全与并发封口回归', () => {
         await httpServer?.close();
         await jimu.close();
       }
-    },
-  );
-
-  void test.it(
-    'B2-strict：mergeRestrictiveTurnPolicies 对 memoryScopes 严格取交集（绝不并集扩权）',
-    () => {
-      const makeQueueItem = (
-        id: number,
-        turnPolicy: sessionQueueMod.QueueItem['input']['turnPolicy'],
-      ): sessionQueueMod.QueueItem => ({
-        id,
-        sessionId: 'ses_b2_merge_test',
-        claimKey: `claim_${String(id)}`,
-        kind: 'result',
-        status: 'processing',
-        attempts: 1,
-        messageId: `msg_00000000000${String(id)}`,
-        input: {
-          text: `result ${String(id)}`,
-          turnPolicy,
-        },
-        origin: { channel: 'subsession' },
-        returnTo: '',
-        observedAt: 1_760_000_000_000,
-        createdAt: 1_760_000_000_000,
-      });
-
-      //M 1. 存在公共交集时仅保留交集，严禁并集扩权。
-      const overlapMerged = sessionQueueMod.mergeRestrictiveTurnPolicies([
-        makeQueueItem(1, {
-          role: 'owner',
-          privateContext: true,
-          memoryScopes: ['scope_shared', 'scope_alpha'],
-          toolAllowlist: ['read_file', 'memory_search'],
-        }),
-        makeQueueItem(2, {
-          role: 'guest',
-          privateContext: false,
-          memoryScopes: ['scope_shared', 'scope_beta'],
-          toolAllowlist: ['memory_search', 'load_skill'],
-        }),
-      ]);
-      assert.deepEqual(overlapMerged, {
-        role: 'guest',
-        privateContext: false,
-        memoryScopes: ['scope_shared'],
-        toolAllowlist: ['memory_search'],
-      });
-
-      //M 2. 两组 memoryScopes 完全不相交时必须收窄为空数组 []（绝不并集，也绝不退化为 undefined 放宽限制）。
-      const disjointMerged = sessionQueueMod.mergeRestrictiveTurnPolicies([
-        makeQueueItem(3, {
-          role: 'guest',
-          privateContext: false,
-          memoryScopes: ['peer:node_a'],
-        }),
-        makeQueueItem(4, {
-          role: 'guest',
-          privateContext: false,
-          memoryScopes: ['peer:node_b'],
-        }),
-      ]);
-      assert.deepEqual(disjointMerged, {
-        role: 'guest',
-        privateContext: false,
-        memoryScopes: [],
-      });
-
-      //M 3. 一方受限、一方未声明 memoryScopes 时保持受限白名单不扩权。
-      const partialMerged = sessionQueueMod.mergeRestrictiveTurnPolicies([
-        makeQueueItem(5, {
-          role: 'owner',
-          privateContext: true,
-        }),
-        makeQueueItem(6, {
-          role: 'owner',
-          privateContext: false,
-          memoryScopes: ['feishu:group:oc_strict'],
-        }),
-      ]);
-      assert.deepEqual(partialMerged, {
-        role: 'owner',
-        privateContext: false,
-        memoryScopes: ['feishu:group:oc_strict'],
-      });
     },
   );
 });

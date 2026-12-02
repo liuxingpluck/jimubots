@@ -9,7 +9,7 @@ import * as sessionHelpers from '../../../utils/SessionHelpers.ts';
 import * as spanContext from '../../../utils/SpanContext.ts';
 import type { ReceiveMessageInput, ReceiveMessageResult } from '../../../types/AgentCore.ts';
 import type { RelayMessageRecord } from '../../../types/Collab.ts';
-import type { EnqueueResult } from '../../agent-core/SessionQueue.ts';
+import type { EnqueueResult } from '../../agent-core/BotIngressTypes.ts';
 import * as webChatLoggerMod from '../WebChatLogger.ts';
 import * as parsers from './Parsers.ts';
 import * as routeTypes from './Types.ts';

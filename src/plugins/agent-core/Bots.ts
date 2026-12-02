@@ -20,9 +20,11 @@ import * as spanContext from '../../utils/SpanContext.ts';
 import type { DbSession } from '../db/index.ts';
 import * as schema from './BotsSchema.ts';
 import type { BotMessageRow, BotSessionRow } from './BotsSchema.ts';
+import * as botIngressMod from './BotIngress.ts';
 import * as genesMod from './Genes.ts';
 import type { BotGenePromptBundle } from './Genes.ts';
 import * as harnessPromptMod from './HarnessPrompt.ts';
+import type * as qt from './BotIngressTypes.ts';
 import * as turnPolicyMod from './TurnPolicy.ts';
 import type { TurnPolicy } from './TurnPolicy.ts';
 import type {} from '../collab/Relay.ts';
@@ -1596,89 +1598,6 @@ function toStoredMessageRecord(row: BotMessageRow): StoredMessageRecord {
 }
 
 /**
- * 解析正整数活跃消息窗口上限配置；非法或未配置时返回 undefined。
- * @param rawVal 原始未知配置值。
- * @returns 正整数窗口条数或 undefined。
- */
-function parsePositiveWindowLimit(rawVal: unknown): number | undefined {
-  if (typeof rawVal !== 'number' || !Number.isFinite(rawVal) || !Number.isInteger(rawVal) || rawVal < 1) {
-    return undefined;
-  }
-  return rawVal;
-}
-
-/**
- * 解析当前会话生效的活跃消息滑动窗口上限（依次优先：会话元数据 -> Bot 原始配置 -> 插件配置 -> 默认 100）。
- * @param input 上下文、机器人 ID、会话实例与插件原始配置。
- * @returns 正整数活跃窗口消息上限（默认 100）。
- */
-function resolveActiveWindowLimit(input: {
-  readonly ctx: cordis.Context;         /** Cordis 上下文句柄 */
-  readonly botId: string;               /** 当前机器人 ID */
-  readonly session: Session;            /** 当前内存会话实例 */
-  readonly pluginRawConfig: unknown;    /** 插件级可选原始配置对象 */
-}): number {
-  const fromSession = parsePositiveWindowLimit(input.session.getMeta<unknown>('activeWindowMessages'))
-    ?? parsePositiveWindowLimit(input.session.getMeta<unknown>('maxContextMessages'));
-  if (fromSession !== undefined) return fromSession;
-
-  const rawBots = input.ctx.resources.config.raw.bots;
-  if (Array.isArray(rawBots)) {
-    for (const rawBot of rawBots) {
-      if (!checks.isRecord(rawBot)) {
-        continue;
-      }
-      let idText = '';
-      if (typeof rawBot.id === 'string') {
-        idText = rawBot.id.trim();
-      }
-      let nameText = '';
-      if (typeof rawBot.name === 'string') {
-        nameText = rawBot.name.trim();
-      }
-      if (idText !== input.botId && nameText !== input.botId) {
-        continue;
-      }
-      const fromBot = parsePositiveWindowLimit(rawBot.recent_messages_limit)
-        ?? parsePositiveWindowLimit(rawBot.recentMessagesLimit)
-        ?? parsePositiveWindowLimit(rawBot.active_window_messages)
-        ?? parsePositiveWindowLimit(rawBot.activeWindowMessages)
-        ?? parsePositiveWindowLimit(rawBot.max_context_messages)
-        ?? parsePositiveWindowLimit(rawBot.maxContextMessages);
-      if (fromBot !== undefined) return fromBot;
-    }
-  }
-
-  if (checks.isRecord(input.pluginRawConfig)) {
-    const fromPlugin = parsePositiveWindowLimit(input.pluginRawConfig.recentMessagesLimit)
-      ?? parsePositiveWindowLimit(input.pluginRawConfig.recent_messages_limit)
-      ?? parsePositiveWindowLimit(input.pluginRawConfig.activeWindowMessages)
-      ?? parsePositiveWindowLimit(input.pluginRawConfig.active_window_messages)
-      ?? parsePositiveWindowLimit(input.pluginRawConfig.maxRecentMessages)
-      ?? parsePositiveWindowLimit(input.pluginRawConfig.max_recent_messages);
-    if (fromPlugin !== undefined) return fromPlugin;
-  }
-
-  return DEFAULT_RECENT_MESSAGES_LIMIT;
-}
-
-/**
- * 对发送给大模型的 `req.messages` 请求副本执行最近 N 条活跃窗口截断（绝不修改 `session.messages` 全量持久化轨迹），
- * 并自动剥离切片头部可能残余的孤儿 `toolResult` 消息以维护协议一致性。
- * @param messages `ChatRequest.messages` 数组引用。
- * @param limit 生效的活跃窗口条数上限（默认 100）。
- */
-function applyActiveMessageWindow(messages: SessionMessage[], limit: number): void {
-  if (messages.length <= limit) return;
-
-  let sliced = messages.slice(messages.length - limit);
-  while (sliced.length > 1 && sliced[0]?.role === 'toolResult') {
-    sliced = sliced.slice(1);
-  }
-  messages.splice(0, messages.length, ...sliced);
-}
-
-/**
  * 保留多行可读排版地对人类可读 Markdown 留档文本执行 `SEC-02` 密钥脱敏（拦截 PEM 私钥、Bearer、sk-* 与敏感键值）。
  * @param rawText 原始文本字符串。
  * @returns 已脱敏的可读文本。
@@ -2016,6 +1935,7 @@ export class BotsService extends cordis.Service {
   private readonly latestSessionTraceToggle = new Map<string, boolean>();            /** 最近持久化调试开关内存镜像 */
   private readonly sessionAllowedWorkspaces = new Map<string, readonly string[]>();  /** 非管理员会话绑定的授权工作区白名单边界 */
   private readonly pluginRawConfig: unknown;                                         /** 可选 bots 插件级原始配置对象 */
+  private readonly ingress: botIngressMod.BotIngress;                                /** 统一入站队列与突发合并门面 */
   private historyToolRegistered = false;                                             /** 是否已向 ctx.tools 注册只读历史翻查工具 */
 
   private readonly turnDebugSnapshots = new Map<string, TurnDebugRuntimeSnapshot>();  /** 本轮关口一运行配置快照 */
@@ -2028,12 +1948,21 @@ export class BotsService extends cordis.Service {
   constructor(ctx: cordis.Context, rawConfig?: unknown) {
     super(ctx, 'bots');
     this.pluginRawConfig = rawConfig;
+    this.ingress = new botIngressMod.BotIngress({
+      ctx,
+      receiveMessage: (input) => this.receiveMessage(input),
+      pluginRawConfig: rawConfig,
+    });
     genesMod.mountGenes({ ctx });
     this.syncBotsFromConfig();
     this.registerHistoryTool();
+    ctx.effect(() => () => {
+      this.ingress.dispose();
+    });
     ctx.on('config/reloaded', () => {
       try {
         this.syncBotsFromConfig();
+        this.ingress.syncFromConfig();
       } catch (err: unknown) {
         console.warn(`[bots] 配置热重载机器人校验失败，已保留原有效机器人列表：${sessionHelpers.getErrorSummary(err)}`);
       }
@@ -2081,13 +2010,14 @@ export class BotsService extends cordis.Service {
               req.fallbackModels = [...guestBot.fallbackModels];
             }
           }
-          const guestWindowLimit = resolveActiveWindowLimit({
+          const guestWindowLimit = botIngressMod.resolveActiveWindowLimit({
             ctx: this.ctx,
             botId: guestBotId,
             session: req.session,
             pluginRawConfig: this.pluginRawConfig,
+            defaultLimit: DEFAULT_RECENT_MESSAGES_LIMIT,
           });
-          applyActiveMessageWindow(req.messages, guestWindowLimit);
+          botIngressMod.applyActiveMessageWindow(req.messages, guestWindowLimit);
           return;
         }
 
@@ -2228,13 +2158,14 @@ export class BotsService extends cordis.Service {
         }
 
         //M 3. 应用默认 100 条活跃消息滚动窗口（仅截断发往模型的 req.messages 副本，全量轨迹保留在 DB 与 MD 留档）。
-        const activeWindowLimit = resolveActiveWindowLimit({
+        const activeWindowLimit = botIngressMod.resolveActiveWindowLimit({
           ctx: this.ctx,
           botId: activeBotId,
           session: req.session,
           pluginRawConfig: this.pluginRawConfig,
+          defaultLimit: DEFAULT_RECENT_MESSAGES_LIMIT,
         });
-        applyActiveMessageWindow(req.messages, activeWindowLimit);
+        botIngressMod.applyActiveMessageWindow(req.messages, activeWindowLimit);
 
         //M 4. 将附带附件的 user 消息上下文安全注入本轮发往大模型的 req.messages 副本（不污染持久化原文本）。
         for (let msgIdx = 0; msgIdx < req.messages.length; msgIdx += 1) {
@@ -5378,6 +5309,67 @@ export class BotsService extends cordis.Service {
       if (registered !== undefined) return registered.name;
     }
     return input.fallbackWorkspace;
+  }
+
+  /**
+   * 统一消息入站入口：经内部队列或防抖合并门面派发，无队列时自动降级直跑。
+   * @param input 入队参数对象（`#783`）。
+   * @returns 入队回执与终态 Promise。
+   */
+  async enqueueMessage(input: qt.EnqueueInput): Promise<qt.EnqueueResult> {
+    return this.ingress.enqueueMessage(input);
+  }
+
+  /**
+   * 取消指定会话的防抖缓冲消息及全部待处理持久化队列项。
+   * @param input 目标会话 ID 与停止原因。
+   * @returns 停止标记 ID 与已作废项列表。
+   */
+  async cancelSessionPending(input: qt.CancelPendingInput): Promise<qt.CancelPendingResult> {
+    return this.ingress.cancelSessionPending(input);
+  }
+
+  /**
+   * 列出指定会话的最近持久化队列项（未挂载队列时返回空数组）。
+   * @param input 包含目标会话 ID 与条数上限的单对象入参。
+   * @returns 队列项快照数组。
+   */
+  async listSessionQueue(input: qt.ListQueueItemsInput): Promise<qt.QueueItem[]> {
+    return this.ingress.listSessionQueue(input);
+  }
+
+  /**
+   * 查询指定会话是否存在待合并缓冲或未终结队列项。
+   * @param sessionId 目标会话 ID。
+   * @returns 存在活跃任务返回 true。
+   */
+  async hasSessionActiveQueue(sessionId: string): Promise<boolean> {
+    return this.ingress.hasSessionActiveQueue(sessionId);
+  }
+
+  /**
+   * 按全局幂等键查询已登记的队列项（供渠道层跨重启早期去重）。
+   * @param claimKey 全局幂等键。
+   * @returns 已存在的队列项或 undefined。
+   */
+  async findQueuedByClaim(claimKey: string): Promise<qt.QueueItem | undefined> {
+    return this.ingress.findQueuedByClaim(claimKey);
+  }
+
+  /**
+   * 读取当前生效的突发连发防抖合并窗口毫秒数（0 表示关闭）。
+   * @returns 窗口毫秒数。
+   */
+  getCoalesceWindowMs(): number {
+    return this.ingress.getCoalesceWindowMs();
+  }
+
+  /**
+   * 动态设置突发连发防抖合并窗口毫秒数（<=0 关闭）。
+   * @param windowMs 窗口毫秒数。
+   */
+  setCoalesceWindowMs(windowMs: number): void {
+    this.ingress.setCoalesceWindowMs(windowMs);
   }
 }
 

@@ -15,17 +15,17 @@ import * as botsMod from './Bots.ts';
 import * as contextFitMod from './ContextFit.ts';
 import * as genesMod from './Genes.ts';
 import * as modelPiMod from './ModelPi.ts';
-import * as sessionQueueMod from './SessionQueue.ts';
 import * as subSessionsMod from './SubSessions.ts';
 
 export * from './BotsSchema.ts';
 export * from './Bots.ts';
+export * from './BotIngressTypes.ts';
+export * from './BotIngress.ts';
+export * from './MessageCoalescer.ts';
 export * from './Genes.ts';
 export * from './HarnessPrompt.ts';
 export * from './ModelPi.ts';
 export * from './ContextFit.ts';
-export * from './SessionQueueSchema.ts';
-export * from './SessionQueue.ts';
 export * from './SubSessions.ts';
 export * from './TurnPolicy.ts';
 
@@ -62,7 +62,7 @@ export const contract = {
       'plugins[agent-core].contextFit',
     ],
     envVars: [],
-    tables: ['sessions', 'messages', 'session_queue'],
+    tables: ['sessions', 'messages'],
     events: [
       'config/reloaded',
       'http/register',
@@ -71,11 +71,10 @@ export const contract = {
       'session/before-model',
       'session/after-model',
       'session/before-tool',
-      'session-queue/settled',
     ],
   },
   writes: {
-    tables: ['sessions', 'messages', 'session_queue'],
+    tables: ['sessions', 'messages'],
     sessionMetaKeys: [
       'maxThinkingEffort',
       'brief',
@@ -103,7 +102,7 @@ export const contract = {
       'session-queue/settled',
       'peer-node/owner-interject',
     ],
-    services: ['bots', 'modelPi', 'contextFit', 'genes', 'sessionQueue', 'subsessions'],
+    services: ['bots', 'modelPi', 'contextFit', 'genes', 'subsessions'],
   },
   exits: {
     routes: ['GET /api/sessions/:id/subsessions', 'POST /api/sessions/:id/subsessions'],
@@ -136,11 +135,10 @@ export async function apply(ctx: cordis.Context, rawConfig?: unknown): Promise<v
     }
   }
 
-  //M 1. 先以 prepend 挂载 contextFit，再以 prepend 挂载 bots（压到队首），随后挂载 genes、sessionQueue、modelPi 与 subsessions。
+  //M 1. 先以 prepend 挂载 contextFit，再以 prepend 挂载 bots（压到队首），随后挂载 genes、modelPi 与 subsessions。
   contextFitMod.mountContextFit({ ctx, rawConfig: contextFitConfig });
   genesMod.mountGenes({ ctx });
   await botsMod.mountBots({ ctx, rawConfig: botsConfig });
-  await sessionQueueMod.mountSessionQueue({ ctx });
   modelPiMod.mountModelPi({ ctx, rawConfig: modelPiConfig });
   subSessionsMod.mountSubSessions({ ctx });
 }

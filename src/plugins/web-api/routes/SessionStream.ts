@@ -5,7 +5,7 @@ import type * as cordis from 'cordis';
 import type { Session, SessionState } from '../../../Sessions.ts';
 import * as channelHelpers from '../../../utils/ChannelHelpers.ts';
 import * as security from '../../../utils/Security.ts';
-import type { QueueChange, QueueSettled } from '../../agent-core/SessionQueue.ts';
+import type { QueueChange, QueueSettled } from '../../agent-core/BotIngressTypes.ts';
 import type { RelayMessageRecord } from '../../../types/Collab.ts';
 import * as accessHelpers from './AccessHelpers.ts';
 import * as parsers from './Parsers.ts';
@@ -264,11 +264,8 @@ export class SseStreamHub {
     const memSession = this.ctx.sessions.get(sessionId);
     if (memSession !== undefined && memSession.row.state === 'running') return;
 
-    const sessionQueueSvc = this.ctx.get('sessionQueue');
-    if (sessionQueueSvc !== undefined) {
-      const stillActive = await sessionQueueSvc.hasActiveItems(sessionId);
-      if (stillActive) return;
-    }
+    const stillActive = await this.ctx.bots.hasSessionActiveQueue(sessionId);
+    if (stillActive) return;
 
     if (!this.isDisposed()) {
       await this.finalizeStreamsForSession(sessionId);

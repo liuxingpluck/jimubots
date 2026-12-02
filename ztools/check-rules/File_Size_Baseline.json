@@ -29,7 +29,6 @@
     "src/plugins/agent-core/ContextFit.ts": 1415,
     "src/plugins/agent-core/Genes.ts": 1034,
     "src/plugins/agent-core/ModelPi.ts": 1529,
-    "src/plugins/agent-core/SessionQueue.ts": 1711,
     "src/plugins/agent-core/SubSessions.ts": 1046,
     "src/plugins/auth/index.ts": 1974,
     "src/plugins/collab/FastDecision.ts": 2052,

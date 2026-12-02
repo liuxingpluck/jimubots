@@ -11,7 +11,7 @@ import * as channelHelpers from '../../utils/ChannelHelpers.ts';
 import * as checks from '../../utils/Checks.ts';
 import type { RelayMessageRecord } from '../../types/Collab.ts';
 import type { TraceRecordPayload } from '../../types/Trace.ts';
-import type { QueueChange, QueueSettled } from '../agent-core/SessionQueue.ts';
+import type { QueueChange, QueueSettled } from '../agent-core/BotIngressTypes.ts';
 import type {} from '../peer-node/index.ts';
 import type { TraceService } from '../trace/index.ts';
 import type { PluginContract } from '../Contract.ts';
@@ -57,7 +57,7 @@ export const contract = {
   entry: {
     function: 'apply',
     inject,
-    optionalInject: ['db', 'modelPi', 'trace', 'relay', 'sessionQueue', 'peerNode'],
+    optionalInject: ['db', 'modelPi', 'trace', 'relay', 'peerNode'],
     coreServices: ['resources', 'sessions', 'tools'],
   },
   reads: {

@@ -4,7 +4,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import * as checks from '../../../utils/Checks.ts';
 import type { TraceEventItem } from '../../../types/Trace.ts';
-import type { QueueChange } from '../../agent-core/SessionQueue.ts';
+import type { QueueChange } from '../../agent-core/BotIngressTypes.ts';
 import type { TraceService } from '../../trace/index.ts';
 import * as routeTypes from './Types.ts';
 

@@ -7,12 +7,11 @@
  * 4. 验证 POST /api/message 处理普通消息与 `@@literal` 前缀消息均经
  *    web-api -> agent-core -> sessions -> mock-echo 闭环返回 status === 'done' 且带完整回声回复；
  * 5. 验证未挂载 auth 时 GET /api/auth/me 干净返回 404（非 500）；
- * 6. 验证无 collab/relay 时 SessionQueue 崩溃恢复不会将 `@@literal` 残留项误判为 uncertain_relay_dispatch。
+ * 6. 验证已彻底移除重型 `sessionQueue` 服务（`ctx.get('sessionQueue') === undefined`），极简洋葱圈经 `BotIngress` 闭环。
  */
 import * as assert from 'node:assert/strict';
 import * as test from 'node:test';
 import * as mainMod from '../src/Main.ts';
-import * as queueSchema from '../src/plugins/agent-core/SessionQueueSchema.ts';
 import * as testTmp from './TestTmp.ts';
 
 /** 极简洋葱圈 5 核心插件清单。 */
@@ -81,27 +80,6 @@ function buildMinimalOnionConfigYaml(): string {
     'plugins:',
     ...pluginLines,
   ].join('\n');
-}
-
-/**
- * 轻量异步轮询等待辅助（用于等待 SessionQueue 启动恢复收敛）。
- * @param waitInput 轮询标签、判定函数与可选超时毫秒数。
- */
-async function waitUntilCondition(waitInput: {
-  readonly label: string;
-  readonly check: () => Promise<boolean>;
-  readonly timeoutMs?: number;
-}): Promise<void> {
-  const deadlineMs = Date.now() + (waitInput.timeoutMs ?? 5000);
-  while (Date.now() < deadlineMs) {
-    const matched = await waitInput.check();
-    if (matched) return;
-
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 15);
-    });
-  }
-  throw new Error(`等待超时：${waitInput.label}`);
 }
 
 void test.describe('极简洋葱圈 5 插件最小启动回归验证（v0.8.062 / #361）', () => {
@@ -183,78 +161,16 @@ void test.describe('极简洋葱圈 5 插件最小启动回归验证（v0.8.062 
         assert.equal(literalAtBody.status, 'done');
         assert.equal(literalAtBody.reply, 'echo:@@literal should pass straight to mock-echo');
 
-        //M 4. 验证未挂载 auth 时 GET /api/auth/me 干净返回 404（绝非 500）。
+        //M 4. 验证未挂载 auth 时 GET /api/auth/me 干净返回 404（绝非 500），且无 sessionQueue 服务。
+        assert.equal(
+          (jimuApp.ctx as unknown as { get: (k: string) => unknown }).get('sessionQueue'),
+          undefined,
+          '重型 sessionQueue 服务必须已彻底移除',
+        );
         const authMeResponse = await fetch(`${baseUrl}/api/auth/me`);
         assert.equal(authMeResponse.status, 404, '未挂载 auth 插件时 GET /api/auth/me 必须返回 404');
       } finally {
         await jimuApp.close();
-      }
-    },
-  );
-
-  void test.it(
-    '无 collab/relay 极简重启崩溃恢复：processing 残留 @@literal 消息正常重放而非误判 uncertain_relay_dispatch',
-    { timeout: 30_000 },
-    async () => {
-      const dataDirPath = testTmp.createTestTempDir('jimu-v08062-onion-recover-');
-      const configYaml = buildMinimalOnionConfigYaml();
-      const recoveryClaimKey = 'onion:recover:literal_at_01';
-      const recoverySessionId = 'ses_onion_recover_literal_at';
-
-      //M 阶段一：极简启动并注入一条模拟崩溃窗口的 processing 残留 @@literal 队列行（无 messages 行）。
-      const seedApp = await mainMod.createApp({
-        dataDir: dataDirPath,
-        configYaml,
-        startHttp: false,
-      });
-      try {
-        const nowMs = Date.now();
-        await seedApp.ctx.db.insert(queueSchema.sessionQueueTable, {
-          id: 951,
-          sessionId: recoverySessionId,
-          claimKey: recoveryClaimKey,
-          kind: 'user',
-          status: 'processing',
-          attempts: 1,
-          messageId: 'msg_000000000951',
-          payloadJson: JSON.stringify({
-            text: '@@literal recover without relay',
-            bot: 'onion_bot',
-            workspace: 'default',
-          }),
-          originJson: JSON.stringify({ channel: 'http' }),
-          outcomeJson: '{}',
-          returnTo: '',
-          observedAt: nowMs,
-          createdAt: nowMs,
-          updatedAt: nowMs,
-        });
-      } finally {
-        await seedApp.close();
-      }
-
-      //M 阶段二：再次以极简 5 插件 + mock-echo 冷启动，验证 isRelayRoutable 返回 false 并重放至 done。
-      const recoveredApp = await mainMod.createApp({
-        dataDir: dataDirPath,
-        configYaml,
-        startHttp: false,
-      });
-      try {
-        assert.equal(recoveredApp.ctx.get('relay'), undefined);
-        await waitUntilCondition({
-          label: '@@literal 崩溃残留项重放完成',
-          check: async () => {
-            const recoveredQueueItem = await recoveredApp.ctx.sessionQueue.findByClaim(recoveryClaimKey);
-            return recoveredQueueItem?.status === 'done' || recoveredQueueItem?.status === 'dead';
-          },
-        });
-
-        const settledQueueItem = await recoveredApp.ctx.sessionQueue.findByClaim(recoveryClaimKey);
-        assert.equal(settledQueueItem?.status, 'done', '无 relay 时 @@literal 残留项必须重放为 done 而非 dead');
-        assert.equal(settledQueueItem?.outcome?.deadReason, undefined);
-        assert.equal(settledQueueItem?.outcome?.reply, 'echo:@@literal recover without relay');
-      } finally {
-        await recoveredApp.close();
       }
     },
   );

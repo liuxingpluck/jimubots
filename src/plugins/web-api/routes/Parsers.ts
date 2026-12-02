@@ -14,7 +14,7 @@ import type {
   StoredSessionRecord,
   ThinkingEffort,
 } from '../../../types/AgentCore.ts';
-import type { PersistedActor } from '../../agent-core/SessionQueue.ts';
+import type { PersistedActor } from '../../agent-core/BotIngressTypes.ts';
 import * as routeTypes from './Types.ts';
 
 /** POST /api/peer/message 唯一允许的入参白名单键名集合。 */

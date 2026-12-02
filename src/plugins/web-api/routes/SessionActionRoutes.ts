@@ -62,19 +62,16 @@ export function registerSessionActionRoutes(deps: routeTypes.WebApiRouteDeps): v
     const isAsyncRunningBefore = asyncRun !== undefined && asyncRun.activeCount > 0;
 
     //G 0. 先于 Relay 关单与 Session.stop 持久化作废全部 pending 队列项并写 stop 标记，阻断后续排队轮次与迟到子会话结果。
-    const sessionQueueSvc = deps.ctx.get('sessionQueue');
-    if (sessionQueueSvc !== undefined) {
-      try {
-        const cancelRes = await sessionQueueSvc.cancelPending({
-          sessionId,
-          reason: stopReason,
-        });
-        if (cancelRes.cancelledIds.length > 0 || cancelRes.abortedInFlight === true) {
-          stopped = true;
-        }
-      } catch {
-        //G 队列作废异常绝不阻碍主停止流程继续执行。
+    try {
+      const cancelRes = await deps.ctx.bots.cancelSessionPending({
+        sessionId,
+        reason: stopReason,
+      });
+      if (cancelRes.cancelledIds.length > 0 || cancelRes.abortedInFlight === true) {
+        stopped = true;
       }
+    } catch {
+      //G 队列作废异常绝不阻碍主停止流程继续执行。
     }
 
     //G C6 修复：清理该会话名下全部挂起的 pendingRelayRuns 与数据库 pending 协同消息，避免会话永久卡死在 running。
@@ -212,32 +209,18 @@ export function registerSessionActionRoutes(deps: routeTypes.WebApiRouteDeps): v
           limit = Math.min(parsedLimit, 200);
         }
       }
-      const sessionQueueSvc = deps.ctx.get('sessionQueue');
-      let queueItems: Array<{
-        readonly id: number;              /** 队列项主键 ID */
-        readonly kind: string;            /** 队列项类型 */
-        readonly status: string;          /** 当前状态 */
-        readonly attempts: number;        /** 认领次数 */
-        readonly messageId: string;       /** 预分配消息 ID */
-        readonly clientMsgId?: string;    /** 客户端幂等 ID */
-        readonly returnTo: string;        /** 回传父会话 ID */
-        readonly outcome?: unknown;       /** 终态结果摘要 */
-        readonly createdAt: number;       /** 入队时间戳 */
-      }> = [];
-      if (sessionQueueSvc !== undefined) {
-        const rows = await sessionQueueSvc.listForSession({ sessionId, limit });
-        queueItems = rows.map((entry) => ({
-          id: entry.id,
-          kind: entry.kind,
-          status: entry.status,
-          attempts: entry.attempts,
-          messageId: entry.messageId,
-          ...(entry.origin.clientMsgId !== undefined && { clientMsgId: entry.origin.clientMsgId }),
-          returnTo: entry.returnTo,
-          ...(entry.outcome !== undefined && { outcome: entry.outcome }),
-          createdAt: entry.createdAt,
-        }));
-      }
+      const rows = await deps.ctx.bots.listSessionQueue({ sessionId, limit });
+      const queueItems = rows.map((entry) => ({
+        id: entry.id,
+        kind: entry.kind,
+        status: entry.status,
+        attempts: entry.attempts,
+        messageId: entry.messageId,
+        ...(entry.origin.clientMsgId !== undefined && { clientMsgId: entry.origin.clientMsgId }),
+        returnTo: entry.returnTo,
+        ...(entry.outcome !== undefined && { outcome: entry.outcome }),
+        createdAt: entry.createdAt,
+      }));
       await reply.code(200).send({
         ok: true,
         sessionId,
