@@ -49,6 +49,7 @@ zohters/
 Thumbs.db
 *.swp
 *.tmp
+.vscode/
 
 # 本地私有零泄露审计规则（绝不入库）
 .release-audit.local.json
