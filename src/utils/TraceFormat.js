@@ -262,11 +262,23 @@ const BUS_LINE_FORMATTERS = {
     const tail = `${读取日志字段(info, 'location')} | 耗时 ${读取日志字段(info, 'durationMs')}ms -> ${summary}`;
     return `│   └─ [HANDLE] ${head} | ${读取日志字段(info, 'reason')} | ${tail}`;
   },
+  /**
+   * 格式化 HTTP 渠道入口请求日志行。
+   * @param {Record<string, unknown>} info 日志参数记录。
+   * @returns {string} 格式化后的竖线日志。
+   */
+  HTTP: (info) => {
+    const method = 读取日志字段(info, 'method');
+    const urlPath = 读取日志字段(info, 'url');
+    const moduleName = 读取日志字段(info, 'module');
+    const reasonText = 读取日志字段(info, 'reason');
+    return `│ ${formatClockMs()}  [HTTP]   ${method} ${urlPath} -> ${moduleName} | ${reasonText}`;
+  },
 };
 
 /**
- * 统一格式化总线五类竖线时间轴日志行（MOUNT / CALL / READ / EMIT / HANDLE）。
- * @param {'MOUNT' | 'CALL' | 'READ' | 'EMIT' | 'HANDLE'} kind 日志类别。
+ * 统一格式化总线六类竖线时间轴日志行（MOUNT / CALL / READ / EMIT / HANDLE / HTTP）。
+ * @param {'MOUNT' | 'CALL' | 'READ' | 'EMIT' | 'HANDLE' | 'HTTP'} kind 日志类别。
  * @param {Record<string, unknown>} info 格式化字段集合。
  * @returns {string} 单行竖线日志。
  */

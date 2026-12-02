@@ -8,6 +8,7 @@ import * as cordis from 'cordis';
 import * as fastifyMod from 'fastify';
 import * as webApiRoutes from '../utils/WebApiRoutes.js';
 import * as webChatHelpers from '../utils/WebChatHelpers.js';
+import * as webHttpTrace from '../utils/WebHttpTrace.js';
 import * as webSessionRoutes from '../utils/WebSessionRoutes.js';
 import * as webSseHub from '../utils/WebSseHub.js';
 import * as webStaticServe from '../utils/WebStaticServe.js';
@@ -100,9 +101,10 @@ export class WebApiChannel extends cordis.Service {
       reason: '注册前端引导与界面偏好持久化表',
     });
 
-    //M 创建无噪声 Fastify 实例并按静态资源 -> 系统配置 -> 会话对话顺序注册路由。
+    //M 创建无噪声 Fastify 实例并挂载请求日志钩子，按静态资源 -> 系统配置 -> 会话对话顺序注册路由。
     /** @private @readonly @type {import('fastify').FastifyInstance} */
     this.app = fastifyMod.fastify({ logger: false });
+    webHttpTrace.挂载请求日志钩子(this.app, this.bus);
     webStaticServe.挂载前端静态路由(this.app, this.webDistDir);
     webApiRoutes.注册系统与配置路由({
       app: this.app,

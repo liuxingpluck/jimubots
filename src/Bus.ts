@@ -9,12 +9,17 @@ import * as path from 'node:path';
 import * as url from 'node:url';
 import * as cordis from 'cordis';
 import type {
+  BusOptions, CallFnParams, EmitParams, MountParams, OnParams, ReadValParams,
+} from './BusTypes.ts';
+import type {
   BusEventMap, BusEventName, BusServiceMap, EventDispatchMode, EventNamesByMode,
   ModuleManifest, ResourcesApi, ServiceExportSpec, ServiceFnKey, ServiceKey, ServiceMethod, ServiceValKey,
 } from './Types.ts';
 import * as recordUtils from './utils/RecordUtils.js';
 import * as traceFormat from './utils/TraceFormat.js';
 import * as traceSummary from './utils/TraceSummary.js';
+
+export type { BusOptions, CallFnParams, EmitParams, MountParams, OnParams, ReadValParams } from './BusTypes.ts';
 
 /** 默认数据目录名（与 Main.js 保持一致）。 */
 const DEFAULT_DATA_DIR = 'jimubotsData';
@@ -24,58 +29,6 @@ const APP_DIR = path.dirname(url.fileURLToPath(import.meta.url));
 
 /** 总日志与切片日志会话编号安全格式校验正则。 */
 const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]{6,64}$/u;
-
-/** Bus 构造配置项。 */
-export interface BusOptions {
-  readonly dataDir?: string;                  /** 数据目录路径（用于推导默认 <dataDir>/logs） */
-  readonly logDir?: string;                   /** 显式日志目录（传空串禁用写盘） */
-  readonly consoleLog?: boolean;              /** 是否向控制台输出竖线时间轴（默认 true） */
-  readonly enableLog?: boolean;               /** 是否开启竖线日志总开关（默认 true） */
-  readonly onLog?: (line: string) => void;    /** 可选日志行观察回调（测试用） */
-}
-
-/** bus.mount 挂载插件入参结构。 */
-export interface MountParams<TConfig = undefined> {
-  readonly plugin: cordis.Plugin<TConfig>;    /** Cordis 插件类或应用函数 */
-  readonly config?: TConfig;                  /** 传递给插件的配置对象 */
-  readonly manifest: ModuleManifest;          /** 模块自声明能力清单 */
-  readonly reason: string;                    /** 挂载该模块的业务理由 */
-}
-
-/** bus.callFn 跨模块调用方法入参结构。 */
-export interface CallFnParams<P extends ServiceKey, K extends ServiceFnKey<P>> {
-  readonly from: string;                             /** 发起调用的源模块名 */
-  readonly plugin: P;                                /** 目标服务键名 */
-  readonly fn: K;                                    /** 目标导出方法名 */
-  readonly args: Parameters<ServiceMethod<P, K>>;    /** 强类型方法实参列表 */
-  readonly reason: string;                           /** 本次跨模块调用的业务理由 */
-}
-
-/** bus.readVal 跨模块读取只读属性入参结构。 */
-export interface ReadValParams<P extends ServiceKey, K extends ServiceValKey<P>> {
-  readonly from: string;      /** 发起读取的源模块名 */
-  readonly plugin: P;         /** 目标服务键名 */
-  readonly key: K;            /** 目标导出只读属性名 */
-  readonly reason: string;    /** 本次属性读取的业务理由 */
-}
-
-/** bus.emit 按事件契约派发事件入参结构。 */
-export interface EmitParams<E extends BusEventName, M extends EventDispatchMode> {
-  readonly from: string;                          /** 发出事件的源模块名 */
-  readonly event: E;                              /** 标准事件名称 */
-  readonly mode: M;                               /** 投递语义（emit / serial / first） */
-  readonly payload: BusEventMap[E]['payload'];    /** 强类型事件载荷 */
-  readonly reason: string;                        /** 发出该事件的业务理由 */
-}
-
-/** bus.on 注册事件监听入参结构。 */
-export interface OnParams<E extends BusEventName> {
-  readonly module: string;                                                               /** 注册监听的模块名称 */
-  readonly event: E;                                                                     /** 监听的标准事件名 */
-  readonly handlerName: string;                                                          /** 响应函数名称 */
-  readonly reason: string;                                                               /** 监听该事件的业务理由 */
-  readonly handler: (payload: BusEventMap[E]['payload']) => BusEventMap[E]['result'];    /** 强类型事件响应回调 */
-}
 
 /** 已装配就绪的应用运行时句柄。 */
 export interface JimuApp {
@@ -95,6 +48,7 @@ export class Bus {
   private readonly manifestsByName = new Map<string, ModuleManifest>();            /** 模块名 → 清单索引 */
   private readonly announcedSessions = new Set<string>();                          /** 已在总日志登记指针的会话集合 */
   private readonly sessionStorage = new asyncHooks.AsyncLocalStorage<string>();    /** 异步透传当前会话 ID */
+  private readonly silentStorage = new asyncHooks.AsyncLocalStorage<boolean>();    /** 异步透传高频轮询静默标记 */
   private sessionsDirReady = false;                                                /** 会话日志子目录是否已创建 */
 
   /**
@@ -555,13 +509,33 @@ export class Bus {
   }
 
   /**
+   * 在静默日志上下文内执行回调（供前端高频只读轮询跳过总线日志输出）。
+   * @template T
+   * @param fn 待执行的同步或异步回调。
+   * @returns 回调返回值。
+   */
+  runSilent<T>(fn: () => T): T { return this.silentStorage.run(true, fn); }
+
+  /**
+   * 输出渠道 HTTP 入口竖线记录（归属会话时写入切片日志，否则写入总日志）。
+   * @param info 含 method / url / module / reason 的日志字段集合。
+   * @param sessionId 可选关联会话编号。
+   */
+  logHttp(info: Record<string, unknown>, sessionId?: string): void {
+    let targetSid = '';
+    if (sessionId !== undefined && SAFE_SESSION_ID_RE.test(sessionId)) { targetSid = sessionId; }
+    if (targetSid.length === 0) { targetSid = this.getCurrentSessionId(); }
+    this.writeLog(traceFormat.formatBusLine('HTTP', info), targetSid);
+  }
+
+  /**
    * 按两级日志路由输出总线竖线日志：有会话编号归入切片文件，全局调用归入每日总日志。
    * @private
    * @param line 已格式化的单行日志。
    * @param sessionId 关联会话编号（无会话归属传空串）。
    */
   private writeLog(line: string, sessionId: string): void {
-    if (!this.enableLog) return;
+    if (!this.enableLog || this.silentStorage.getStore() === true) return;
 
     //M 有归属会话时：总日志仅打一次 [SESSION] 指针行，细节全量路由到单会话切片文件。
     if (sessionId.length > 0) {
