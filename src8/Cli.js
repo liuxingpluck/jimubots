@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * src8 极简命令行对话入口：
+ * 积木 AI 极简命令行对话入口：
  * 使用 Node/Bun 内置 node:util parseArgs 解析参数，经 Bus 强类型总线跑通一次真实模型对话。
  */
 import * as util from 'node:util';
@@ -49,11 +49,11 @@ export async function runCli(argv) {
   const options = parseCliArgs(argv);
   //G 缺少提问文本时直接打印用法并退出 2，不进入多余交互循环。
   if (options.message.length === 0) {
-    console.error('用法：node src8/Cli.js [--data <dir>] [--bot <id>] [--model <provider/model>] "<提问内容>"');
+    console.error('用法：node Cli.js [--data <dir>] [--bot <id>] [--model <provider/model>] "<提问内容>"');
     return 2;
   }
 
-  const app = await mainMod.createApp8({
+  const app = await mainMod.createApp({
     dataDir: options.dataDir,          /** 数据目录路径 */
     configPath: options.configPath,    /** 可选显式 config.yaml 路径 */
     argv,                              /** 透传命令行参数 */
@@ -70,7 +70,7 @@ export async function runCli(argv) {
     const activeModel = options.model ?? selectedBot?.model ?? '';
     //G 未指定模型且机器人配置缺少 model 时直接显式报错，绝不回落假实现。
     if (activeModel.length === 0) {
-      console.error('[src8] 未指定模型且 config.yaml 对应机器人未配置 model 字段。');
+      console.error('[jimu] 未指定模型且 config.yaml 对应机器人未配置 model 字段。');
       return 2;
     }
     const systemPrompt = selectedBot?.systemPrompt ?? '';
@@ -108,7 +108,7 @@ export async function runCli(argv) {
     });
     const botLabel = selectedBot?.name ?? 'default';
     console.log(
-      `[src8] 已加载 ${loadedConfigPath} | id=${session.row.id} | bot=${botLabel}`
+      `[jimu] 已加载 ${loadedConfigPath} | id=${session.row.id} | bot=${botLabel}`
         + ` | model=${activeModel} | providers=${String(Object.keys(loadedConfig.providers).length)}`,
     );
 
@@ -132,7 +132,7 @@ if (import.meta.main) {
       if (error instanceof Error) {
         detail = error.message;
       }
-      console.error(`[src8] 运行失败：${detail}`);
+      console.error(`[jimu] 运行失败：${detail}`);
       process.exit(1);
     });
 }

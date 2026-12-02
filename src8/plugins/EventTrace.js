@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * src8 可选独立事件追踪旁听插件（Cordis Service: trace，模块名 event-trace）：
+ * 积木 AI 可选独立事件追踪旁听插件（Cordis Service: trace，模块名 event-trace）：
  * 默认不挂载；原生竖线时间轴与按天日志落盘已由 Bus.ts 覆盖。
  * 仅在需要独立 JSONL 事件落盘或测试回调旁听时按需挂载，绝不修改载荷、绝不短路 first 事件。
  */

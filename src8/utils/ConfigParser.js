@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * src8 config.yaml 无损解析工具集：
+ * 积木 AI config.yaml 无损解析工具集：
  * 仅负责将原始 YAML 文本解析为结构化快照并完整保留 raw 字典，不执行任何落盘写入。
  */
 import * as fs from 'node:fs';

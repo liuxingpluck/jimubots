@@ -1,5 +1,5 @@
 /**
- * src8 TypeScript 强类型总线显式门面（零 Proxy、零 AST、零反注入）：
+ * 积木 AI TypeScript 强类型总线显式门面（零 Proxy、零 AST、零反注入）：
  * 统一封装 mount / callFn / readVal / emit / on 五大跨模块原语，运行时对照 manifest 强制校验边界，
  * 并在终端与按天切分日志文件中输出带业务理由与精确定位（文件:行号）的竖线时间轴。
  */
@@ -17,8 +17,8 @@ import * as traceFormat from './utils/TraceFormat.js';
 /** 默认数据目录名（与 Main.js 保持一致）。 */
 const DEFAULT_DATA_DIR = 'jimubotsData';
 
-/** 动态定位 src8 目录绝对路径（零硬编码绝对路径）。 */
-const SRC8_DIR = path.dirname(url.fileURLToPath(import.meta.url));
+/** 动态定位应用源码根目录绝对路径（零硬编码绝对路径）。 */
+const APP_DIR = path.dirname(url.fileURLToPath(import.meta.url));
 
 /** Bus 构造配置项。 */
 export interface BusOptions {
@@ -72,14 +72,14 @@ export interface OnParams<E extends BusEventName> {
   readonly handler: (payload: BusEventMap[E]['payload']) => BusEventMap[E]['result'];    /** 强类型事件响应回调 */
 }
 
-/** 已装配就绪的 src8 运行时句柄。 */
-export interface JimuApp8 {
+/** 已装配就绪的 应用运行时句柄。 */
+export interface JimuApp {
   readonly ctx: cordis.Context;    /** Cordis 4 插件运行时容器 */
   readonly bus: Bus;               /** 总线强类型显式门面实例 */
   close(): Promise<void>;          /** 优雅释放所有插件与事件监听 */
 }
 
-/** src8 总线显式门面类：收口全部跨模块调用、只读读取、插件挂载与事件派发/监听。 */
+/** 总线显式门面类：收口全部跨模块调用、只读读取、插件挂载与事件派发/监听。 */
 export class Bus {
   readonly logFilePath: string;                                            /** 按天切分日志绝对路径（禁用为空串） */
   private readonly ctx: cordis.Context;                                    /** 底层 Cordis 4 容器 */
@@ -111,7 +111,7 @@ export class Bus {
 
   /** 挂载 Cordis 插件（合三为一：ctx.plugin + recordModuleManifest + recordPluginStatus）并输出 [MOUNT] 日志。 */
   async mount<TConfig = undefined>(params: MountParams<TConfig>): Promise<void> {
-    const location = traceFormat.抓取调用位置(new Error().stack, SRC8_DIR);
+    const location = traceFormat.抓取调用位置(new Error().stack, APP_DIR);
     const startMs = performance.now();
     const finishMount = (errMsg?: string): void => {
       const resources = this.getResourcesService();
@@ -144,7 +144,7 @@ export class Bus {
   callFn<P extends ServiceKey, K extends ServiceFnKey<P>>(
     params: CallFnParams<P, K>,
   ): ReturnType<ServiceMethod<P, K>> {
-    const location = traceFormat.抓取调用位置(new Error().stack, SRC8_DIR);
+    const location = traceFormat.抓取调用位置(new Error().stack, APP_DIR);
     this.assertExportAllowed(params.plugin, params.fn, 'method', params.from, params.reason);
     const serviceObj = this.getServiceObject(params.plugin, params.from);
     const fnRef = serviceObj[params.fn];
@@ -175,7 +175,7 @@ export class Bus {
    * @returns 目标服务只读属性值。
    */
   readVal<P extends ServiceKey, K extends ServiceValKey<P>>(params: ReadValParams<P, K>): BusServiceMap[P][K] {
-    const location = traceFormat.抓取调用位置(new Error().stack, SRC8_DIR);
+    const location = traceFormat.抓取调用位置(new Error().stack, APP_DIR);
     this.assertExportAllowed(params.plugin, params.key, 'readonly', params.from, params.reason);
     const serviceObj = this.getServiceObject(params.plugin, params.from);
     const value = serviceObj[params.key] as BusServiceMap[P][K];
@@ -201,7 +201,7 @@ export class Bus {
    * @returns emit 无返回；serial 返回 Promise<void>；first 返回 Promise<boolean>。
    */
   emit(params: EmitParams<BusEventName, EventDispatchMode>): void | Promise<void> | Promise<boolean> {
-    const location = traceFormat.抓取调用位置(new Error().stack, SRC8_DIR);
+    const location = traceFormat.抓取调用位置(new Error().stack, APP_DIR);
     this.assertEmitDeclared(params.from, params.event, params.mode);
     const payloadSummary = traceFormat.提炼事件摘要(params.event, [params.payload]);
     this.writeLog(traceFormat.formatBusLine('EMIT', {
@@ -224,7 +224,7 @@ export class Bus {
    * @returns 取消监听的清理函数。
    */
   on<E extends BusEventName>(params: OnParams<E>): () => boolean {
-    const location = traceFormat.抓取调用位置(new Error().stack, SRC8_DIR);
+    const location = traceFormat.抓取调用位置(new Error().stack, APP_DIR);
     this.getResourcesService()?.recordEventBinding({
       event: params.event, module: params.module, handler: params.handlerName,
     });

@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * src8 总线竖线时间轴与事件追踪格式化工具：
+ * 积木 AI 总线竖线时间轴与事件追踪格式化工具：
  * 负责解析调用栈文件名与行号、安全提炼参数/返回值/事件摘要、格式化竖线日志行及每日日志文件名。
  */
 import * as path from 'node:path';
@@ -44,7 +44,7 @@ export function formatClockMs(now = new Date()) {
 }
 
 /**
- * 按本地自然日生成总线日志文件名（src8-YYYYMMDD.log）。
+ * 按本地自然日生成总线日志文件名（jimu-YYYYMMDD.log）。
  * 建议英文：getDailyLogFileName
  * @param {Date} [now] 时间对象（默认当前时刻）。
  * @returns {string} 按天切分的日志文件名。
@@ -52,7 +52,7 @@ export function formatClockMs(now = new Date()) {
 export function 生成日志文件名称(now = new Date()) {
   const mm = 数字左补零(now.getMonth() + 1, 2);
   const dd = 数字左补零(now.getDate(), 2);
-  return `src8-${String(now.getFullYear())}${mm}${dd}.log`;
+  return `jimu-${String(now.getFullYear())}${mm}${dd}.log`;
 }
 
 /**
@@ -83,6 +83,7 @@ export function 截断预览文本(raw, maxChars = MAX_PREVIEW_CHARS) {
 
 /**
  * 从单个 V8/Bun 堆栈文本行解析文件绝对路径与行号。
+ * 建议英文：parseStackLine
  * @param {string} stackLine 堆栈单行文本。
  * @returns {{ filePath: string, lineNo: string } | undefined} 解析出的文件与行号，无法解析返回 undefined。
  */
@@ -112,10 +113,10 @@ function 解析单行堆栈(stackLine) {
  * 从原生 new Error().stack 中自动抓取首个业务调用点（文件:行号），兼容 Node 与 Bun。
  * 建议英文：getCallerLocation
  * @param {string | undefined} stackText Error.stack 字符串。
- * @param {string} src8Dir src8 目录绝对路径。
- * @returns {string} 如 src8/Cli.js:85 的精确定位串。
+ * @param {string} rootDir 源码根目录绝对路径。
+ * @returns {string} 如 Cli.js:85 的精确定位串。
  */
-export function 抓取调用位置(stackText, src8Dir) {
+export function 抓取调用位置(stackText, rootDir) {
   if (stackText === undefined || stackText.length === 0) return 'unknown:0';
 
   const lines = stackText.split(/\r?\n/u);
@@ -123,10 +124,10 @@ export function 抓取调用位置(stackText, src8Dir) {
     const parsed = 解析单行堆栈(lines[index] ?? '');
     if (parsed === undefined) { continue; }
 
-    const relSrc8 = path.relative(src8Dir, parsed.filePath).split(path.sep).join('/');
-    if (!relSrc8.startsWith('..')) {
-      if (BUS_INTERNAL_PATHS.has(relSrc8)) { continue; }
-      return `src8/${relSrc8}:${parsed.lineNo}`;
+    const relPath = path.relative(rootDir, parsed.filePath).split(path.sep).join('/');
+    if (!relPath.startsWith('..')) {
+      if (BUS_INTERNAL_PATHS.has(relPath)) { continue; }
+      return `${relPath}:${parsed.lineNo}`;
     }
 
     const relCwd = path.relative(process.cwd(), parsed.filePath).split(path.sep).join('/');

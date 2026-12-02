@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * src8 OpenAI 兼容协议编解码工具集：
+ * 积木 AI OpenAI 兼容协议编解码工具集：
  * 负责将内部会话消息与工具定义序列化为 Chat Completions 请求载荷，并将响应解析为 ModelAnswer。
  */
 import * as recordUtils from './RecordUtils.js';
@@ -37,7 +37,7 @@ import * as recordUtils from './RecordUtils.js';
  */
 
 /**
- * 将 src8 会话消息列表与系统提示词转换为 OpenAI Chat Completions 消息数组。
+ * 将 积木 AI 会话消息列表与系统提示词转换为 OpenAI Chat Completions 消息数组。
  * 关键不变量：序列化 assistant 消息时必须保留 tool_calls，确保多步工具调用上下文合法。
  * @param {readonly string[]} systemPrompts 系统提示词列表。
  * @param {readonly import('../Types.ts').SessionMessage[]} messages 会话历史消息列表。
@@ -79,7 +79,7 @@ export function buildOpenAiMessages(systemPrompts, messages) {
 }
 
 /**
- * 将 src8 工具摘要清单转换为 OpenAI function tools 数组。
+ * 将 积木 AI 工具摘要清单转换为 OpenAI function tools 数组。
  * @param {readonly import('../Types.ts').ToolSummary[]} tools 当前会话可见的工具摘要清单。
  * @returns {OpenAiToolPayload[]} OpenAI 协议 tools 声明数组。
  */

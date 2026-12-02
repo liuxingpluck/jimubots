@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * src8 通用对象、字符串、数组、20 位时间 ID 与错误摘要底层工具集。
+ * 积木 AI 通用对象、字符串、数组、20 位时间 ID 与错误摘要底层工具集。
  */
 import * as crypto from 'node:crypto';
 

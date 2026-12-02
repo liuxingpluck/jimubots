@@ -1,5 +1,5 @@
 /**
- * src8 架构与边界自检门禁（同时支持 node 与 bun 直接执行）：
+ * 积木 AI 架构与边界自检门禁（同时支持 node 与 bun 直接执行）：
  * 1. 全目录（.ts + .js）零假桩词扫描与全部 Service manifest 合法性校验；
  * 2. 架构硬门禁：业务文件禁止裸 ctx.<service>.<member> 与裸 ctx.emit/serial/bail/parallel/on；
  * 3. 运行时校验：20 位 ID、bus.callFn/readVal/emit 越权拦截、first 短路、竖线日志与按天落盘、tool_calls 序列化。
@@ -21,12 +21,12 @@ import type { EventDispatchMode, ModuleManifest, SessionMessage } from './Types.
 /** 合法的事件投递语义与导出成员类别集合。 */
 const VALID_DISPATCH_MODES = new Set<EventDispatchMode>(['serial', 'first', 'emit']);
 const VALID_EXPORT_KINDS = new Set<string>(['method', 'readonly']);
-const SRC8_DIR = path.dirname(url.fileURLToPath(import.meta.url));  //M 动态定位 src8 目录
+const APP_DIR = path.dirname(url.fileURLToPath(import.meta.url));  //M 动态定位源码根目录
 
 /** 允许直接使用底层 ctx 原语的基础设施/自检文件白名单。 */
 const RAW_CTX_EXEMPT_FILES = new Set<string>([
   'Bus.ts',                   /** 总线显式门面本身封装 Cordis 原语 */
-  'Check_Src8.ts',            /** 自检门禁脚本自身执行边界测试 */
+  'Check_App.ts',            /** 自检门禁脚本自身执行边界测试 */
   'plugins/EventTrace.js',    /** 可选独立旁听插件 */
 ]);
 
@@ -96,7 +96,7 @@ function validateManifest(manifest: ModuleManifest, errors: string[]): void {
 
 /**
  * 扫描单个文件中的总线调用（bus.callFn / bus.readVal / bus.emit）并与 manifest 清单对账。
- * @param relPath 相对 src8 的文件路径。
+ * @param relPath 相对源码根目录的文件路径。
  * @param cleanText 去注释后的源码文本。
  * @param serviceExports 服务键名 → 导出白名单集合。
  * @param fileEmits 相对文件路径 → 已声明发出事件集合。
@@ -163,7 +163,7 @@ function runStaticScans(
   const bareEventRe = /\bctx\.(emit|serial|bail|parallel|on|once)\s*\(/gu;
 
   for (const filePath of sourceFiles) {
-    const relPath = path.relative(SRC8_DIR, filePath).split(path.sep).join('/');
+    const relPath = path.relative(APP_DIR, filePath).split(path.sep).join('/');
     const rawText = fs.readFileSync(filePath, 'utf8');
     const rawLines = rawText.split(/\r?\n/u);
     for (let index = 0; index < rawLines.length; index += 1) {
@@ -214,7 +214,7 @@ function assertThrowsExpected(label: string, expectedFragment: string, action: (
  * @param errors 错误收集数组。
  */
 async function checkRuntimeContracts(errors: string[]): Promise<void> {
-  const app = await mainMod.createApp8({ configYaml: '', logDir: '', consoleLog: false });
+  const app = await mainMod.createApp({ configYaml: '', logDir: '', consoleLog: false });
   try {
     const manifests = app.bus.callFn({
       from: 'check', plugin: 'resources', fn: 'listModuleManifests', args: [], reason: '自检核验全部模块清单',
@@ -282,7 +282,7 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
  * @param errors 错误收集数组。
  */
 async function checkBusFirstAndLogFile(errors: string[]): Promise<void> {
-  const tempLogDir = fs.mkdtempSync(path.join(os.tmpdir(), 'src8-bus-log-'));
+  const tempLogDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jimu-bus-log-'));
   const probeCtx = new cordis.Context();
   const capturedLogs: string[] = [];
   const probeBus = new busMod.Bus(probeCtx, {
@@ -326,7 +326,7 @@ async function checkBusFirstAndLogFile(errors: string[]): Promise<void> {
     if (!hasEmitLine || !hasHandleLine) {
       errors.push('[竖线日志缺失] bus.emit + bus.on 未输出完整 [EMIT] 或缩进 [HANDLE] 日志');
     }
-    if (!/src8-\d{8}\.log$/u.test(probeBus.logFilePath) || !fs.existsSync(probeBus.logFilePath)) {
+    if (!/jimu-\d{8}\.log$/u.test(probeBus.logFilePath) || !fs.existsSync(probeBus.logFilePath)) {
       errors.push(`[日志落盘失败] 未按天生成日志文件：${probeBus.logFilePath}`);
     }
     if (fs.existsSync(probeBus.logFilePath)) {
@@ -347,7 +347,7 @@ async function checkBusFirstAndLogFile(errors: string[]): Promise<void> {
  */
 export async function runChecks(): Promise<number> {
   const errors: string[] = [];  //M 全量违规项收集数组
-  const sourceFiles = collectSourceFiles(SRC8_DIR);
+  const sourceFiles = collectSourceFiles(APP_DIR);
   const manifests: readonly ModuleManifest[] = [
     resourcesMod.Resources.manifest, toolsMod.Tools.manifest, sessionsMod.Sessions.manifest,
     modelRunnerMod.ModelRunner.manifest, eventTraceMod.EventTrace.manifest, mainMod.APP_MANIFEST,
@@ -377,7 +377,7 @@ export async function runChecks(): Promise<number> {
     return 1;
   }
   console.log(
-    `[Check_Src8] PASS | files=${String(sourceFiles.length)} | manifests=${String(manifests.length)}`
+    `[Check_App] PASS | files=${String(sourceFiles.length)} | manifests=${String(manifests.length)}`
       + ' | bus-hard-gate=OK | first-dispatch=OK | log-file=OK | tool_calls=OK | zero-fake-stubs=OK',
   );
   return 0;
@@ -388,7 +388,7 @@ if (import.meta.main) {
     .then((code) => process.exit(code))
     .catch((error: unknown) => {
       //G 兜底捕获自检执行期意外异常并返回失败退出码 1。
-      console.error(`[Check_Src8] 运行异常：${String(error)}`);
+      console.error(`[Check_App] 运行异常：${String(error)}`);
       process.exit(1);
     });
 }

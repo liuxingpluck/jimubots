@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * src8 会话骨架服务（Cordis Service: sessions）：
+ * 积木 AI 会话骨架服务（Cordis Service: sessions）：
  * 管理会话状态机与模型/工具三段式循环，全部跨模块调用与事件派发经 Bus 强类型门面执行。
  */
 import * as cordis from 'cordis';

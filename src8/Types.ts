@@ -1,5 +1,5 @@
 /**
- * src8 核心公共类型与跨模块契约定义（唯一类型真源）：
+ * 积木 AI 核心公共类型与跨模块契约定义（唯一类型真源）：
  * 供 Bus.ts、骨架服务（Resources / Tools / Sessions）、插件与工具集经 JSDoc 共享。
  */
 import type * as cordis from 'cordis';
@@ -104,7 +104,7 @@ export interface PluginMountConfig {
   readonly config: Record<string, unknown>;    /** 传递给插件的配置对象 */
 }
 
-/** src8 无损解析后的 config.yaml 配置快照（保留原始 raw 以防丢字段）。 */
+/** 积木 AI 无损解析后的 config.yaml 配置快照（保留原始 raw 以防丢字段）。 */
 export interface ConfigSnapshot {
   readonly providers: Readonly<Record<string, ProviderConfig>>;    /** 上游模型供应商映射表 */
   readonly bots: readonly BotConfig[];                             /** 机器人配置清单 */
@@ -157,7 +157,7 @@ export interface ServiceExportSpec {
   readonly description: string;            /** 成员用途与调用契约说明 */
 }
 
-/** 每个 src8 模块必须自声明的能力清单（声明依赖、发出的事件、监听的事件与对外白名单）。 */
+/** 每个 积木 AI 模块必须自声明的能力清单（声明依赖、发出的事件、监听的事件与对外白名单）。 */
 export interface ModuleManifest {
   readonly name: string;                             /** 模块唯一名称 */
   readonly serviceKey?: string;                      /** 挂载到 Cordis 上下文的服务键名 */
@@ -238,8 +238,8 @@ export interface ExtraPluginSpec {
   readonly reason: string;                    /** 挂载该扩展插件的业务理由 */
 }
 
-/** src8 应用装配可选参数。 */
-export interface CreateApp8Options {
+/** 应用装配可选参数。 */
+export interface CreateAppOptions {
   readonly dataDir?: string;                                             /** 数据目录路径（默认 jimubotsData） */
   readonly configPath?: string;                                          /** 显式指定 config.yaml 路径（可选） */
   readonly configYaml?: string;                                          /** 内联 YAML 文本（测试用，优先于磁盘） */

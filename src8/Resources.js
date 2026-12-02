@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * src8 资源骨架服务（Cordis Service: resources）：
+ * 积木 AI 资源骨架服务（Cordis Service: resources）：
  * 统一负责无损加载 config.yaml、提供供应商/机器人/在线插件与模块清单查询及运行目录管理。
  */
 import * as fs from 'node:fs';

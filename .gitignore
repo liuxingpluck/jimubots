@@ -30,6 +30,7 @@ config.yaml
 # 内部协作笔记与本机运维脚本（保留 ztools/eslint-plugin-jimubots 与 ztools/check-rules）
 docs/协作/
 docs/开发进度/
+docs/架构文档/
 docs/WINDOWS_BIGBROTHER_COLLAB_GUIDE.md
 apps/shell/README.md
 .test_runner.sh

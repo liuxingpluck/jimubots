@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * src8 模型运行服务插件（Cordis Service: model，模块名 model-runner）：
+ * 积木 AI 模型运行服务插件（Cordis Service: model，模块名 model-runner）：
  * 以标准 Service 类挂载，仅通过 bus.on('session/call-model') 响应会话推理请求，
  * 经 bus.callFn 调用 Resources.resolveModel 解析供应商并请求上游 OpenAI 兼容接口回写 request.answer。
  */

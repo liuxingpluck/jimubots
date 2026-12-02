@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * src8 工具骨架服务（Cordis Service: tools）：
+ * 积木 AI 工具骨架服务（Cordis Service: tools）：
  * 管工具登记表与执行调度，执行前通过 bus.emit('session/before-tool') 走关口三拦门。
  */
 import * as cordis from 'cordis';

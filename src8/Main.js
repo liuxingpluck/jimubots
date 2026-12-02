@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * src8 极简装配主入口（Cordis 4 骨架 + Bus 强类型显式门面 + 事件插件装配）。
+ * 积木 AI 极简装配主入口（Cordis 4 骨架 + Bus 强类型显式门面 + 事件插件装配）。
  */
 import * as cordis from 'cordis';
 import * as busMod from './Bus.ts';
@@ -29,11 +29,11 @@ export const APP_MANIFEST = {
 export const DEFAULT_DATA_DIR = 'jimubotsData';
 
 /**
- * 装配 src8 纯净 Cordis 4 骨架（Resources / Tools / Sessions）、Bus 门面与 ModelRunner 插件，并广播 app/ready。
- * @param {import('./Types.ts').CreateApp8Options} [options] 启动目录、配置文件路径、日志开关与扩展插件参数。
- * @returns {Promise<import('./Bus.ts').JimuApp8>} 已就绪的 JimuApp8 控制句柄（含 ctx 与 bus）。
+ * 装配纯净 Cordis 4 骨架（Resources / Tools / Sessions）、Bus 门面与 ModelRunner 插件，并广播 app/ready。
+ * @param {import('./Types.ts').CreateAppOptions} [options] 启动目录、配置文件路径、日志开关与扩展插件参数。
+ * @returns {Promise<import('./Bus.ts').JimuApp>} 已就绪的 JimuApp 控制句柄（含 ctx 与 bus）。
  */
-export async function createApp8(options = {}) {
+export async function createApp(options = {}) {
   const dataDir = options.dataDir ?? DEFAULT_DATA_DIR;
   const ctx = new cordis.Context();  //M Cordis 4 运行时总线容器
   const bus = new busMod.Bus(ctx, {
@@ -44,7 +44,7 @@ export async function createApp8(options = {}) {
     onLog: options.onLog,              /** 可选测试观察回调 */
   });
   if (bus.logFilePath.length > 0 && options.consoleLog !== false && options.enableLog !== false) {
-    console.log(`[src8] 日志落盘：${bus.logFilePath}`);
+    console.log(`[jimu] 日志落盘：${bus.logFilePath}`);
   }
 
   try {
