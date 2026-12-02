@@ -84,8 +84,8 @@ export class Resources extends cordis.Service {
     }
     this.configPath = resolvedConfigPath;
     this.config = configParser.loadInitialConfig({
-      configPath: this.configPath,    /** 磁盘 config.yaml 路径 */
-      configYaml: options.configYaml, /** 可选内联 YAML 文本 */
+      configPath: this.configPath,      /** 磁盘 config.yaml 路径 */
+      configYaml: options.configYaml,   /** 可选内联 YAML 文本 */
     });
     contractMod.installServiceBoundary(ctx, this, Resources.manifest);
     contractMod.registerModuleManifest(this, Resources.manifest);

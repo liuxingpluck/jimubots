@@ -78,8 +78,8 @@ export class ModelRunner extends cordis.Service {
     emits: [],                                                                   /** 本模块不主动发出事件 */
     listens: [
       {
-        event: 'session/call-model',                                        /** 监听的事件名称 */
-        handler: 'handleCallModel',                                         /** 内部响应方法名 */
+        event: 'session/call-model',                                              /** 监听的事件名称 */
+        handler: 'handleCallModel',                                               /** 内部响应方法名 */
         description: '解析上游供应商并调用 OpenAI 兼容接口，回写 answer 后收口',  /** 响应职责说明 */
       },
     ],                                                                           /** 监听事件清单 */
