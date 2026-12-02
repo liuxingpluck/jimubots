@@ -3,7 +3,6 @@
  * 仅监听 session/before-model 事件，依据 config.yaml 中 providers 配置调用上游接口并回写 request.answer。
  */
 import type * as cordis from 'cordis';
-import * as configMod from '../Config.ts';
 import type { ChatRequest } from '../Sessions.ts';
 import type { ModelAnswer, ProviderConfig, SessionMessage, ToolCall, ToolSummary } from '../Types.ts';
 
@@ -202,7 +201,7 @@ export function apply(ctx: cordis.Context): void {
       return;
     }
 
-    const target = configMod.resolveModelTarget(ctx.resources.config, request.model);
+    const target = ctx.resources.resolveModel(request.model);
     if (target === undefined) {
       throw new Error(`在 config.yaml 的 providers 中找不到模型对应的供应商：${request.model}`);
     }
