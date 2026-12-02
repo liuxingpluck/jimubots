@@ -99,7 +99,11 @@ function formatConsoleLine(entry: types.ClientLogEntry): string {
   if (entry.detail.length > 0) {
     detailPart = ` | ${entry.detail}`;
   }
-  return `│ ${entry.ts}  ${tagText} ${targetHead} | 说明： ${entry.reason}${detailPart}`;
+  let reasonText = `说明： ${entry.reason}`;
+  if (entry.reason.startsWith('初始化：') || entry.reason.startsWith('说明：')) {
+    reasonText = entry.reason;
+  }
+  return `│ ${entry.ts}  ${tagText} ${targetHead} | ${reasonText}${detailPart}`;
 }
 
 /**
