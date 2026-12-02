@@ -1,0 +1,257 @@
+/**
+ * 积木 AI 单会话竖线轨迹日志解析器：
+ * 同时兼容新版定宽对齐竖线日志（时间 + [TAG] + 相对路径:行号 + 调用链 + 说明 + 折行详情/JSON 快照）
+ * 与历史单行格式，输出结构化父子节点供 Ant Design Timeline 交互式渲染。
+ */
+
+/** 可点击查看完整 JSON 快照的引用描述符。 */
+export interface TracePayloadRef {
+  readonly date: string;       /** 日期子目录（YYYYMMDD） */
+  readonly file: string;       /** 快照 JSON 文件名 */
+  readonly relPath: string;    /** 日志中的相对路径文本 */
+}
+
+/** 结构化单步执行轨迹节点（顶层节点可挂接缩进子步骤）。 */
+export interface TraceStepNode {
+  readonly id: string;                 /** 唯一渲染键 */
+  readonly lineNo: number;             /** 原日志 1 基行号 */
+  readonly time: string;               /** 触发时钟 HH:mm:ss.SSS */
+  readonly tag: string;                /** 类别标签（CALL / EMIT / HANDLE / HTTP / READ / MOUNT） */
+  readonly target: string;             /** 调用链或路由主体 */
+  readonly reason: string;             /** 中文业务说明 */
+  readonly location: string;           /** 相对 src/ 的源码文件与行号 */
+  readonly durationMs: string;         /** 耗时文本（如 0.2ms） */
+  detail: string;                      /** 缩略载荷或返回值说明 */
+  payloadRef?: TracePayloadRef;        /** 可选完整脱敏 JSON 快照引用 */
+  readonly isError: boolean;           /** 是否包含失败或异常标记 */
+  readonly raw: string;                /** 原始完整行文本 */
+  readonly children: TraceStepNode[];  /** 归属该事件的缩进 [HANDLE] 子步骤列表 */
+}
+
+/** 顶层竖线日志正则：匹配 "│ HH:mm:ss.SSS [TAG] body"。 */
+const TOP_LINE_RE = /^[│|]\s*(\d{2}:\d{2}:\d{2}\.\d{3})\s+\[([A-Z]+)\]\s+(.*)$/u;
+
+/** 缩进子监听行正则：匹配 "│   └─ [HANDLE] body"。 */
+const CHILD_LINE_RE = /^[│|]\s+└─\s+\[([A-Z]+)\]\s+(.*)$/u;
+
+/** 折行详情行正则：匹配 "│   ├─ 详情：..."。 */
+const DETAIL_LINE_RE = /^[│|]\s+├─\s+详情：(.*)$/u;
+
+/** 相对 src/ 的文件:行号前缀正则（位于新版首段开头）。 */
+const LEADING_LOC_RE = /^([A-Za-z0-9_./-]+\.(?:js|ts|tsx|mjs):\d+)\s+(.*)$/u;
+
+/** 源码文件位置正则（兼容历史格式中作为独立分段出现的位置）。 */
+const STANDALONE_LOC_RE = /^([A-Za-z0-9_./-]+\.(?:js|ts|tsx|mjs):\d+)(?:\s+->\s+(.*))?$/u;
+
+/** 耗时片段正则。 */
+const DURATION_RE = /^耗时\s+([\d.]+ms)(?:\s+->\s+(.*))?$/u;
+
+/** JSON 快照相对路径提取正则。 */
+const JSON_REF_RE = /JSON:\s*(?:\.\.\/)?payloads\/(\d{8})\/([A-Za-z0-9_-]+\.json)/u;
+
+/**
+ * 安全返回非空字符串或兜底文本。
+ * @param input 原始候选文本与兜底串。
+ * @returns 归一化后的字符串。
+ */
+function readTextOrFallback(input: { readonly value: string | undefined; readonly fallback: string }): string {
+  if (input.value !== undefined) return input.value;
+
+  return input.fallback;
+}
+
+/**
+ * 去除「说明： / 初始化：」前缀空白，提炼干净中文说明。
+ * @param input 原始理由分段。
+ * @returns 清理后的中文业务说明。
+ */
+function cleanReasonSegment(input: { readonly text: string }): string {
+  return input.text.replace(/^(说明|初始化|响应|监听|请求)：\s*/u, '').trim();
+}
+
+/**
+ * 解析单行正文分段，同时兼容新版（路径前置）与旧版（路径后置）格式。
+ * @param input 行号、时钟、标签、标签后正文与完整原始行。
+ * @returns 结构化轨迹节点。
+ */
+function parseStructuredSegments(input: {
+  readonly lineNo: number;
+  readonly time: string;
+  readonly tag: string;
+  readonly body: string;
+  readonly raw: string;
+}): TraceStepNode {
+  const rawSegments = input.body.split(' | ');
+  const firstSegment = readTextOrFallback({ value: rawSegments[0], fallback: '' }).trim();
+  let location = '';
+  let target = firstSegment;
+
+  const leadingLoc = LEADING_LOC_RE.exec(firstSegment);
+  if (leadingLoc !== null) {
+    location = readTextOrFallback({ value: leadingLoc[1], fallback: '' });
+    target = readTextOrFallback({ value: leadingLoc[2], fallback: '' }).trim();
+  }
+
+  let reason = '';
+  let durationMs = '';
+  const detailParts: string[] = [];
+
+  for (let index = 1; index < rawSegments.length; index += 1) {
+    const seg = readTextOrFallback({ value: rawSegments[index], fallback: '' }).trim();
+    if (seg.length === 0) {
+      continue;
+    }
+    if (reason.length === 0 && (seg.startsWith('说明：') || seg.startsWith('初始化：'))) {
+      reason = cleanReasonSegment({ text: seg });
+      continue;
+    }
+
+    const durMatch = DURATION_RE.exec(seg);
+    if (durMatch !== null) {
+      durationMs = readTextOrFallback({ value: durMatch[1], fallback: '' });
+      const arrowOut = readTextOrFallback({ value: durMatch[2], fallback: '' });
+      if (arrowOut.length > 0 && arrowOut !== 'void') {
+        detailParts.push(`返回 -> ${arrowOut}`);
+      }
+      continue;
+    }
+
+    const locMatch = STANDALONE_LOC_RE.exec(seg);
+    if (locMatch !== null && location.length === 0) {
+      location = readTextOrFallback({ value: locMatch[1], fallback: '' });
+      const readVal = readTextOrFallback({ value: locMatch[2], fallback: '' });
+      if (readVal.length > 0) {
+        detailParts.push(`值 -> ${readVal}`);
+      }
+      continue;
+    }
+
+    if (reason.length === 0 && index === 1) {
+      reason = seg;
+      continue;
+    }
+    detailParts.push(seg);
+  }
+
+  const lowerRaw = input.raw.toLowerCase();
+  const isError = input.tag === 'ERROR' || lowerRaw.includes('fail ') || input.raw.includes('失败');
+  return {
+    id: `step-${String(input.lineNo)}`,
+    lineNo: input.lineNo,
+    time: input.time,
+    tag: input.tag,
+    target,
+    reason,
+    location,
+    durationMs,
+    detail: detailParts.join('  |  '),
+    isError,
+    raw: input.raw,
+    children: [],
+  };
+}
+
+/**
+ * 将紧随主行下方的「├─ 详情：...」折行挂载回最近一个父节点（并提取 JSON 快照链接）。
+ * @param input 目标父节点与折行正文。
+ */
+function attachDetailLine(input: { readonly parent: TraceStepNode; readonly detailBody: string }): void {
+  const jsonMatch = JSON_REF_RE.exec(input.detailBody);
+  let cleanDetail = input.detailBody.trim();
+  if (jsonMatch !== null) {
+    const datePart = readTextOrFallback({ value: jsonMatch[1], fallback: '' });
+    const filePart = readTextOrFallback({ value: jsonMatch[2], fallback: '' });
+    if (datePart.length === 8 && filePart.length > 0) {
+      input.parent.payloadRef = {
+        date: datePart,
+        file: filePart,
+        relPath: `../payloads/${datePart}/${filePart}`,
+      };
+    }
+    cleanDetail = cleanDetail.replace(/\s*\|\s*JSON:\s*\S+/u, '').replace(/^JSON:\s*\S+/u, '').trim();
+  }
+  if (cleanDetail.length === 0) return;
+
+  if (input.parent.detail.length === 0) {
+    input.parent.detail = cleanDetail;
+    return;
+  }
+  input.parent.detail = `${input.parent.detail}  |  ${cleanDetail}`;
+}
+
+/**
+ * 将单会话原始日志行数组解析为带父子缩进关系的「时间轨迹堆栈」节点列表。
+ * @param input 包含原始日志行数组的参数对象。
+ * @returns 顶层轨迹节点数组（自动合并折行详情并挂接 [HANDLE] 子节点）。
+ */
+export function parseTraceTimeline(input: { readonly lines: readonly string[] }): TraceStepNode[] {
+  const roots: TraceStepNode[] = [];
+  let lastParent: TraceStepNode | undefined;
+
+  for (let idx = 0; idx < input.lines.length; idx += 1) {
+    const raw = readTextOrFallback({ value: input.lines[idx], fallback: '' });
+    if (raw.trim().length === 0) {
+      continue;
+    }
+
+    const detailMatch = DETAIL_LINE_RE.exec(raw);
+    if (detailMatch !== null && lastParent !== undefined) {
+      attachDetailLine({
+        parent: lastParent,
+        detailBody: readTextOrFallback({ value: detailMatch[1], fallback: '' }),
+      });
+      continue;
+    }
+
+    const lineNo = idx + 1;
+    const childMatch = CHILD_LINE_RE.exec(raw);
+    if (childMatch !== null) {
+      const childNode = parseStructuredSegments({
+        lineNo,
+        time: '',
+        tag: readTextOrFallback({ value: childMatch[1], fallback: 'HANDLE' }),
+        body: readTextOrFallback({ value: childMatch[2], fallback: '' }),
+        raw,
+      });
+      if (lastParent !== undefined) {
+        lastParent.children.push(childNode);
+        continue;
+      }
+      roots.push(childNode);
+      continue;
+    }
+
+    const topMatch = TOP_LINE_RE.exec(raw);
+    if (topMatch !== null) {
+      const topNode = parseStructuredSegments({
+        lineNo,
+        time: readTextOrFallback({ value: topMatch[1], fallback: '' }),
+        tag: readTextOrFallback({ value: topMatch[2], fallback: 'LOG' }),
+        body: readTextOrFallback({ value: topMatch[3], fallback: '' }),
+        raw,
+      });
+      roots.push(topNode);
+      lastParent = topNode;
+      continue;
+    }
+
+    const fallbackNode: TraceStepNode = {
+      id: `step-${String(lineNo)}`,
+      lineNo,
+      time: '',
+      tag: 'LOG',
+      target: raw.replace(/^[│|]\s*/u, ''),
+      reason: '',
+      location: '',
+      durationMs: '',
+      detail: '',
+      isError: false,
+      raw,
+      children: [],
+    };
+    roots.push(fallbackNode);
+    lastParent = fallbackNode;
+  }
+
+  return roots;
+}

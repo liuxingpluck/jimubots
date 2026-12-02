@@ -110,6 +110,9 @@ export async function 检查两级会话日志(errors) {
       if (!sliceText.includes(asyncReason) || !sliceText.includes('session/new-message')) {
         errors.push('[切片内容缺失] 会话切片日志未完整记录 ALS 调用与 [EMIT] 事件');
       }
+      if (!sliceText.includes('├─ 详情：') || !sliceText.includes('JSON: ../payloads/')) {
+        errors.push('[格式化日志缺失] 会话切片日志未生成折行详情或可点击 JSON 快照路径');
+      }
     }
   } finally {
     await app.close();
@@ -449,17 +452,18 @@ async function 检查HTTP渠道接口(input) {
   });
   const clientLogsJson = recordUtils.转为普通对象(JSON.parse(clientLogsRes.body));
   const webLogFile = recordUtils.readStringField({ record: clientLogsJson, keys: ['logFile'] });
+  const absWebLogFile = path.resolve(path.dirname(input.app.bus.logFilePath), path.basename(webLogFile));
   if (
     clientLogsRes.statusCode !== 200
     || clientLogsJson.ok !== true
     || clientLogsJson.written !== 1
-    || !/web-\d{8}\.log$/u.test(webLogFile)
-    || !fs.existsSync(webLogFile)
+    || !/^logs\/web-\d{8}\.log$/u.test(webLogFile)
+    || !fs.existsSync(absWebLogFile)
   ) {
     errors.push(`[前端日志落盘失败] POST /api/client-logs 响应或文件异常：${clientLogsRes.body}`);
   }
-  if (fs.existsSync(webLogFile)) {
-    const webLogLines = fs.readFileSync(webLogFile, 'utf8').trim().split(/\r?\n/u);
+  if (fs.existsSync(absWebLogFile)) {
+    const webLogLines = fs.readFileSync(absWebLogFile, 'utf8').trim().split(/\r?\n/u);
     const firstWebLine = webLogLines[0];
     if (
       firstWebLine === undefined

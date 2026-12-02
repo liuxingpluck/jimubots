@@ -251,3 +251,22 @@ export async function reloadSettings(): Promise<Record<string, unknown>> {
 
   return {};
 }
+
+/**
+ * 读取单条总线日志对应的脱敏完整载荷 JSON 快照（GET ./api/logs/payload/:date/:file）。
+ * @param input 日期目录名（8 位数字）与 JSON 文件名。
+ * @returns 脱敏后的完整 JSON 数据对象。
+ */
+export async function fetchLogPayload(input: {
+  readonly date: string;
+  readonly file: string;
+}): Promise<unknown> {
+  const safeDate = encodeURIComponent(input.date);
+  const safeFile = encodeURIComponent(input.file);
+  const res = await httpBase.requestJson<{ readonly data?: unknown }>({
+    path: `./api/logs/payload/${safeDate}/${safeFile}`,
+    reason: '查看总线载荷完整脱敏 JSON 快照',
+    silent: true,
+  });
+  return res.data;
+}

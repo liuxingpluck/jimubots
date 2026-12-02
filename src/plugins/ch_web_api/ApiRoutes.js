@@ -6,6 +6,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as recordUtils from '../../utils/RecordUtils.js';
+import * as traceClientLog from '../../utils/TraceClientLog.js';
 import * as traceFormat from '../../utils/TraceFormat.js';
 import * as chatHelpers from './ChatHelpers.js';
 
@@ -104,10 +105,10 @@ export function 注册系统与配置路由(deps) {
       pluginNames.push(item.name);
     }
 
-    const logsDir = path.join(rootDir, 'logs');
     const nowDate = new Date();
-    const busLogFile = path.join(logsDir, traceFormat.生成日志文件名称(nowDate));
-    const webLogFile = path.join(logsDir, traceFormat.生成前端日志名称(nowDate));
+    const busLogFile = `logs/${traceFormat.生成日志文件名称(nowDate)}`;
+    const webLogFile = `logs/${traceClientLog.生成前端日志名称(nowDate)}`;
+    const safeDbName = path.basename(dbPath);
 
     return {
       ok: true,
@@ -118,8 +119,8 @@ export function 注册系统与配置路由(deps) {
       port: deps.getPort(),
       version: deps.appVersion,
       shellVersion: '',
-      dbPath,
-      logDir: logsDir,
+      dbPath: safeDbName,
+      logDir: 'logs',
       busLogFile,
       webLogFile,
       plugins: pluginNames,
@@ -270,7 +271,7 @@ export function 注册系统与配置路由(deps) {
       if (!recordUtils.是否普通对象(rawItem)) {
         continue;
       }
-      lines.push(traceFormat.格式化前端日志行({ entry: rawItem, maxLineLength: MAX_CLIENT_LOG_LINE_LENGTH }));
+      lines.push(traceClientLog.格式化前端日志行({ entry: rawItem, maxLineLength: MAX_CLIENT_LOG_LINE_LENGTH }));
     }
 
     const logsDir = bus.callFn({
@@ -280,10 +281,45 @@ export function 注册系统与配置路由(deps) {
       args: ['logs'],
       reason: '解析并确保前端日志落盘目录 logs 存在',
     });
-    const logFile = path.join(logsDir, traceFormat.生成前端日志名称(new Date()));
+    const webLogName = traceClientLog.生成前端日志名称(new Date());
+    const logFile = path.join(logsDir, webLogName);
     if (lines.length > 0) {
       await fs.appendFile(logFile, `${lines.join('\n')}\n`, 'utf8');
     }
-    await reply.code(200).send({ ok: true, written: lines.length, logFile });
+    await reply.code(200).send({ ok: true, written: lines.length, logFile: `logs/${webLogName}` });
+  });
+
+  app.get('/api/logs/payload/:date/:file', async (req, reply) => {
+    assertAuthorized({ bus, req });
+    const paramsObj = recordUtils.转为普通对象(req.params);
+    const datePart = recordUtils.readStringField({ record: paramsObj, keys: ['date'] });
+    const filePart = recordUtils.readStringField({ record: paramsObj, keys: ['file'] });
+    if (!/^\d{8}$/u.test(datePart) || !/^[A-Za-z0-9_-]{4,80}\.json$/u.test(filePart)) {
+      await reply.code(400).send({ ok: false, error: '非法的载荷快照路径参数' });
+      return;
+    }
+
+    const logsDir = bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'resources',
+      fn: 'getRuntimeDir',
+      args: ['logs'],
+      reason: '解析日志根目录读取脱敏载荷 JSON 快照',
+    });
+    const payloadsRoot = path.resolve(logsDir, 'payloads');
+    const targetPath = path.resolve(payloadsRoot, datePart, filePart);
+    if (!targetPath.startsWith(`${payloadsRoot}${path.sep}`)) {
+      await reply.code(403).send({ ok: false, error: '路径越界拦截' });
+      return;
+    }
+
+    try {
+      const rawText = await fs.readFile(targetPath, 'utf8');
+      /** @type {unknown} */
+      const parsedData = JSON.parse(rawText);
+      await reply.code(200).send({ ok: true, relPath: `payloads/${datePart}/${filePart}`, data: parsedData });
+    } catch {
+      await reply.code(404).send({ ok: false, error: 'payload_not_found' });
+    }
   });
 }

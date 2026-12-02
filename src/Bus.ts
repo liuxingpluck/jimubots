@@ -44,6 +44,7 @@ export class Bus {
   private readonly consoleLog: boolean;                                            /** 是否打印竖线日志到控制台 */
   private readonly enableLog: boolean;                                             /** 是否启用日志记录 */
   private readonly onLog: ((line: string) => void) | undefined;                    /** 可选测试观察回调 */
+  private readonly logDirPath: string;                                             /** 日志根目录绝对路径 */
   private readonly sessionsLogDirPath: string;                                     /** 单会话切片日志目录绝对路径 */
   private readonly manifestsByName = new Map<string, ModuleManifest>();            /** 模块名 → 清单索引 */
   private readonly announcedSessions = new Set<string>();                          /** 已在总日志登记指针的会话集合 */
@@ -67,6 +68,7 @@ export class Bus {
     if (paths.resolvedDir.length > 0) {
       fs.mkdirSync(paths.resolvedDir, { recursive: true });
     }
+    this.logDirPath = paths.resolvedDir;
     this.sessionsLogDirPath = paths.sessionsLogDirPath;
     this.logFilePath = paths.logFilePath;
   }
@@ -122,15 +124,11 @@ export class Bus {
         }
         resources.recordPluginStatus({ name: params.manifest.name, state, error: errorText });
       }
-      const ms = traceFormat.formatElapsedMs(startMs);
       const line = traceFormat.formatBusLine({
         kind: 'MOUNT',
         info: {
-          module: params.manifest.name,
-          reason: params.reason,
-          location,
-          durationMs: ms,
-          error: errMsg,
+          module: params.manifest.name, reason: params.reason,
+          location, durationMs: traceFormat.formatElapsedMs(startMs), error: errMsg,
         },
       });
       this.writeLog({ line, sessionId: '' });
@@ -176,16 +174,16 @@ export class Bus {
     return recordUtils.观察执行结果({
       runner: () => Reflect.apply(typedFn, serviceObj, params.args),
       onDone: (result, error) => {
+        if (!this.enableLog || this.silentStorage.getStore() === true) return;
+
         let out = '';
         if (error === undefined) {
           out = traceSummary.提炼值摘要(result);
         }
-        // 若当前无 ALS 会话上下文（如 sessions.create 新建瞬间），尝试从返回值提炼会话 ID。
         let targetSid = activeSid;
         if (targetSid.length === 0 && error === undefined) {
           targetSid = traceSummary.提取会话编号(result);
         }
-        const ms = traceFormat.formatElapsedMs(startMs);
         const line = traceFormat.formatBusLine({
           kind: 'CALL',
           info: {
@@ -196,8 +194,12 @@ export class Bus {
             location,
             argsSummary,
             outSummary: out,
-            durationMs: ms,
+            durationMs: traceFormat.formatElapsedMs(startMs),
             error,
+            logDir: this.logDirPath,
+            sessionId: targetSid,
+            rawArgs: params.args,
+            rawResult: result,
           },
         });
         this.writeLog({ line, sessionId: targetSid });
@@ -271,19 +273,24 @@ export class Bus {
       targetSid = traceSummary.提取会话编号(params.payload);
     }
 
-    const payloadSummary = traceSummary.提炼事件摘要({ eventName: params.event, args: [params.payload] });
-    const line = traceFormat.formatBusLine({
-      kind: 'EMIT',
-      info: {
-        from: params.from,
-        event: params.event,
-        mode: params.mode,
-        reason: params.reason,
-        location,
-        payloadSummary,
-      },
-    });
-    this.writeLog({ line, sessionId: targetSid });
+    if (this.enableLog && this.silentStorage.getStore() !== true) {
+      const payloadSummary = traceSummary.提炼事件摘要({ eventName: params.event, args: [params.payload] });
+      const line = traceFormat.formatBusLine({
+        kind: 'EMIT',
+        info: {
+          from: params.from,
+          event: params.event,
+          mode: params.mode,
+          reason: params.reason,
+          location,
+          payloadSummary,
+          logDir: this.logDirPath,
+          sessionId: targetSid,
+          rawPayload: params.payload,
+        },
+      });
+      this.writeLog({ line, sessionId: targetSid });
+    }
 
     if (params.mode === 'emit') {
       this.ctx.emit(params.event as never, params.payload as never);
@@ -490,9 +497,7 @@ export class Bus {
 
       const resources = this.getResourcesService();
       if (resources === undefined) return undefined;
-
-      const remoteList = resources.listModuleManifests();
-      return remoteList.find((item) => item.serviceKey === params.key);
+      return resources.listModuleManifests().find((item) => item.serviceKey === params.key);
     }
 
     const directMatch = this.manifestsByName.get(params.key);
@@ -500,9 +505,7 @@ export class Bus {
 
     const resources = this.getResourcesService();
     if (resources === undefined) return undefined;
-
-    const remoteList = resources.listModuleManifests();
-    return remoteList.find((item) => item.name === params.key);
+    return resources.listModuleManifests().find((item) => item.name === params.key);
   }
 
   /**
@@ -551,6 +554,7 @@ export class Bus {
    * @param params 包含 HTTP 信息字典与可选关联会话编号。
    */
   logHttp(params: { readonly info: Record<string, unknown>; readonly sessionId?: string }): void {
+    const location = traceFormat.抓取调用位置({ stackText: new Error().stack, rootDir: APP_DIR });
     let targetSid = '';
     if (params.sessionId !== undefined && SAFE_SESSION_ID_RE.test(params.sessionId)) {
       targetSid = params.sessionId;
@@ -559,7 +563,7 @@ export class Bus {
       targetSid = this.getCurrentSessionId();
     }
     this.writeLog({
-      line: traceFormat.formatBusLine({ kind: 'HTTP', info: params.info }),
+      line: traceFormat.formatBusLine({ kind: 'HTTP', info: { ...params.info, location } }),
       sessionId: targetSid,
     });
   }

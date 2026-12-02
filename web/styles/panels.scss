@@ -183,3 +183,124 @@
     overflow-wrap: anywhere;
   }
 }
+
+.jb-trace-tip {
+  font-size: 11.5px;
+  color: var(--jb-text-muted);
+}
+
+.jb-trace-timeline {
+  padding: 6px 2px 12px;
+}
+
+.jb-trace-node {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.jb-trace-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--jb-border);
+  background: var(--jb-bg-panel);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+
+  &:hover {
+    border-color: var(--jb-cyan-border);
+    background: var(--jb-bg-card);
+  }
+
+  &--child {
+    background: transparent;
+    border-style: dashed;
+  }
+
+  &__head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  &__target {
+    font-family: tokens.$jb-mono-font;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--jb-text-primary);
+    word-break: break-all;
+  }
+
+  &__dur {
+    font-family: tokens.$jb-mono-font;
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--jb-cyan-soft);
+    color: var(--jb-cyan);
+  }
+
+  &__time {
+    margin-left: auto;
+    font-family: tokens.$jb-mono-font;
+    font-size: 11px;
+    color: var(--jb-text-muted);
+  }
+
+  &__reason {
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--jb-text-secondary);
+  }
+
+  &__detail {
+    margin-top: 4px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--jb-bg-code);
+    font-family: tokens.$jb-mono-font;
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--jb-text-secondary);
+    overflow-wrap: anywhere;
+  }
+}
+
+.jb-trace-tag {
+  margin-inline-end: 0 !important;
+  font-family: tokens.$jb-mono-font;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.jb-trace-children {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-left: 10px;
+  padding-left: 12px;
+  border-left: 2px solid var(--jb-border-strong);
+}
+
+.jb-trace-child {
+  position: relative;
+}
+
+.jb-trace-json-pre {
+  margin: 0;
+  max-height: 60vh;
+  overflow: auto;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--jb-bg-code);
+  font-family: tokens.$jb-mono-font;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--jb-text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}

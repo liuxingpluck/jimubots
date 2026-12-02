@@ -56,6 +56,7 @@ export function 是否静默轮询请求(input) {
   if (input.method !== 'GET') return false;
   if (SILENT_EXACT_GET_PATHS.has(input.pathname)) return true;
   if (input.pathname.startsWith('/assets/')) return true;
+  if (input.pathname.startsWith('/api/logs/payload/')) return true;
   if (input.pathname.startsWith('/api/sessions/') && input.pathname.endsWith('/log')) return true;
   if (input.pathname.startsWith('/api/sessions/') && !input.pathname.endsWith('/events')) return true;
 

@@ -424,7 +424,10 @@ async function checkBusFirstAndLogFile(errors: string[]): Promise<void> {
     }
     const hasEmitLine = capturedLogs.some((line) => line.includes('[EMIT]') && line.includes('自检测试 first 短路'));
     const hasHandleLine = capturedLogs.some(
-      (line) => line.includes('│   └─ [HANDLE] probe-a.firstReply') && line.includes('首响应返回 true 并立即收口'),
+      (line) => line.includes('│   └─ [HANDLE]')
+        && line.includes('Check_App.ts:')
+        && line.includes('probe-a.firstReply')
+        && line.includes('首响应返回 true 并立即收口'),
     );
     if (!hasEmitLine || !hasHandleLine) {
       errors.push('[竖线日志缺失] bus.emit + bus.on 未输出完整 [EMIT] 或缩进 [HANDLE] 日志');

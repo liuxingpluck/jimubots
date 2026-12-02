@@ -215,7 +215,12 @@ export function 注册会话与对话路由(deps) {
         lines = [];
       }
     }
-    await reply.code(200).send({ ok: true, sessionId, logPath, lines });
+    await reply.code(200).send({
+      ok: true,
+      sessionId,
+      logPath: `logs/sessions/${sessionId}.log`,
+      lines,
+    });
   });
 
   app.get('/api/sessions/:id/events', async (req, reply) => {
@@ -334,19 +339,12 @@ export function 注册会话与对话路由(deps) {
     });
     prepared.session.send(messageText);
     const finalRow = await prepared.session.run();
-    const logFile = bus.callFn({
-      from: 'ch_web_api',
-      plugin: 'sessions',
-      fn: 'getLogPath',
-      args: [finalRow.id],
-      reason: '查询当前会话对应的切片日志文件路径',
-    });
     await reply.code(200).send({
       ok: finalRow.state === 'done',
       sessionId: finalRow.id,
       state: finalRow.state,
       reply: finalRow.reply,
-      logFile,
+      logFile: `logs/sessions/${finalRow.id}.log`,
     });
   });
 
@@ -367,13 +365,6 @@ export function 注册会话与对话路由(deps) {
     });
     prepared.session.send(messageText);
     const finalRow = await prepared.session.run();
-    const logFile = bus.callFn({
-      from: 'ch_web_api',
-      plugin: 'sessions',
-      fn: 'getLogPath',
-      args: [finalRow.id],
-      reason: '返回本次对话对应的切片日志路径',
-    });
     await reply.code(200).send({
       ok: finalRow.state === 'done',
       messageId: recordUtils.generateId20(),
@@ -383,7 +374,7 @@ export function 注册会话与对话路由(deps) {
       status: finalRow.state,
       steps: finalRow.steps,
       toolRecords: [],
-      logFile,
+      logFile: `logs/sessions/${finalRow.id}.log`,
     });
   });
 

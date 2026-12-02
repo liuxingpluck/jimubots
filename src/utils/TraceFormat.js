@@ -1,25 +1,39 @@
 // @ts-check
 /**
  * 积木 AI 总线竖线时间轴与事件追踪格式化工具：
- * 负责解析调用栈文件名与行号、格式化竖线日志行、会话切片指针行及每日日志文件名。
+ * 统一按「时间 + [标签] + 相对 src/ 文件:行号（定宽对齐）+ 调用方->目标（定宽对齐）+ 说明与耗时」排版，
+ * 并将非平凡消息/参数摘要与可点击 JSON 快照路径单独折行缩进显示。
  */
 import * as path from 'node:path';
 import * as url from 'node:url';
 import * as recordUtils from './RecordUtils.js';
+import * as tracePayloadStore from './TracePayloadStore.js';
 import * as traceSummary from './TraceSummary.js';
 
-/** 事件名列固定对齐宽度。 */
+/** 事件名列固定对齐宽度（EventTrace 兼容）。 */
 const EVENT_COLUMN_WIDTH = 24;
 
-/** 总线日志目标列与理由列对齐宽度。 */
-const HEAD_COLUMN_WIDTH = 38;
-const REASON_COLUMN_WIDTH = 42;
+/** 相对 src/ 路径:行号列固定宽度（保证主行与 [HANDLE] 子行严格竖向对齐）。 */
+const LOC_COLUMN_WIDTH = 42;
+
+/** 调用方 -> 目标列固定对齐宽度。 */
+const HEAD_COLUMN_WIDTH = 40;
+
+/** 理由说明列固定对齐宽度。 */
+const REASON_COLUMN_WIDTH = 40;
+
+/** 折行详情预览最大字符数（避免长消息横向撑爆编辑器视口）。 */
+const DETAIL_PREVIEW_MAX_CHARS = 96;
+
+/** [HANDLE] 子行前缀对齐总宽（与 "HH:mm:ss.SSS [TAG]   " 精确对齐，共 22 列）。 */
+const HANDLE_PREFIX_ALIGNED = '  └─ [HANDLE]         ';
 
 /** 抓取调用栈时需要跳过的总线自身相对路径集合。 */
 const BUS_INTERNAL_PATHS = new Set([
-  'Bus.ts',                  /** 总线门面自身 */
-  'utils/TraceFormat.js',    /** 格式化与栈解析辅助文件 */
-  'utils/TraceSummary.js',   /** 载荷摘要辅助文件 */
+  'Bus.ts',                       /** 总线门面自身 */
+  'utils/TraceFormat.js',         /** 格式化与栈解析辅助文件 */
+  'utils/TraceSummary.js',        /** 载荷摘要辅助文件 */
+  'utils/TracePayloadStore.js',   /** 载荷 JSON 快照存储辅助文件 */
 ]);
 
 /**
@@ -43,110 +57,6 @@ export function formatClockMs(now = new Date()) {
   const ss = 数字左补零({ value: now.getSeconds(), width: 2 });
   const ms = 数字左补零({ value: now.getMilliseconds(), width: 3 });
   return `${hh}:${mm}:${ss}.${ms}`;
-}
-
-/**
- * 按本地自然日生成前端日志文件名（web-YYYYMMDD.log）。
- * 建议英文：getWebDailyLogFileName
- * @param {Date} [now] 时间对象（默认当前时刻）。
- * @returns {string} 按天切分的前端日志文件名。
- */
-export function 生成前端日志名称(now = new Date()) {
-  const mm = 数字左补零({ value: now.getMonth() + 1, width: 2 });
-  const dd = 数字左补零({ value: now.getDate(), width: 2 });
-  return `web-${String(now.getFullYear())}${mm}${dd}.log`;
-}
-
-/**
- * 清理单行日志文本片段中的换行符与多余空白。
- * 建议英文：sanitizeLogSegment
- * @param {unknown} rawValue 原始未知字段值。
- * @returns {string} 单行清洗后的字符串。
- */
-function 清洗日志片段(rawValue) {
-  if (typeof rawValue !== 'string') return '';
-
-  return rawValue.replace(/[\r\n\t]+/gu, ' ').trim();
-}
-
-/**
- * 解析前端传来的时间戳文本或数字为 HH:mm:ss.SSS 本地时钟文本。
- * 建议英文：resolveClientClock
- * @param {unknown} rawTs 前端传入的时间戳。
- * @returns {string} 固定 12 位本地时钟字符串。
- */
-function 解析前端时钟(rawTs) {
-  if (typeof rawTs === 'number' && Number.isFinite(rawTs)) {
-    return formatClockMs(new Date(rawTs));
-  }
-  if (typeof rawTs === 'string') {
-    const clean = rawTs.trim();
-    if (/^\d{2}:\d{2}:\d{2}\.\d{3}$/u.test(clean)) return clean;
-
-    const parsedMs = Date.parse(clean);
-    if (Number.isFinite(parsedMs)) {
-      return formatClockMs(new Date(parsedMs));
-    }
-  }
-  return formatClockMs(new Date());
-}
-
-/**
- * 格式化前端回传的单条竖线日志行，并严格限制单行长度上限防止滥用刷爆磁盘。
- * 建议英文：formatClientLogLine
- * @param {{
- *   readonly entry: Record<string, unknown>,
- *   readonly maxLineLength?: number,
- * }} input 单条前端日志记录与可选单行最大字符数（默认 500）。
- * @returns {string} 单行格式化后的竖线日志。
- */
-export function 格式化前端日志行(input) {
-  const entry = input.entry;
-  let maxLen = 500;
-  if (input.maxLineLength !== undefined && input.maxLineLength > 32) {
-    maxLen = input.maxLineLength;
-  }
-
-  const clock = 解析前端时钟(entry.ts);
-  let rawTag = 清洗日志片段(entry.tag).replace(/[[\]]/gu, '').toUpperCase();
-  if (rawTag.length === 0) {
-    rawTag = 'INFO';
-  }
-  if (rawTag.length > 10) {
-    rawTag = rawTag.slice(0, 10);
-  }
-  const tagCol = `[${rawTag}]`.padEnd(10, ' ');
-
-  const fromText = 清洗日志片段(entry.from);
-  const targetText = 清洗日志片段(entry.target);
-  let rawHead = 'web';
-  if (fromText.length > 0 && targetText.length > 0) {
-    rawHead = `${fromText} -> ${targetText}`;
-  }
-  if (fromText.length > 0 && targetText.length === 0) {
-    rawHead = fromText;
-  }
-  if (fromText.length === 0 && targetText.length > 0) {
-    rawHead = targetText;
-  }
-
-  const head = 按显示宽度对齐({ text: rawHead, minWidth: HEAD_COLUMN_WIDTH });
-  let cleanReason = 清洗日志片段(entry.reason);
-  if (cleanReason.length === 0) {
-    cleanReason = '前端操作记录';
-  }
-  const reasonCol = 格式化理由列(cleanReason);
-  const detailText = 清洗日志片段(entry.detail);
-  let detailSuffix = '';
-  if (detailText.length > 0) {
-    detailSuffix = ` | ${detailText}`;
-  }
-
-  const line = `│ ${clock}  ${tagCol}${head} | ${reasonCol}${detailSuffix}`;
-  if (line.length > maxLen) {
-    return `${line.slice(0, maxLen - 3)}...`;
-  }
-  return line;
 }
 
 /**
@@ -184,7 +94,6 @@ export function 解析总线日志路径(input) {
   if (rawLogDir === undefined) {
     rawLogDir = path.join(path.resolve(dataDir), 'logs');
   }
-  // 禁用日志总开关或显式传入空 logDir 时返回空串，关闭后续一切写盘动作。
   if (!enableLog || rawLogDir.length === 0) {
     return { resolvedDir: '', sessionsLogDirPath: '', logFilePath: '' };
   }
@@ -248,7 +157,6 @@ function 解析单行堆栈(stackLine) {
     return undefined;
   }
 
-  // 将 ESM 堆栈中的 file:// URL 还原为本地文件系统路径后再做相对化。
   if (rawFile.startsWith('file://')) {
     rawFile = url.fileURLToPath(rawFile);
   }
@@ -256,10 +164,10 @@ function 解析单行堆栈(stackLine) {
 }
 
 /**
- * 从原生 new Error().stack 中自动抓取首个业务调用点（文件:行号），兼容 Bun 与 V8 堆栈格式。
+ * 从原生 new Error().stack 中自动抓取首个业务调用点（相对 src/ 的正斜杠路径:行号）。
  * 建议英文：getCallerLocation
  * @param {{ readonly stackText: string | undefined, readonly rootDir: string }} input 堆栈文本与源码根目录。
- * @returns {string} 如 Cli.js:85 的精确定位串。
+ * @returns {string} 如 plugins/ch_web_api/ChatHelpers.js:218 的精确定位串。
  */
 export function 抓取调用位置(input) {
   if (input.stackText === undefined || input.stackText.length === 0) return 'unknown:0';
@@ -276,7 +184,6 @@ export function 抓取调用位置(input) {
     }
 
     const relPath = path.relative(input.rootDir, parsed.filePath).split(path.sep).join('/');
-    // 跳过 Bus 门面与格式化工具自身栈帧，精准命中真实发起跨模块调用的业务位置。
     if (!relPath.startsWith('..')) {
       if (BUS_INTERNAL_PATHS.has(relPath)) {
         continue;
@@ -327,11 +234,25 @@ function 计算显示宽度(text) {
  * @param {{ readonly text: string, readonly minWidth: number }} input 原始文本与目标最小宽度。
  * @returns {string} 右补空格后的字符串。
  */
-function 按显示宽度对齐(input) {
+export function 按显示宽度对齐(input) {
   const current = 计算显示宽度(input.text);
   if (current >= input.minWidth) return input.text;
 
   return `${input.text}${' '.repeat(input.minWidth - current)}`;
+}
+
+/**
+ * 将相对 src/ 的文件:行号统一补齐到固定列宽（超长路径不截断以保留 VSCode 跳转链接）。
+ * 建议英文：formatLocationColumn
+ * @param {string} rawLoc 相对路径:行号。
+ * @returns {string} 定宽对齐后的路径列。
+ */
+function 格式化路径列(rawLoc) {
+  let cleanLoc = rawLoc.trim();
+  if (cleanLoc.length === 0) {
+    cleanLoc = '-';
+  }
+  return 按显示宽度对齐({ text: cleanLoc, minWidth: LOC_COLUMN_WIDTH });
 }
 
 /**
@@ -340,7 +261,7 @@ function 按显示宽度对齐(input) {
  * @param {string} rawReason 原始业务理由文本。
  * @returns {string} 带清晰标签前缀并对齐后的理由列文本。
  */
-function 格式化理由列(rawReason) {
+export function 格式化理由列(rawReason) {
   const trimmed = rawReason.trim();
   const prefixMatch = /^(初始化|说明|响应|监听|请求)：\s*(.*)$/u.exec(trimmed);
   let labeled = `说明： ${trimmed}`;
@@ -350,7 +271,74 @@ function 格式化理由列(rawReason) {
   return 按显示宽度对齐({ text: labeled, minWidth: REASON_COLUMN_WIDTH });
 }
 
-/** 总线竖线日志条目格式表分派映射。 */
+/**
+ * 拼装主行下方的缩进详情折行（含缩略正文与可选可点击 JSON 快照相对路径）。
+ * 建议英文：appendDetailSubline
+ * @param {{
+ *   readonly mainLine: string,
+ *   readonly detailText: string,
+ *   readonly jsonRelPath: string,
+ * }} input 已格式化的主日志行、详情摘要文本与可选 JSON 相对路径。
+ * @returns {string} 合并后的单行或双行日志。
+ */
+function 拼接详情折行(input) {
+  const clipped = traceSummary.截断预览文本({
+    raw: input.detailText,
+    maxChars: DETAIL_PREVIEW_MAX_CHARS,
+  });
+  /** @type {string[]} */
+  const subParts = [];
+  if (clipped.length > 0) {
+    subParts.push(clipped);
+  }
+  if (input.jsonRelPath.length > 0) {
+    subParts.push(`JSON: ${input.jsonRelPath}`);
+  }
+  if (subParts.length === 0) return input.mainLine;
+
+  return `${input.mainLine}\n│   ├─ 详情：${subParts.join('  |  ')}`;
+}
+
+/**
+ * 尝试将非平凡载荷保存为可点击 JSON 快照文件（禁用落盘或空载荷时直接返回空串）。
+ * 建议英文：persistOptionalPayload
+ * @param {{
+ *   readonly kind: string,
+ *   readonly target: string,
+ *   readonly location: string,
+ *   readonly reason: string,
+ *   readonly info: Record<string, unknown>,
+ * }} input 当前日志类别、目标、位置、说明与原始 info 对象。
+ * @returns {string} 相对当前日志文件的 JSON 路径或空串。
+ */
+function 持久化可选载荷(input) {
+  const logDir = 读取日志字段({ info: input.info, key: 'logDir' });
+  if (logDir.length === 0) return '';
+
+  const sessionId = 读取日志字段({ info: input.info, key: 'sessionId' });
+  let rawArgs;
+  if (Array.isArray(input.info.rawArgs)) {
+    rawArgs = input.info.rawArgs;
+  }
+  let errText;
+  if (typeof input.info.error === 'string') {
+    errText = input.info.error;
+  }
+  return tracePayloadStore.保存载荷快照({
+    logDir,
+    sessionId,
+    kind: input.kind,
+    target: input.target,
+    location: input.location,
+    reason: input.reason,
+    rawArgs,
+    rawResult: input.info.rawResult,
+    rawPayload: input.info.rawPayload,
+    error: errText,
+  });
+}
+
+/** 总线竖线日志条目格式表分派映射（统一：时间 + [标签] + 定宽相对路径:行号 + 定宽调用链 + 说明与耗时）。 */
 const BUS_LINE_FORMATTERS = {
   /**
    * 格式化挂载日志行。
@@ -362,30 +350,34 @@ const BUS_LINE_FORMATTERS = {
     if (typeof info.error === 'string') {
       tail = `FAIL ${traceSummary.截断预览文本({ raw: info.error, maxChars: 60 })}`;
     }
+    const loc = 格式化路径列(读取日志字段({ info, key: 'location' }));
     const head = 按显示宽度对齐({ text: 读取日志字段({ info, key: 'module' }), minWidth: HEAD_COLUMN_WIDTH });
     const reasonText = 格式化理由列(读取日志字段({ info, key: 'reason' }));
-    const location = 读取日志字段({ info, key: 'location' });
-    return `│ ${formatClockMs()}  [MOUNT]  ${head} | ${reasonText} | ${location} | ${tail}`;
+    return `│ ${formatClockMs()} [MOUNT]  ${loc} ${head} | ${reasonText} | ${tail}`;
   },
   /**
-   * 格式化跨模块方法调用日志行。
+   * 格式化跨模块方法调用日志行（入参与返回值摘要及 JSON 链接自动单独折行缩进）。
    * @param {Record<string, unknown>} info 日志参数记录。
    * @returns {string} 格式化后的竖线日志。
    */
   CALL: (info) => {
-    const argsText = 读取日志字段({ info, key: 'argsSummary' });
-    const ms = 读取日志字段({ info, key: 'durationMs' });
-    let tail = `(${argsText}) -> ${读取日志字段({ info, key: 'outSummary' })} | 耗时 ${ms}ms`;
-    if (typeof info.error === 'string') {
-      const errClip = traceSummary.截断预览文本({ raw: info.error, maxChars: 60 });
-      tail = `(${argsText}) -> FAIL ${errClip} | 耗时 ${ms}ms`;
-    }
+    const rawLoc = 读取日志字段({ info, key: 'location' });
+    const loc = 格式化路径列(rawLoc);
     const rawHead = `${读取日志字段({ info, key: 'from' })} -> `
       + `${读取日志字段({ info, key: 'plugin' })}.${读取日志字段({ info, key: 'fn' })}`;
     const head = 按显示宽度对齐({ text: rawHead, minWidth: HEAD_COLUMN_WIDTH });
-    const reasonText = 格式化理由列(读取日志字段({ info, key: 'reason' }));
-    const locText = 读取日志字段({ info, key: 'location' });
-    return `│ ${formatClockMs()}  [CALL]   ${head} | ${reasonText} | ${locText} | ${tail}`;
+    const rawReason = 读取日志字段({ info, key: 'reason' });
+    const reasonText = 格式化理由列(rawReason);
+    const ms = 读取日志字段({ info, key: 'durationMs' });
+    const mainLine = `│ ${formatClockMs()} [CALL]   ${loc} ${head} | ${reasonText} | 耗时 ${ms}ms`;
+
+    const argsText = 读取日志字段({ info, key: 'argsSummary' });
+    let detailText = `(${argsText}) -> ${读取日志字段({ info, key: 'outSummary' })}`;
+    if (typeof info.error === 'string') {
+      detailText = `(${argsText}) -> FAIL ${traceSummary.截断预览文本({ raw: info.error, maxChars: 60 })}`;
+    }
+    const jsonRelPath = 持久化可选载荷({ kind: 'CALL', target: rawHead, location: rawLoc, reason: rawReason, info });
+    return 拼接详情折行({ mainLine, detailText, jsonRelPath });
   },
   /**
    * 格式化跨模块只读属性读取日志行。
@@ -393,34 +385,36 @@ const BUS_LINE_FORMATTERS = {
    * @returns {string} 格式化后的竖线日志。
    */
   READ: (info) => {
+    const loc = 格式化路径列(读取日志字段({ info, key: 'location' }));
     const rawHead = `${读取日志字段({ info, key: 'from' })} -> `
       + `${读取日志字段({ info, key: 'plugin' })}.${读取日志字段({ info, key: 'key' })}`;
     const head = 按显示宽度对齐({ text: rawHead, minWidth: HEAD_COLUMN_WIDTH });
     const reasonText = 格式化理由列(读取日志字段({ info, key: 'reason' }));
-    const locText = 读取日志字段({ info, key: 'location' });
     const valText = 读取日志字段({ info, key: 'valSummary' });
-    return `│ ${formatClockMs()}  [READ]   ${head} | ${reasonText} | ${locText} -> ${valText}`;
+    const mainLine = `│ ${formatClockMs()} [READ]   ${loc} ${head} | ${reasonText}`;
+    return 拼接详情折行({ mainLine, detailText: `值 -> ${valText}`, jsonRelPath: '' });
   },
   /**
-   * 格式化事件派发日志行。
+   * 格式化事件派发日志行（事件消息载荷摘要与 JSON 链接自动单独折行缩进）。
    * @param {Record<string, unknown>} info 日志参数记录。
    * @returns {string} 格式化后的竖线日志。
    */
   EMIT: (info) => {
-    let suffix = '';
-    const summary = 读取日志字段({ info, key: 'payloadSummary' });
-    if (summary.length > 0) {
-      suffix = ` | ${summary}`;
-    }
+    const rawLoc = 读取日志字段({ info, key: 'location' });
+    const loc = 格式化路径列(rawLoc);
     const rawHead = `${读取日志字段({ info, key: 'from' })} -> `
       + `${读取日志字段({ info, key: 'event' })} [${读取日志字段({ info, key: 'mode' })}]`;
     const head = 按显示宽度对齐({ text: rawHead, minWidth: HEAD_COLUMN_WIDTH });
-    const reasonText = 格式化理由列(读取日志字段({ info, key: 'reason' }));
-    const locText = 读取日志字段({ info, key: 'location' });
-    return `│ ${formatClockMs()}  [EMIT]   ${head} | ${reasonText} | ${locText}${suffix}`;
+    const rawReason = 读取日志字段({ info, key: 'reason' });
+    const reasonText = 格式化理由列(rawReason);
+    const mainLine = `│ ${formatClockMs()} [EMIT]   ${loc} ${head} | ${reasonText}`;
+
+    const summary = 读取日志字段({ info, key: 'payloadSummary' });
+    const jsonRelPath = 持久化可选载荷({ kind: 'EMIT', target: rawHead, location: rawLoc, reason: rawReason, info });
+    return 拼接详情折行({ mainLine, detailText: summary, jsonRelPath });
   },
   /**
-   * 格式化缩进事件处理日志行。
+   * 格式化缩进事件处理日志行（与主行路径列、目标列、说明列严格纵向对齐）。
    * @param {Record<string, unknown>} info 日志参数记录。
    * @returns {string} 格式化后的竖线日志。
    */
@@ -429,11 +423,12 @@ const BUS_LINE_FORMATTERS = {
     if (typeof info.error === 'string') {
       summary = `FAIL ${traceSummary.截断预览文本({ raw: info.error, maxChars: 60 })}`;
     }
-    const head = `${读取日志字段({ info, key: 'module' })}.${读取日志字段({ info, key: 'handlerName' })}`;
+    const loc = 格式化路径列(读取日志字段({ info, key: 'location' }));
+    const rawHead = `${读取日志字段({ info, key: 'module' })}.${读取日志字段({ info, key: 'handlerName' })}`;
+    const head = 按显示宽度对齐({ text: rawHead, minWidth: HEAD_COLUMN_WIDTH });
     const reasonText = 格式化理由列(读取日志字段({ info, key: 'reason' }));
-    const loc = 读取日志字段({ info, key: 'location' });
     const ms = 读取日志字段({ info, key: 'durationMs' });
-    return `│   └─ [HANDLE] ${head} | ${reasonText} | ${loc} | 耗时 ${ms}ms -> ${summary}`;
+    return `│ ${HANDLE_PREFIX_ALIGNED}${loc} ${head} | ${reasonText} | 耗时 ${ms}ms -> ${summary}`;
   },
   /**
    * 格式化 HTTP 渠道入口请求日志行。
@@ -441,12 +436,13 @@ const BUS_LINE_FORMATTERS = {
    * @returns {string} 格式化后的竖线日志。
    */
   HTTP: (info) => {
+    const loc = 格式化路径列(读取日志字段({ info, key: 'location' }));
     const method = 读取日志字段({ info, key: 'method' });
     const urlPath = 读取日志字段({ info, key: 'url' });
     const moduleName = 读取日志字段({ info, key: 'module' });
     const head = 按显示宽度对齐({ text: `${method} ${urlPath} -> ${moduleName}`, minWidth: HEAD_COLUMN_WIDTH });
     const reasonText = 格式化理由列(读取日志字段({ info, key: 'reason' }));
-    return `│ ${formatClockMs()}  [HTTP]   ${head} | ${reasonText}`;
+    return `│ ${formatClockMs()} [HTTP]   ${loc} ${head} | ${reasonText}`;
   },
 };
 
@@ -456,7 +452,7 @@ const BUS_LINE_FORMATTERS = {
  *   readonly kind: 'MOUNT' | 'CALL' | 'READ' | 'EMIT' | 'HANDLE' | 'HTTP',
  *   readonly info: Record<string, unknown>,
  * }} input 日志类别与格式化字段集合。
- * @returns {string} 单行竖线日志。
+ * @returns {string} 单行或含缩进详情折行的竖线日志。
  */
 export function formatBusLine(input) {
   return BUS_LINE_FORMATTERS[input.kind](input.info);
@@ -478,7 +474,7 @@ export function 格式化会话指针行(input) {
     clockDate = input.now;
   }
   const clock = formatClockMs(clockDate);
-  return `│ ${clock}  [SESSION] ${input.sessionId} | 新对话已切片记录 -> 详看 ${input.relativeLogPath}`;
+  return `│ ${clock} [SESSION] ${input.sessionId} | 新对话已切片记录 -> 详看 ${input.relativeLogPath}`;
 }
 
 /**
@@ -516,9 +512,11 @@ export function formatTraceJsonl(input) {
   if (input.now !== undefined) {
     clockDate = input.now;
   }
+  const clock = formatClockMs(clockDate);
   return JSON.stringify({
-    ts: clockDate.toISOString(),                                                              /** ISO-8601 时间 */
-    event: input.eventName,                                                                   /** 标准模块事件名称 */
-    summary: traceSummary.提炼事件摘要({ eventName: input.eventName, args: input.args }),     /** 提炼后的单行摘要 */
+    ts: clockDate.toISOString(),
+    clock,
+    event: input.eventName,
+    summary: traceSummary.提炼事件摘要({ eventName: input.eventName, args: input.args }),
   });
 }
