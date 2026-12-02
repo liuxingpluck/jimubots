@@ -211,6 +211,8 @@ export interface RelayPluginConfig {
   readonly owner_p2p_direct?: readonly RelayOwnerP2pDirectRule[];           /** 老板私聊免前缀直通规则（snake_case） */
   readonly ownerGroupDirect?: readonly RelayOwnerGroupDirectRule[];         /** 老板群聊免前缀直通规则（camelCase） */
   readonly owner_group_direct?: readonly RelayOwnerGroupDirectRule[];       /** 老板群聊免前缀直通规则（snake_case） */
+  readonly groupDirect?: readonly RelayOwnerGroupDirectRule[];              /** 指定群聊全员直通规则（camelCase） */
+  readonly group_direct?: readonly RelayOwnerGroupDirectRule[];             /** 指定群聊全员直通规则（snake_case） */
   readonly feishuDirectWorker?: string;                                     /** 兜底飞书直通目标 workerId（camelCase） */
   readonly feishu_direct_worker?: string;                                   /** 兜底飞书直通目标 workerId（snake_case） */
   readonly feishuOwnerOnly?: boolean;                                       /** 兜底直通是否仅接管老板消息（camelCase） */
@@ -1129,6 +1131,7 @@ interface NormalizedRelayConfig {
   readonly nonOwnerPrefixRouting: boolean;                             /** 是否允许非老板触发第 2 级助手前缀（默认 false） */
   readonly ownerP2pDirect: readonly RelayOwnerP2pDirectRule[];         /** 第 3 级老板私聊直通规则 */
   readonly ownerGroupDirect: readonly NormalizedOwnerGroupRule[];      /** 第 4 级老板群聊直通规则 */
+  readonly groupDirect: readonly NormalizedOwnerGroupRule[];           /** 第 4 级指定群聊全员直通规则 */
   readonly feishuDirectWorker: string;                                 /** 第 5 级兜底飞书直通 workerId */
   readonly feishuOwnerOnly: boolean;                                   /** 第 5 级是否仅接管老板消息 */
   readonly feishuBotIds: ReadonlySet<string>;                          /** 第 5 级限定机器人 ID 集合 */
@@ -1597,6 +1600,7 @@ function parseRelayRuntimeConfig(rawConfig: Record<string, unknown>, adminServer
   }
   const ownerP2pDirect = parseBotHelperRuleList(rawConfig.ownerP2pDirect ?? rawConfig.owner_p2p_direct);
   const ownerGroupDirect = parseOwnerGroupDirectList(rawConfig.ownerGroupDirect ?? rawConfig.owner_group_direct);
+  const groupDirect = parseOwnerGroupDirectList(rawConfig.groupDirect ?? rawConfig.group_direct);
 
   let feishuDirectWorker = '';
   const rawFeishuDirect = rawConfig.feishuDirectWorker ?? rawConfig.feishu_direct_worker;
@@ -1641,6 +1645,7 @@ function parseRelayRuntimeConfig(rawConfig: Record<string, unknown>, adminServer
     nonOwnerPrefixRouting,
     ownerP2pDirect,
     ownerGroupDirect,
+    groupDirect,
     feishuDirectWorker,
     feishuOwnerOnly,
     feishuBotIds,
@@ -3995,13 +4000,17 @@ export class RelayService extends cordis.Service {
       }
     }
 
-    //M 第 4 级：仅老板在指定群聊发给指定机器人免前缀直通。
-    if (params.isOwner && params.chatId.length > 0 && params.botId.length > 0) {
-      const groupRule = cfg.ownerGroupDirect.find(
-        (rule) => rule.chatId === params.chatId && rule.bot === params.botId,
-      );
-      if (groupRule !== undefined) {
-        return { targetWorker: groupRule.helper, matchedRule: 'owner_group_direct', isLegacyDirect: false };
+    //M 第 4 级：指定群聊直通（group_direct 全员免前缀直通；owner_group_direct 仅老板生效）。
+    if (params.chatId.length > 0 && params.botId.length > 0) {
+      const anyGroupRule = cfg.groupDirect.find((r) => r.chatId === params.chatId && r.bot === params.botId);
+      if (anyGroupRule !== undefined) {
+        return { targetWorker: anyGroupRule.helper, matchedRule: 'group_direct', isLegacyDirect: false };
+      }
+      if (params.isOwner) {
+        const groupRule = cfg.ownerGroupDirect.find((r) => r.chatId === params.chatId && r.bot === params.botId);
+        if (groupRule !== undefined) {
+          return { targetWorker: groupRule.helper, matchedRule: 'owner_group_direct', isLegacyDirect: false };
+        }
       }
     }
 
