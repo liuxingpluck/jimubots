@@ -1050,7 +1050,7 @@ export const CAUSAL_ARCH_NODES: readonly CausalArchNode[] = [
     chainIds: ['trace'],
     title: '轨迹事件表与脱敏归档快照',
     filePath: 'src/plugins/trace/Schema.ts',
-    symbolName: 'TraceEventRow / ContextBlob / src/plugins/agent-core/Bots.ts#writeSessionMarkdownDualLogSafe',
+    symbolName: 'TraceEventRow / ContextBlob / src/plugins/agent-core/bots/Persist.ts#writeSessionMarkdownDualLogSafe',
     summary: '全局递增序号轨迹表、SHA-256 去重快照表以及可读 Markdown 双轨对话归档（全量脱敏）。',
     inputSpec: 'ExtractedDispatchInfo（经密码/Token/密钥全量清洗）',
     outputSpec: '写入 trace_events + context_blobs 与 sessions-md/*.md',
@@ -1060,7 +1060,7 @@ export const CAUSAL_ARCH_NODES: readonly CausalArchNode[] = [
       { name: 'blobHash', type: 'string | null', desc: 'SHA-256 内容去重快照引用哈希' },
       { name: 'changedKeys', type: 'readonly string[]', desc: '本步相比上步发生变化的变量键名列表' },
       {
-        name: 'src/plugins/agent-core/Bots.ts#writeSessionMarkdownDualLogSafe',
+        name: 'src/plugins/agent-core/bots/Persist.ts#writeSessionMarkdownDualLogSafe',
         type: '(input) => void',
         desc: '同步落盘脱敏后的可读 Markdown 对话归档',
       },

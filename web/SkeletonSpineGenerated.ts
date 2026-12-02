@@ -895,7 +895,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/Bots.ts",
           "fileShortName": "Bots.ts",
           "eventName": "config/reloaded",
-          "line": 1962,
+          "line": 101,
           "prepend": false,
           "roleSummary": "热同步机器人列表、默认模型与人设配置"
         },
@@ -1009,7 +1009,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/Bots.ts",
           "fileShortName": "Bots.ts",
           "eventName": "session/before-model",
-          "line": 1973,
+          "line": 106,
           "prepend": true,
           "roleSummary": "前置注入基因提示词、活跃消息窗口与访客隔离护栏"
         },
@@ -1098,7 +1098,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/Bots.ts",
           "fileShortName": "Bots.ts",
           "eventName": "session/after-model",
-          "line": 2318,
+          "line": 113,
           "prepend": false,
           "roleSummary": "拦截访客工具调用并校验对话思考强度上限"
         },
@@ -1167,7 +1167,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/agent-core/Bots.ts",
           "fileShortName": "Bots.ts",
           "eventName": "session/before-tool",
-          "line": 2341,
+          "line": 118,
           "prepend": true,
           "roleSummary": "按访客与轮次工具策略阻断越权工具调用"
         },

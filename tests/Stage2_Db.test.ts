@@ -715,7 +715,11 @@ void test.describe('Stage 2 db 插件：方言无关异步契约 + 迁移账本 
           if (rel !== 'db/drivers/SqliteDriver.ts') {
             assert.equal(content.includes("'bun:sqlite'"), false, `业务文件禁止直接导入 bun:sqlite：${rel}`);
           }
-          if (rel === 'agent-core/Bots.ts' || rel === 'agent-core/BotsSchema.ts') {
+          const isBotsFile =
+            rel === 'agent-core/Bots.ts'
+            || rel.startsWith('agent-core/bots/')
+            || rel === 'agent-core/BotsSchema.ts';
+          if (isBotsFile) {
             const codeOnly = content.replace(/\/\*[\s\S]*?\*\//gu, '').replace(/\/\/.*$/gmu, '');
             assert.equal(content.includes('SqliteOrm'), false, `bots 禁止耦合 SqliteOrm：${rel}`);
             assert.equal(content.includes('SqliteTx'), false, `bots 禁止耦合 SqliteTx：${rel}`);

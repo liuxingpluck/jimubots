@@ -25,7 +25,6 @@
     "apps/stack-doc/StackDocView.ts": 921,
     "apps/workbench/server/TaskStore.ts": 1937,
     "apps/workbench/web/Main.tsx": 2399,
-    "src/plugins/agent-core/Bots.ts": 5399,
     "src/plugins/agent-core/ContextFit.ts": 1415,
     "src/plugins/agent-core/Genes.ts": 1034,
     "src/plugins/agent-core/ModelPi.ts": 1529,
