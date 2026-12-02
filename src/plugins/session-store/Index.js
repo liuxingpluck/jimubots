@@ -50,6 +50,8 @@ export class SessionStore extends cordis.Service {
     this.writeTailBySession = new Map();
     /** @private @readonly @type {Set<Promise<void>>} */
     this.inFlightWrites = new Set();
+    /** @private @readonly @type {Map<string, number>} */
+    this.nextSeqBySession = new Map();
     /** @private @type {boolean} */
     this.disposed = false;
 
@@ -96,14 +98,15 @@ export class SessionStore extends cordis.Service {
       handlerName: 'onNewMessage',
       reason: '会话追加消息时自动通过 Drizzle 持久化到 SQLite',
       handler: (payload) => {
-        const messageSeq = payload.session.messages.length;
+        const sessionId = payload.session.row.id;
         this.enqueueSessionWrite({
-          sessionId: payload.session.row.id,
+          sessionId,
           taskFn: () => {
+            const nextSeq = this.分配下条序号({ sessionId });
             this.writeSessionAndMessage({
               session: payload.session,
               message: payload.message,
-              seq: messageSeq,
+              seq: nextSeq,
             });
           },
         });
@@ -212,23 +215,56 @@ export class SessionStore extends cordis.Service {
       maxRows = query.limit;
     }
 
-    const msgRows = this.db
+    const descRows = this.db
       .select()
       .from(sessionSchema.messagesTable)
       .where(drizzle.eq(sessionSchema.messagesTable.sessionId, cleanId))
       .orderBy(
-        drizzle.asc(sessionSchema.messagesTable.seq),
-        drizzle.asc(sessionSchema.messagesTable.id),
+        drizzle.desc(sessionSchema.messagesTable.seq),
+        drizzle.desc(sessionSchema.messagesTable.id),
       )
       .limit(maxRows)
       .all();
+    // 先按最新倒序截取尾部上下文，再反转为升序还原模型所需的对话时间流。
+    descRows.reverse();
 
     /** @type {import('../../Types.ts').SessionMessage[]} */
     const messages = [];
-    for (const msgRow of msgRows) {
+    for (const msgRow of descRows) {
       messages.push(sessionSchema.buildSessionMessage(msgRow));
     }
     return messages;
+  }
+
+  /**
+   * 分配指定会话的下一条单调递增消息序号（首次从数据库 MAX(seq) 初始化）。
+   * 建议英文：allocateNextSeq
+   * @private
+   * @param {{ readonly sessionId: string }} input 目标 20 位会话编号。
+   * @returns {number} 下一条应持久化写入的递增消息序号。
+   */
+  分配下条序号(input) {
+    const cachedNext = this.nextSeqBySession.get(input.sessionId);
+    if (cachedNext !== undefined) {
+      this.nextSeqBySession.set(input.sessionId, cachedNext + 1);
+      return cachedNext;
+    }
+
+    const maxRow = this.db
+      .select({ maxSeq: drizzle.max(sessionSchema.messagesTable.seq) })
+      .from(sessionSchema.messagesTable)
+      .where(drizzle.eq(sessionSchema.messagesTable.sessionId, input.sessionId))
+      .get();
+    let baseSeq = 0;
+    if (maxRow !== undefined && maxRow.maxSeq !== null) {
+      const parsedMax = Number(maxRow.maxSeq);
+      if (Number.isFinite(parsedMax)) {
+        baseSeq = parsedMax;
+      }
+    }
+    const nextSeq = baseSeq + 1;
+    this.nextSeqBySession.set(input.sessionId, nextSeq + 1);
+    return nextSeq;
   }
 
   /**
@@ -246,14 +282,14 @@ export class SessionStore extends cordis.Service {
     if (prev === undefined) {
       prev = Promise.resolve();
     }
+    // 已入队的任务在停机排干期间必须继续执行落盘，避免丢失停机瞬间最后几条消息。
     const nextTask = prev
       .then(() => {
-        if (!this.disposed) {
-          input.taskFn();
-        }
+        input.taskFn();
       })
-      .catch(() => {
-        // 防止单条落盘异常中断同会话后续持久化链。
+      .catch((/** @type {unknown} */ writeError) => {
+        // 记录落盘异常并继续释放同会话后续队列，防止单次报错永久卡死写链。
+        console.error(`[session-store] 持久化写入失败（${sessionId}）：${recordUtils.getErrorMessage(writeError)}`);
       });
 
     this.writeTailBySession.set(sessionId, nextTask);

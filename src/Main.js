@@ -98,14 +98,40 @@ export async function createApp(options = {}) {
     payload: { argv: readyArgv },
     reason: '初始化：全部骨架服务与内置插件装配完毕，广播开工通知',
   });
+  let closed = false;
   return {
     ctx,    /** 已装配完成的 Cordis 4 容器实例 */
     bus,    /** 已初始化的强类型总线门面实例 */
     /**
-     * 优雅关闭应用并释放所有插件与事件监听。
+     * 优雅关闭应用：先中止全部运行中会话防渠道关停挂死，再释放全部插件与事件监听。
      * @returns {Promise<void>} 释放完成承诺。
      */
     async close() {
+      if (closed) return;
+
+      closed = true;
+      const sessionRows = bus.callFn({
+        from: 'app',
+        plugin: 'sessions',
+        fn: 'list',
+        args: [],
+        reason: '停机卸载前查询运行中会话清单',
+      });
+      for (const row of sessionRows) {
+        if (row.state !== 'running') {
+          continue;
+        }
+        const liveSession = bus.callFn({
+          from: 'app',
+          plugin: 'sessions',
+          fn: 'get',
+          args: [row.id],
+          reason: '停机卸载前主动停止运行中会话防止挂死',
+        });
+        if (liveSession !== undefined) {
+          liveSession.stop('服务停机');
+        }
+      }
       await ctx.fiber.dispose();
     },
   };

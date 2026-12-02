@@ -87,6 +87,7 @@ export interface ProviderConfig {
   readonly apiKey: string;               /** 上游访问密钥 */
   readonly models: readonly string[];    /** 预声明模型 ID 清单 */
   readonly proxy?: string;               /** 可选出站代理策略 */
+  readonly timeout_ms?: number;          /** 可选单次上游请求超时毫秒数 */
 }
 
 /** 单个机器人配置项（完整兼容现有 config.yaml）。 */

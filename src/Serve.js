@@ -103,8 +103,11 @@ if (import.meta.main) {
        * @returns {void} 无返回值。
        */
       const handleShutdown = () => {
-        // 防止连续触发 Ctrl+C 导致重复调用 app.close()。
-        if (closing) return;
+        // 收到第二次 SIGINT/SIGTERM 时不再等待优雅退出，立即非零退出防止停机挂死。
+        if (closing) {
+          console.error('[jimu] 收到第二次退出信号，立即强制退出');
+          process.exit(1);
+        }
 
         closing = true;
         void app.close().finally(() => process.exit(0));

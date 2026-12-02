@@ -36,6 +36,14 @@ export function parseProviders(rawProviders) {
     if (rawProxy.length > 0) {
       proxyUrl = rawProxy;
     }
+    let timeoutMs;
+    let rawTimeout = entry.timeout_ms;
+    if (rawTimeout === undefined) {
+      rawTimeout = entry.timeoutMs;
+    }
+    if (typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0) {
+      timeoutMs = Math.floor(rawTimeout);
+    }
     providers[providerId] = {
       id: providerId,                                                                 /** 供应商唯一 ID */
       api: apiType,                                                                   /** 协议标识 */
@@ -43,6 +51,7 @@ export function parseProviders(rawProviders) {
       apiKey: recordUtils.readStringField({ record: entry, keys: ['api_key', 'apiKey'] }),
       models: recordUtils.readStringList(entry.models),                               /** 模型清单 */
       proxy: proxyUrl,                                                                /** 可选代理策略 */
+      timeout_ms: timeoutMs,                                                          /** 可选单次请求超时毫秒数 */
     };
   }
   return providers;

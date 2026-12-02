@@ -9,8 +9,131 @@ import * as openAiCodec from './OpenAiCodec.js';
 
 export { buildOpenAiMessages } from './OpenAiCodec.js';
 
+/** 默认单次上游模型请求超时毫秒数（120 秒）。 */
+const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
+
+/** 遇到瞬态限流或网关错误时允许的最大重试次数。 */
+const MAX_RETRY_COUNT = 2;
+
+/** 指数退避基础等待毫秒数。 */
+const BASE_RETRY_DELAY_MS = 1000;
+
+/** 指数退避与 Retry-After 封顶等待毫秒数（8 秒）。 */
+const MAX_RETRY_DELAY_MS = 8000;
+
+/** 允许按退避策略重试的上游瞬态 HTTP 状态码集合。 */
+const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
+
 /**
- * 向 OpenAI 兼容供应商发起一次非流式 Chat Completions 请求。
+ * 解析供应商请求超时毫秒数（默认 120000，支持 provider.timeout_ms 覆盖）。
+ * 建议英文：resolveRequestTimeoutMs
+ * @param {import('../../Types.ts').ProviderConfig} provider 供应商配置。
+ * @returns {number} 合法正整数超时毫秒数。
+ */
+function 解析请求超时毫秒(provider) {
+  if (
+    provider.timeout_ms !== undefined
+    && Number.isFinite(provider.timeout_ms)
+    && provider.timeout_ms > 0
+  ) {
+    return Math.floor(provider.timeout_ms);
+  }
+  return DEFAULT_REQUEST_TIMEOUT_MS;
+}
+
+/**
+ * 计算重试前等待毫秒数（优先解析 Retry-After 响应头，回退指数退避并封顶 8 秒）。
+ * 建议英文：computeRetryDelayMs
+ * @param {{ readonly retryAfterHeader: string | null, readonly attempt: number }} input 响应头与当前重试轮次。
+ * @returns {number} 封顶 8000ms 的等待毫秒数。
+ */
+function 计算重试等待毫秒(input) {
+  if (input.retryAfterHeader !== null && input.retryAfterHeader.trim().length > 0) {
+    const cleanHeader = input.retryAfterHeader.trim();
+    const numericSeconds = Number(cleanHeader);
+    if (Number.isFinite(numericSeconds) && numericSeconds >= 0) {
+      return Math.min(MAX_RETRY_DELAY_MS, Math.round(numericSeconds * 1000));
+    }
+    const targetEpochMs = Date.parse(cleanHeader);
+    if (Number.isFinite(targetEpochMs)) {
+      return Math.min(MAX_RETRY_DELAY_MS, Math.max(0, targetEpochMs - Date.now()));
+    }
+  }
+  const expDelay = Math.min(MAX_RETRY_DELAY_MS, BASE_RETRY_DELAY_MS * (2 ** input.attempt));
+  const jitterMs = Math.floor(Math.random() * 200);
+  return Math.min(MAX_RETRY_DELAY_MS, expDelay + jitterMs);
+}
+
+/**
+ * 支持中止信号的可取消休眠等待，防止停机或主动喊停时挂起退避定时器。
+ * 建议英文：sleepWithAbort
+ * @param {{ readonly delayMs: number, readonly signal: AbortSignal }} input 等待毫秒数与中止信号。
+ * @returns {Promise<void>} 休眠结束承诺。
+ */
+function 可中止休眠(input) {
+  if (input.signal.aborted) {
+    return Promise.reject(new Error('上游模型请求已中止'));
+  }
+  if (input.delayMs <= 0) return Promise.resolve();
+
+  return new Promise((resolve, reject) => {
+    /** 收到会话中止信号时立即取消退避定时器。 */
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('上游模型请求已中止'));
+    };
+    const timer = setTimeout(() => {
+      input.signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, input.delayMs);
+    input.signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * 发起单次带超时与会话中止合成信号的 HTTP POST 请求。
+ * 建议英文：sendSingleModelRequest
+ * @param {{
+ *   readonly endpoint: string,
+ *   readonly headers: Record<string, string>,
+ *   readonly bodyJson: string,
+ *   readonly timeoutMs: number,
+ *   readonly signal: AbortSignal,
+ * }} input 请求目标、头、体、超时与中止信号。
+ * @returns {Promise<{
+ *   readonly ok: boolean,
+ *   readonly status: number,
+ *   readonly retryAfter: string | null,
+ *   readonly text: string,
+ * }>} 原始 HTTP 响应摘要。
+ */
+async function 发起单次上游请求(input) {
+  const timeoutSignal = AbortSignal.timeout(input.timeoutMs);
+  const mergedSignal = AbortSignal.any([input.signal, timeoutSignal]);
+  try {
+    const response = await fetch(input.endpoint, {
+      method: 'POST',               /** HTTP POST 调用 */
+      headers: input.headers,       /** 鉴权与内容头 */
+      body: input.bodyJson,         /** 序列化后的请求体 */
+      signal: mergedSignal,         /** 关联会话中止与单次请求超时合成信号 */
+    });
+    const responseText = await response.text();
+    return {
+      ok: response.ok,
+      status: response.status,
+      retryAfter: response.headers.get('retry-after'),
+      text: responseText,
+    };
+  } catch (fetchError) {
+    if (timeoutSignal.aborted && !input.signal.aborted) {
+      throw new Error(`上游模型接口请求超时（>${String(input.timeoutMs)}ms）`, { cause: fetchError });
+    }
+    throw fetchError;
+  }
+}
+
+/**
+ * 向 OpenAI 兼容供应商发起一次非流式 Chat Completions 请求（带超时与瞬态错误退避重试）。
  * 建议英文：callOpenAiCompatible
  * @param {{
  *   readonly provider: import('../../Types.ts').ProviderConfig,
@@ -47,20 +170,32 @@ async function 请求兼容模型接口(input) {
   if (request.tools.length > 0) {
     bodyPayload.tools = openAiCodec.buildOpenAiTools(request.tools);
   }
-  const response = await fetch(endpoint, {
-    method: 'POST',                       /** HTTP POST 调用 */
-    headers,                              /** 鉴权与内容头 */
-    body: JSON.stringify(bodyPayload),    /** 序列化后的请求体 */
-    signal: request.signal,               /** 关联会话中止信号 */
-  });
-  const responseText = await response.text();
-  // 上游非 2xx 响应直接截断正文并显式抛错，由会话主循环收敛为 failed。
-  if (!response.ok) {
-    throw new Error(`上游模型接口报错（HTTP ${String(response.status)}）：${responseText.slice(0, 300)}`);
+  const timeoutMs = 解析请求超时毫秒(provider);
+  const bodyJson = JSON.stringify(bodyPayload);
+  for (let attempt = 0; attempt <= MAX_RETRY_COUNT; attempt += 1) {
+    const res = await 发起单次上游请求({
+      endpoint,
+      headers,
+      bodyJson,
+      timeoutMs,
+      signal: request.signal,
+    });
+    if (res.ok) {
+      /** @type {unknown} */
+      const parsedJson = JSON.parse(res.text);
+      return openAiCodec.parseOpenAiResponse(parsedJson);
+    }
+    const canRetry = RETRYABLE_HTTP_STATUSES.has(res.status)
+      && attempt < MAX_RETRY_COUNT
+      && !request.signal.aborted;
+    // 仅对 429/502/503/504 且会话未中止时做退避重试；其余非 2xx 立即抛错。
+    if (!canRetry) {
+      throw new Error(`上游模型接口报错（HTTP ${String(res.status)}）：${res.text.slice(0, 300)}`);
+    }
+    const delayMs = 计算重试等待毫秒({ retryAfterHeader: res.retryAfter, attempt });
+    await 可中止休眠({ delayMs, signal: request.signal });
   }
-  /** @type {unknown} */
-  const parsedJson = JSON.parse(responseText);
-  return openAiCodec.parseOpenAiResponse(parsedJson);
+  throw new Error('上游模型接口重试耗尽');
 }
 
 /** Cordis 模型运行服务：响应 session/call-model 事件并把回复写回事件载荷后收口返回 true。 */

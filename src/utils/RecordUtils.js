@@ -2,7 +2,6 @@
 /**
  * 积木 AI 通用对象、字符串、数组、20 位时间 ID 与错误摘要底层工具集。
  */
-import * as crypto from 'node:crypto';
 
 /** 防止原型链污染的保留键名集合。 */
 export const RESERVED_PROTO_KEYS = new Set([
@@ -11,10 +10,13 @@ export const RESERVED_PROTO_KEYS = new Set([
   'prototype',      /** 阻止污染对象原型属性 */
 ]);
 
+/** 进程内最近一次签发的 20 位数字编号（保证同毫秒连续生成严格递增且零碰撞）。 */
+let lastIssuedId20 = 0n;
+
 /**
- * 生成 20 位按时间有序的唯一编号：17 位本地年月日时分秒毫秒（YYYYMMDDHHmmssSSS）+ 3 位随机数字。
+ * 生成 20 位按时间有序的唯一编号：17 位本地年月日时分秒毫秒（YYYYMMDDHHmmssSSS）+ 3 位毫秒内单调自增尾号。
  * @param {Date} [now] 可选基准时间对象（默认当前时间）。
- * @returns {string} 20 位纯数字唯一 ID（如 20261203005812345829）。
+ * @returns {string} 20 位纯数字唯一 ID（如 20261203005812345000）。
  */
 export function generateId20(now = new Date()) {
   const yyyy = String(now.getFullYear());
@@ -24,8 +26,12 @@ export function generateId20(now = new Date()) {
   const mi = String(now.getMinutes()).padStart(2, '0');
   const ss = String(now.getSeconds()).padStart(2, '0');
   const ms = String(now.getMilliseconds()).padStart(3, '0');
-  const rand3 = String(crypto.randomInt(0, 1000)).padStart(3, '0');  // 3 位加密随机补齐到 20 位
-  return `${yyyy}${mm}${dd}${hh}${mi}${ss}${ms}${rand3}`;
+  let candidate = BigInt(`${yyyy}${mm}${dd}${hh}${mi}${ss}${ms}000`);
+  if (candidate <= lastIssuedId20) {
+    candidate = lastIssuedId20 + 1n;
+  }
+  lastIssuedId20 = candidate;
+  return candidate.toString().padStart(20, '0');
 }
 
 /**

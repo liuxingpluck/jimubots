@@ -7,8 +7,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as chatArchive from '../plugins/ch_web_api/ChatArchive.js';
+import * as chatHelpers from '../plugins/ch_web_api/ChatHelpers.js';
 import * as modelRunnerMod from '../plugins/model-runner/Index.js';
 import * as botsProbes from './CheckBotsProbes.js';
+import * as recordUtils from './RecordUtils.js';
 
 /**
  * 统计归档文件中用户段数量（文件不存在返回 0）。
@@ -225,5 +227,58 @@ export async function 检查本机来源校验(input) {
     }
   } finally {
     await botsProbes.释放探针应用(probe);
+  }
+}
+
+/**
+ * 检查 20 位单调编号同毫秒连续唯一递增与配置脱敏补全。
+ * 建议英文：checkId20AndSecretMasking
+ * @param {{ readonly errors: string[] }} input 错误收集数组。
+ */
+export function 检查单调编号与配置脱敏(input) {
+  const errors = input.errors;
+  const fixedNow = new Date();
+  /** @type {string[]} */
+  const generatedIds = [];
+  for (let idx = 0; idx < 20; idx += 1) {
+    generatedIds.push(recordUtils.generateId20(fixedNow));
+  }
+  if (new Set(generatedIds).size !== 20) {
+    errors.push('[ID20 碰撞] 同毫秒连续生成 20 次出现重复 ID');
+  }
+  for (let idx = 0; idx < generatedIds.length; idx += 1) {
+    const id = generatedIds[idx];
+    if (!/^\d{20}$/u.test(id)) {
+      errors.push(`[ID20 格式违例] 第 ${String(idx)} 项非 20 位数字：${id}`);
+    }
+    if (idx > 0 && id <= generatedIds[idx - 1]) {
+      errors.push(`[ID20 非递增] ${generatedIds[idx - 1]} >= ${id}`);
+    }
+  }
+
+  const rawCfg = {
+    api_keys: ['sk-arr-secret-1', 'sk-arr-secret-2'],
+    tokens: ['tok-arr-secret'],
+    channels: { feishu: { encrypt_key: 'feishu-enc-key', private_key: 'rsa-private-key' } },
+    auth: { cookie: 'sid=abc', credential: 'cred-xyz' },
+    providers: {
+      demo: {
+        proxy: 'http://alice:superpass@127.0.0.1:7890',
+        models: ['m1', 'm2'],
+        base_url: 'https://example.com/@user?email=a@b.com',
+      },
+    },
+  };
+  const maskedText = JSON.stringify(chatHelpers.脱敏配置对象({ value: rawCfg }));
+  for (const leaked of ['sk-arr-secret-1', 'sk-arr-secret-2', 'tok-arr-secret', 'feishu-enc-key', 'superpass']) {
+    if (maskedText.includes(leaked)) {
+      errors.push(`[脱敏漏网] 脱敏结果仍包含明文敏感内容：${leaked}`);
+    }
+  }
+  if (!maskedText.includes('http://***@127.0.0.1:7890')) {
+    errors.push(`[URL 脱敏失败] proxy 未脱敏为 http://***@127.0.0.1:7890：${maskedText}`);
+  }
+  if (!maskedText.includes('https://example.com/@user?email=a@b.com')) {
+    errors.push(`[URL 误伤] 非凭据 @ 路径被错误修改：${maskedText}`);
   }
 }

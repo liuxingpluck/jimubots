@@ -8,8 +8,11 @@ import * as path from 'node:path';
 import * as url from 'node:url';
 import * as recordUtils from '../../utils/RecordUtils.js';
 
-/** 敏感配置字段匹配正则（api_key / apiKey / token / secret / password）。 */
-const SECRET_KEY_RE = /(?:api[-_]?key|token|secret|password)/iu;
+/** 敏感配置字段匹配正则（api_key / encrypt_key / private_key / token / secret / password / cookie / credential）。 */
+const SECRET_KEY_RE = /(?:api[-_]?key|encrypt[-_]?key|private[-_]?key|token|secret|password|cookie|credential)/iu;
+
+/** 匹配 URL 中 scheme://userinfo@ 的凭据片段（不跨越路径/查询/锚点分隔符）。 */
+const URL_USERINFO_RE = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/?#\s,"']+)@/gu;
 
 /** 当前工具文件所在目录绝对路径。 */
 const MODULE_DIR = path.dirname(url.fileURLToPath(import.meta.url));
@@ -46,13 +49,13 @@ export function 脱敏配置对象(input) {
   if (typeof value === 'string') {
     if (parentKey.length > 0 && SECRET_KEY_RE.test(parentKey) && value.length > 0) return '***';
 
-    return value;
+    return value.replace(URL_USERINFO_RE, '$1***@');
   }
   if (Array.isArray(value)) {
     /** @type {unknown[]} */
     const maskedList = [];
     for (const item of value) {
-      maskedList.push(脱敏配置对象({ value: item, parentKey: '' }));
+      maskedList.push(脱敏配置对象({ value: item, parentKey }));
     }
     return maskedList;
   }

@@ -7,8 +7,8 @@ import * as cordis from 'cordis';
 import * as recordUtils from './utils/RecordUtils.js';
 import * as sessionUtils from './utils/SessionUtils.js';
 
-/** 单场会话防极端死循环的安全兜底上限。 */
-const MAX_LOOP_STEPS = 9999;
+/** 单场会话防极端死循环的默认安全步数上限（支持 meta.maxSteps 正整数覆盖）。 */
+const MAX_LOOP_STEPS = 40;
 
 /** 默认内存中保留的最近会话上限。 */
 const DEFAULT_MAX_CACHED_SESSIONS = 200;
@@ -124,7 +124,8 @@ export class Session {
         this.切换状态('running');
 
         try {
-          for (let step = 0; step < MAX_LOOP_STEPS; step += 1) {
+          const maxLoopSteps = this.解析最大步数();
+          for (let step = 0; step < maxLoopSteps; step += 1) {
             const stepOutcome = await this.runOneStep(abortSignal);
             if (stepOutcome === 'halt') return this.row;
           }
@@ -323,6 +324,20 @@ export class Session {
       reason: '会话状态发生迁移，广播最新运行状态快照',
     });
   }
+
+  /**
+   * 解析单场会话允许的最大推理步数上限（默认 40，meta.maxSteps 为合法正整数时允许覆盖）。
+   * 建议英文：resolveMaxLoopSteps
+   * @private
+   * @returns {number} 合法正整数步数上限。
+   */
+  解析最大步数() {
+    const rawMax = this.读取扩展数据('maxSteps');
+    if (typeof rawMax === 'number' && Number.isInteger(rawMax) && rawMax > 0) {
+      return rawMax;
+    }
+    return MAX_LOOP_STEPS;
+  }
 }
 
 /** Cordis 会话管理服务：创建、复用、缓存清理与索引会话实例。 */
@@ -373,6 +388,17 @@ export class Sessions extends cordis.Service {
     }
     /** @private @readonly @type {number} */
     this.maxCachedSessions = maxCached;
+
+    // 停机或插件卸载时主动中止全部运行中会话，防止在途请求阻塞优雅关闭。
+    this.ctx.effect(() => {
+      return () => {
+        for (const session of this.sessionRecords.values()) {
+          if (session.row.state === 'running') {
+            session.stop('服务停机');
+          }
+        }
+      };
+    });
   }
 
   /**
