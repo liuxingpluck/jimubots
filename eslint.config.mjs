@@ -54,7 +54,7 @@ export default eslintConfig.defineConfig([
     languageOptions: {
       globals: globals.default.node,
       parserOptions: {
-        project: ['./src8/tsconfig.src8.json'],
+        project: ['./src8/tsconfig.json'],
         tsconfigRootDir: import.meta.dirname,
       },
     },
