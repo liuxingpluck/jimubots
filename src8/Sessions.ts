@@ -30,7 +30,7 @@ declare module 'cordis' {
   }
 }
 
-/** 关口一（session/before-model）流转的对话请求载荷，供插件注入提示词或写入回答。 */
+/** 模型调用三段式（before-model / call-model / after-model）流转的对话请求载荷。 */
 export interface ChatRequest {
   readonly session: Session;              /** 当前关联的会话实例 */
   readonly model: string;                 /** 目标模型标识（如 provider/model） */
@@ -39,12 +39,17 @@ export interface ChatRequest {
   readonly messages: SessionMessage[];    /** 本轮发送给模型的消息历史 */
   readonly signal: AbortSignal;           /** 本轮运行的中止控制信号 */
   stop?: string;                          /** 非空时由关口拦停整轮会话的原因 */
-  answer?: ModelAnswer;                   /** 模型插件填充的结构化回复结果 */
+  answer?: ModelAnswer;                   /** 模型 Service 在 session/call-model 阶段回写的结构化回复 */
 }
 
-/** 关口二（session/after-model）审查阶段的对话请求载荷（已填充 answer）。 */
+/** 关口二（session/after-model）审查阶段的对话请求载荷（已保证填充 answer）。 */
 export interface AnsweredRequest extends ChatRequest {
-  answer: ModelAnswer;  /** 关口一已填充确认的模型回复结果 */
+  answer: ModelAnswer;  /** 执行阶段（session/call-model）已回写确认的模型回复结果 */
+}
+
+/** Sessions 服务初始化可选配置。 */
+export interface SessionsConfig {
+  readonly maxCached?: number;  /** 内存中保留的最近会话上限（默认 200） */
 }
 
 /** 单场会话防极端死循环的安全兜底上限。 */
@@ -60,6 +65,7 @@ const DEFAULT_MAX_CACHED_SESSIONS = 200;
  * @returns 初始会话状态行快照。
  */
 function buildInitialSessionRow(id: string, options?: CreateSessionOptions): SessionRow {
+  //G 历史种子残留的 running 状态已无存活执行循环，恢复时降级为 idle 防重入死锁。
   let initialState: SessionState = options?.seed?.state ?? 'idle';
   if (initialState === 'running') {
     initialState = 'idle';
@@ -75,13 +81,13 @@ function buildInitialSessionRow(id: string, options?: CreateSessionOptions): Ses
     }
   }
   return {
-    id,                                /** 会话唯一 ID */
-    kind: options?.kind ?? 'front',    /** 会话类型（默认 front） */
-    model: options?.model ?? '',       /** 绑定模型标识（由配置或调用方显式指定） */
-    state: initialState,               /** 归一化后的初始运行状态 */
-    steps: options?.seed?.steps ?? 0,  /** 累计执行步数 */
-    reply: options?.seed?.reply ?? '', /** 最近一轮最终回复或终止原因 */
-    meta: initialMeta,                 /** 插件扩展元数据 */
+    id,                                 /** 会话唯一 ID */
+    kind: options?.kind ?? 'front',     /** 会话类型（默认 front） */
+    model: options?.model ?? '',        /** 绑定模型标识（由配置或调用方显式指定） */
+    state: initialState,                /** 归一化后的初始运行状态 */
+    steps: options?.seed?.steps ?? 0,   /** 累计执行步数 */
+    reply: options?.seed?.reply ?? '',  /** 最近一轮最终回复或终止原因 */
+    meta: initialMeta,                  /** 插件扩展元数据 */
   };
 }
 
@@ -187,7 +193,7 @@ export class Session {
   }
 
   /**
-   * 执行单步模型推理循环：经过关口一（before-model）与关口二（after-model），按需分派工具。
+   * 执行单步模型推理循环：依次经过 before-model（前置）、call-model（执行）与 after-model（后置），按需分派工具。
    * @param abortSignal 本轮运行的中止控制信号。
    * @returns `'continue'` 继续下一步，`'halt'` 本轮终止。
    */
@@ -303,7 +309,7 @@ export class Sessions extends cordis.Service {
    * @param ctx Cordis 上下文句柄。
    * @param options 可选配置（如 maxCached）。
    */
-  constructor(ctx: cordis.Context, options?: { readonly maxCached?: number }) {
+  constructor(ctx: cordis.Context, options?: SessionsConfig) {
     super(ctx, 'sessions');
     this.maxCachedSessions = options?.maxCached ?? DEFAULT_MAX_CACHED_SESSIONS;
   }

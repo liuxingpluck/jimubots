@@ -78,7 +78,7 @@ function buildOpenAiTools(tools: readonly ToolSummary[]): OpenAiToolPayload[] {
       name: tool.name,                                                                  /** 工具唯一名 */
       description: tool.description,                                                    /** 工具功能描述 */
       parameters: tool.parameters ?? { type: 'object', properties: {}, required: [] },  /** 入参 Schema */
-    },
+    },                                                                                  /** 工具函数签名定义 */
   }));
 }
 
@@ -124,6 +124,7 @@ function parseOpenAiResponse(rawJson: unknown): ModelAnswer {
         const decoded: unknown = JSON.parse(fn.arguments);
         parsedArgs = asRecord(decoded);
       } catch {
+        //G 上游模型返回非法 JSON 工具参数时兜底回落为空对象，交给工具参数校验层给出清晰提示。
         parsedArgs = {};
       }
     }
@@ -208,6 +209,7 @@ export class ModelHttp extends cordis.Service {
    * @param request 会话传来的对话请求载荷。
    */
   async handleCallModel(request: ChatRequest): Promise<void> {
+    //G 若前置或同级监听器已填充回复或写入 stop，直接跳过避免重复发起上游请求。
     if (request.answer !== undefined || request.stop !== undefined) return;
 
     const target = this.ctx.resources.resolveModel(request.model);

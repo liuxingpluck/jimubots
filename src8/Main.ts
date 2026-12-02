@@ -57,13 +57,17 @@ export async function createApp8(options: CreateApp8Options = {}): Promise<JimuA
       await ctx.plugin(extraPlugin);
     }
   } catch (startupError: unknown) {
+    //G 启动阶段任一插件挂载失败时，释放已挂载的 Cordis 容器防止半初始化泄漏。
     await ctx.fiber.dispose();
     throw startupError;
   }
 
   ctx.emit('ready', [...(options.argv ?? [])]);
   return {
-    ctx,
+    ctx,  /** 已装配完成的 Cordis 4 容器实例 */
+    /**
+     * 优雅关闭应用并释放所有插件与事件监听。
+     */
     async close(): Promise<void> {
       await ctx.fiber.dispose();
     },

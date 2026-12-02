@@ -58,19 +58,22 @@ export interface SessionRow {
   meta: SessionMeta;        /** 插件自由扩展的键值数据 */
 }
 
+/** 从外部恢复会话状态的可选种子数据。 */
+export interface SessionSeed {
+  readonly state?: SessionState;                    /** 从历史恢复的初始状态 */
+  readonly steps?: number;                          /** 已完成的累计步数 */
+  readonly reply?: string;                          /** 历史最终回复文本 */
+  readonly messages?: readonly SessionMessage[];    /** 历史消息轨迹切片 */
+  readonly meta?: Record<string, unknown>;          /** 历史插件扩展元数据快照 */
+}
+
 /** 创建新会话或从历史种子恢复会话的可选参数。 */
 export interface CreateSessionOptions {
   readonly id?: string;                         /** 指定会话 ID（省略则随机生成） */
   readonly kind?: string;                       /** 会话类型（默认 front） */
   readonly model?: string;                      /** 覆盖使用的模型标识 */
   readonly meta?: Record<string, unknown>;      /** 初始插件扩展元数据 */
-  readonly seed?: {
-    readonly state?: SessionState;                    /** 从历史恢复的初始状态 */
-    readonly steps?: number;                          /** 已完成的累计步数 */
-    readonly reply?: string;                          /** 历史最终回复文本 */
-    readonly messages?: readonly SessionMessage[];    /** 历史消息轨迹切片 */
-    readonly meta?: Record<string, unknown>;          /** 历史插件扩展元数据快照 */
-  };  /** 从外部恢复会话状态的种子数据 */
+  readonly seed?: SessionSeed;                  /** 从外部恢复会话状态的种子数据 */
 }
 
 /** 单个上游模型供应商配置项（完整兼容现有 config.yaml）。 */

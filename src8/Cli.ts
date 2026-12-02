@@ -56,10 +56,10 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
   }
 
   return {
-    dataDir,                             /** 数据目录路径 */
-    configPath,                          /** 可选显式 config.yaml 路径 */
-    botId,                               /** 指定机器人 ID */
-    model,                               /** 可选模型覆盖 */
+    dataDir,                               /** 数据目录路径 */
+    configPath,                            /** 可选显式 config.yaml 路径 */
+    botId,                                 /** 指定机器人 ID */
+    model,                                 /** 可选模型覆盖 */
     message: positional.join(' ').trim(),  /** 待发送的对话文本 */
   };
 }
