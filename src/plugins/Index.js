@@ -2,12 +2,14 @@
 /**
  * 积木 AI 插件导出与内置插件装配总表（供 Main.js 统一装配，保持单向依赖边界）。
  */
+import * as botsMod from './bots/Index.js';
 import * as eventTraceMod from './event-trace/Index.js';
 import * as modelRunnerMod from './model-runner/Index.js';
 import * as sessionStoreMod from './session-store/Index.js';
 import * as storeMod from './store/Index.js';
 import * as webApiMod from './ch_web_api/Index.js';
 
+export * from './bots/Index.js';
 export * from './event-trace/Index.js';
 export * from './model-runner/Index.js';
 export * from './session-store/Index.js';
@@ -15,7 +17,7 @@ export * from './store/Index.js';
 export * from './ch_web_api/Index.js';
 
 /**
- * 装配内置插件：按依赖顺序统一挂载内置插件（Store / SessionStore / EventTrace / ModelRunner / ch_web_api）及扩展插件。
+ * 装配内置插件：按依赖顺序统一挂载内置插件（Store / SessionStore / EventTrace / ModelRunner / Bots / ch_web_api）及扩展插件。
  * @param {{
  *   readonly bus: import('../Bus.ts').Bus,
  *   readonly options: import('../Types.ts').CreateAppOptions,
@@ -25,7 +27,7 @@ export * from './ch_web_api/Index.js';
 export async function mountBuiltinPlugins(params) {
   const bus = params.bus;
   const options = params.options;
-  // 按依赖序装配：存储底座(Store/SessionStore) -> 可选旁听(EventTrace) -> 模型与渠道 -> 外部扩展。
+  // 按依赖序装配：存储底座(Store/SessionStore) -> 可选旁听(EventTrace) -> 模型与机器人 -> 渠道与外部扩展。
   if (options.enableStore !== false) {
     await bus.mount({
       plugin: storeMod.Store,
@@ -59,6 +61,13 @@ export async function mountBuiltinPlugins(params) {
     config: { bus },
     manifest: modelRunnerMod.ModelRunner.manifest,
     reason: '初始化：挂载事件驱动模型运行插件（响应 session/call-model）',
+  });
+
+  await bus.mount({
+    plugin: botsMod.Bots,
+    config: { bus },
+    manifest: botsMod.Bots.manifest,
+    reason: '初始化：挂载机器人提示词注入、运行中会话感知与连发合并插件',
   });
 
   if (options.webApi !== undefined && options.webApi.enabled === true) {

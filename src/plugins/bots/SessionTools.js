@@ -1,0 +1,128 @@
+// @ts-check
+/**
+ * 积木 AI 会话操控内置工具（归属 bots 插件目录）：
+ * listRunningSessions 列出同机器人其他运行中会话；stopSession 停止同机器人的指定前序会话（禁止停止自身）。
+ */
+import * as harnessPrompt from './HarnessPrompt.js';
+
+/** 两个会话操控工具开放的会话类型。 */
+const TOOL_SESSION_KINDS = ['front', 'work'];
+
+/** 未指定停止原因时写入目标会话的默认原因。 */
+const DEFAULT_STOP_REASON = '已被同机器人的新会话停止';
+
+/**
+ * 查询同机器人运行中会话：经 bus 调 sessions.listRunning，自动排除当前会话。
+ * 建议英文：queryRunningSessions
+ * @param {{
+ *   readonly bus: import('../../Bus.ts').Bus,
+ *   readonly session: import('../../Types.ts').SessionInstance,
+ * }} input 总线与当前会话。
+ * @returns {import('../../Types.ts').SessionInstance[]} 同机器人的其他运行中会话。
+ */
+export function 查询同机器人运行中会话(input) {
+  const botId = harnessPrompt.读取机器人编号({ session: input.session });
+  return input.bus.callFn({
+    from: 'bots',
+    plugin: 'sessions',
+    fn: 'listRunning',
+    args: [{ botId, excludeId: input.session.row.id }],
+    reason: '查询同机器人下除当前会话外仍在运行的会话',
+  });
+}
+
+/**
+ * 构造列出运行中会话工具定义。
+ * 建议英文：buildListRunningTool
+ * @param {{ readonly bus: import('../../Bus.ts').Bus }} deps 总线依赖。
+ * @returns {import('../../Types.ts').ToolSpec} listRunningSessions 工具定义。
+ */
+export function 构造列出运行中会话工具(deps) {
+  return {
+    name: 'listRunningSessions',
+    description: '列出与当前会话属于同一机器人、且仍在运行的其他会话（不含当前会话），'
+      + '返回每个会话的 20 位 ID、开始时刻、已运行秒数与用户首句。',
+    parameters: { type: 'object', properties: {}, required: [] },
+    sessionKinds: TOOL_SESSION_KINDS,
+    run: (input) => 执行列出运行中会话({ bus: deps.bus, input }),
+  };
+}
+
+/**
+ * 执行列出运行中会话：没有其他运行中会话时返回明确文本。
+ * 建议英文：runListRunning
+ * @param {{
+ *   readonly bus: import('../../Bus.ts').Bus,
+ *   readonly input: import('../../Types.ts').ToolRunInput,
+ * }} params 总线与工具执行入参。
+ * @returns {string} 运行中会话摘要文本。
+ */
+function 执行列出运行中会话(params) {
+  const current = params.input.session;
+  const others = 查询同机器人运行中会话({ bus: params.bus, session: current });
+  if (others.length === 0) return '当前机器人没有其他运行中的会话。';
+
+  return harnessPrompt.构造运行中会话段({ currentId: current.row.id, sessions: others, nowMs: Date.now() });
+}
+
+/**
+ * 构造停止会话工具定义。
+ * 建议英文：buildStopSessionTool
+ * @param {{ readonly bus: import('../../Bus.ts').Bus }} deps 总线依赖。
+ * @returns {import('../../Types.ts').ToolSpec} stopSession 工具定义。
+ */
+export function 构造停止会话工具(deps) {
+  return {
+    name: 'stopSession',
+    description: '停止同一机器人下指定的运行中会话（例如用户已纠正或取消的前序任务）。'
+      + '只能停止同机器人的其他会话，不能停止当前会话自身；目标已结束或不存在时返回说明，不会报错。',
+    parameters: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: '要停止的 20 位会话 ID' },
+        reason: { type: 'string', description: '可选：停止原因，会写入被停止会话的最终回复' },
+      },
+      required: ['sessionId'],
+    },
+    requiredParams: ['sessionId'],
+    sessionKinds: TOOL_SESSION_KINDS,
+    run: (input) => 执行停止会话({ bus: deps.bus, input }),
+  };
+}
+
+/**
+ * 执行停止会话：只在同机器人运行中会话里查目标，禁止停止自身，目标不在时幂等返回。
+ * 建议英文：runStopSession
+ * @param {{
+ *   readonly bus: import('../../Bus.ts').Bus,
+ *   readonly input: import('../../Types.ts').ToolRunInput,
+ * }} params 总线与工具执行入参。
+ * @returns {string} 停止结果说明。
+ */
+function 执行停止会话(params) {
+  const current = params.input.session;
+  const args = params.input.args;
+  let targetId = '';
+  if (typeof args.sessionId === 'string') {
+    targetId = args.sessionId.trim();
+  }
+  // 空 ID 与停止自身属于调用错误：抛错后由工具层收敛为 isError 结果回给模型。
+  if (targetId.length === 0) {
+    throw new Error('sessionId 不能为空');
+  }
+  if (targetId === current.row.id) {
+    throw new Error('不能停止当前会话自身');
+  }
+
+  // 只在同机器人运行中会话里找目标：不存在、已结束或属于其他机器人时统一幂等返回，不泄漏他人会话信息。
+  const others = 查询同机器人运行中会话({ bus: params.bus, session: current });
+  const target = others.find((item) => item.row.id === targetId);
+  if (target === undefined) return `未停止：同机器人下没有运行中的会话 ${targetId}（可能已结束或不存在）`;
+
+  let reason = DEFAULT_STOP_REASON;
+  if (typeof args.reason === 'string' && args.reason.trim().length > 0) {
+    reason = args.reason.trim();
+  }
+  target.stop(reason);
+  return `已停止：会话 ${targetId}`;
+}

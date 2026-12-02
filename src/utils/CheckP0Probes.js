@@ -1,0 +1,229 @@
+// @ts-check
+/**
+ * 积木 AI 聊天归档与 P0 封口运行时自检探针（供 Check_App.ts 调用）：
+ * 实测 Web 渠道按天归档（格式、并发不丢行、渠道过滤、防路径穿越）、孤儿工具结果补全、
+ * serial 不短路而 first 仍短路，以及 ch_web_api 回环 Host 与写请求 Origin 校验。
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as chatArchive from '../plugins/ch_web_api/ChatArchive.js';
+import * as modelRunnerMod from '../plugins/model-runner/Index.js';
+import * as botsProbes from './CheckBotsProbes.js';
+
+/**
+ * 统计归档文件中用户段数量（文件不存在返回 0）。
+ * 建议英文：countUserBlocks
+ * @param {{ readonly filePath: string }} input 归档文件路径。
+ * @returns {number} 用户段数量。
+ */
+function 统计用户段数(input) {
+  if (!fs.existsSync(input.filePath)) return 0;
+
+  const text = fs.readFileSync(input.filePath, 'utf8');
+  return text.split('· 用户 ·').length - 1;
+}
+
+/**
+ * 检查聊天归档：按天路径与标题格式、30 条并发写不丢且有序、CLI 不落盘、恶意 botId 被拒绝。
+ * 建议英文：checkChatArchive
+ * @param {{ readonly errors: string[] }} input 错误收集数组。
+ * @returns {Promise<void>} 校验完成承诺。
+ */
+export async function 检查聊天归档(input) {
+  const errors = input.errors;
+  const probe = await botsProbes.创建探针应用({ prefix: 'jimu-chat-archive-', withWeb: true });
+  try {
+    const webRoot = path.join(probe.tempDir, 'channels', 'web');
+    const webSession = botsProbes.创建会话({ app: probe.app, botId: 'demo-bot', channel: 'http' });
+    const total = 30;
+    for (let index = 0; index < total; index += 1) {
+      webSession.send(`归档并发第${String(index)}条`);
+    }
+    const cliSession = botsProbes.创建会话({ app: probe.app, botId: 'cli-only-bot', channel: 'cli' });
+    cliSession.send('CLI 消息不应归档');
+    const evilSession = botsProbes.创建会话({ app: probe.app, botId: '../evil', channel: 'http' });
+    evilSession.send('恶意路径不应落盘');
+
+    const archiveFile = chatArchive.解析归档路径({ rootDir: webRoot, botId: 'demo-bot', timestamp: Date.now() });
+    if (!/[\\/]demo-bot[\\/]\d{4}-\d{2}-\d{2}\.md$/u.test(archiveFile)) {
+      errors.push(`[归档路径违例] 应为 channels/web/demo-bot/YYYY-MM-DD.md，实际：${archiveFile}`);
+    }
+    const allWritten = await botsProbes.等待条件({
+      timeoutMs: 3000,
+      check: () => 统计用户段数({ filePath: archiveFile }) === total,
+    });
+    if (!allWritten) {
+      errors.push(`[归档丢行] 3 秒内未写满 ${String(total)} 条用户消息`);
+    }
+    if (fs.existsSync(archiveFile)) {
+      const text = fs.readFileSync(archiveFile, 'utf8');
+      if (!text.startsWith('# demo-bot · ')) {
+        errors.push('[归档格式违例] 首行应为「# <botId> · YYYY-MM-DD 聊天记录」');
+      }
+      let lastPos = -1;
+      for (let index = 0; index < total; index += 1) {
+        const pos = text.indexOf(`归档并发第${String(index)}条`);
+        if (pos <= lastPos) {
+          errors.push(`[归档乱序] 第 ${String(index)} 条缺失或顺序错乱`);
+          break;
+        }
+        lastPos = pos;
+      }
+    }
+    if (fs.existsSync(path.join(webRoot, 'cli-only-bot'))) {
+      errors.push('[渠道过滤失效] CLI 会话不应写入 channels/web/');
+    }
+    if (fs.existsSync(path.join(probe.tempDir, 'channels', 'evil'))) {
+      errors.push('[路径穿越] 恶意 botId ../evil 逃出了 channels/web/');
+    }
+    for (const botId of ['..', '../evil', 'a/b', 'a\\b', 'C:', 'x\u0000y', '']) {
+      if (chatArchive.解析归档路径({ rootDir: webRoot, botId, timestamp: Date.now() }).length > 0) {
+        errors.push(`[路径穿越] 恶意 botId ${JSON.stringify(botId)} 未被拒绝`);
+      }
+    }
+  } finally {
+    await botsProbes.释放探针应用(probe);
+  }
+}
+
+/**
+ * 检查工具链补全与串行不短路：关口四首个工具后喊停时补齐全部 toolResult；
+ * serial 前一监听返回非空值不影响后续监听；first 收口后后续监听不被触发。
+ * 建议英文：checkOrphanToolsAndSerial
+ * @param {{ readonly errors: string[] }} input 错误收集数组。
+ * @returns {Promise<void>} 校验完成承诺。
+ */
+export async function 检查工具链补全与串行不短路(input) {
+  const errors = input.errors;
+  const probe = await botsProbes.创建探针应用({ prefix: 'jimu-p0-tools-', withWeb: false });
+  const bus = probe.app.bus;
+  const counters = { gateLater: 0, firstLeak: 0 };
+  let targetId = '';
+  try {
+    bus.on({
+      module: 'check-probe', event: 'session/before-model', handlerName: 'answerThreeTools',
+      reason: '自检：一次返回三个工具调用',
+      handler: (request) => {
+        if (request.session.row.id !== targetId) return;
+        const calls = [
+          { id: 'o1', name: 'noSuchTool', arguments: {} },
+          { id: 'o2', name: 'noSuchTool', arguments: {} },
+          { id: 'o3', name: 'noSuchTool', arguments: {} },
+        ];
+        request.answer = { text: '', toolCalls: calls };
+      },
+    });
+    bus.on({
+      module: 'check-probe', event: 'session/before-tool', handlerName: 'returnsNonEmpty',
+      reason: '自检：serial 监听故意返回非空值',
+      handler: () => /** @type {never} */ (1),
+    });
+    bus.on({
+      module: 'check-probe', event: 'session/before-tool', handlerName: 'mustStillRun',
+      reason: '自检：前一监听返回非空值后本监听仍须执行',
+      handler: () => { counters.gateLater += 1; },
+    });
+    bus.on({
+      module: 'check-probe', event: 'session/call-model', handlerName: 'mustNotRun',
+      reason: '自检：model-runner 收口后本监听不应被触发',
+      handler: () => { counters.firstLeak += 1; return true; },
+    });
+    bus.on({
+      module: 'check-probe', event: 'session/after-tool', handlerName: 'stopAtFirstTool',
+      reason: '自检：首个工具执行后由关口四喊停',
+      handler: (done) => {
+        if (done.call.id === 'o1') { done.stop = '自检：首个工具后喊停'; }
+      },
+    });
+
+    const session = botsProbes.创建会话({ app: probe.app, botId: 'demo-bot', channel: 'cli' });
+    targetId = session.row.id;
+    session.send('触发三个工具调用');
+    await session.run();
+
+    /** @type {string[]} */
+    const resultIds = [];
+    for (const msg of session.messages) {
+      if (msg.role === 'toolResult' && msg.toolCallId !== undefined) { resultIds.push(msg.toolCallId); }
+    }
+    if (resultIds.join(',') !== 'o1,o2,o3') {
+      errors.push(`[孤儿 tool_calls] 中途喊停后应补齐 o1,o2,o3 结果，实际：${resultIds.join(',')}`);
+    }
+    if (session.row.state !== 'stopped') {
+      errors.push(`[孤儿 tool_calls] 关口四喊停后会话应为 stopped，实际：${session.row.state}`);
+    }
+    const serialized = modelRunnerMod.buildOpenAiMessages({ systemPrompts: [], messages: session.messages });
+    const toolMessages = serialized.filter((item) => item.role === 'tool').length;
+    if (toolMessages !== 3) {
+      errors.push(`[孤儿 tool_calls] 序列化后 role=tool 消息应为 3 条，实际 ${String(toolMessages)}`);
+    }
+    if (counters.gateLater !== 1) {
+      errors.push(`[serial 短路] 前一监听返回非空值后，后续 serial 监听应执行 1 次，实际 ${String(counters.gateLater)}`);
+    }
+    if (counters.firstLeak !== 0) {
+      errors.push('[first 短路失效] model-runner 收口后后续 call-model 监听不应被触发');
+    }
+  } finally {
+    await botsProbes.释放探针应用(probe);
+  }
+}
+
+/**
+ * 检查本机来源校验：非回环 Host 与跨站 / null Origin 写请求返回 403，回环请求与无 Origin 本机脚本放行。
+ * 建议英文：checkLocalOriginGuard
+ * @param {{
+ *   readonly errors: string[],
+ *   readonly getFastify: (ctx: unknown) => import('fastify').FastifyInstance,
+ * }} input 错误收集数组与取 Fastify 回调。
+ * @returns {Promise<void>} 校验完成承诺。
+ */
+export async function 检查本机来源校验(input) {
+  const errors = input.errors;
+  const probe = await botsProbes.创建探针应用({ prefix: 'jimu-p0-origin-', withWeb: true });
+  try {
+    const fastify = input.getFastify(probe.app.ctx);
+    /**
+     * @type {Array<{
+     *   label: string, method: 'GET' | 'POST', url: string, headers: Record<string, string>, expect403: boolean
+     * }>}
+     */
+    const cases = [
+      {
+        label: '外部域名 Host', method: 'GET', url: '/api/health',
+        headers: { host: 'evil.example:30086' }, expect403: true,
+      },
+      {
+        label: 'userinfo Host', method: 'GET', url: '/api/health',
+        headers: { host: '127.0.0.1@evil.example' }, expect403: true,
+      },
+      { label: 'IPv6 回环 Host', method: 'GET', url: '/api/health', headers: { host: '[::1]:30086' }, expect403: false },
+      {
+        label: '跨站 Origin 写请求', method: 'POST', url: '/api/client-logs',
+        headers: { host: '127.0.0.1:30086', origin: 'http://evil.example' }, expect403: true,
+      },
+      {
+        label: 'null Origin 写请求', method: 'POST', url: '/api/client-logs',
+        headers: { host: '127.0.0.1:30086', origin: 'null' }, expect403: true,
+      },
+      {
+        label: '本机 Origin 写请求', method: 'POST', url: '/api/client-logs',
+        headers: { host: 'localhost:30086', origin: 'http://localhost:30086' }, expect403: false,
+      },
+      {
+        label: '无 Origin 本机脚本写请求', method: 'POST', url: '/api/client-logs',
+        headers: { host: '127.0.0.1:30086' }, expect403: false,
+      },
+    ];
+    for (const item of cases) {
+      let payload;
+      if (item.method === 'POST') { payload = { entries: [] }; }
+      const res = await fastify.inject({ method: item.method, url: item.url, headers: item.headers, payload });
+      const blocked = res.statusCode === 403;
+      if (blocked !== item.expect403) {
+        errors.push(`[本机来源校验失败] ${item.label} 预期 403=${String(item.expect403)}，实际 ${String(res.statusCode)}`);
+      }
+    }
+  } finally {
+    await botsProbes.释放探针应用(probe);
+  }
+}

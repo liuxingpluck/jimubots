@@ -290,16 +290,7 @@ export class SessionStore extends cordis.Service {
     const botName = sessionSchema.读取扩展文本({ meta: row.meta, key: 'botName', fallback: botId });
     const workspace = sessionSchema.读取扩展文本({ meta: row.meta, key: 'workspace', fallback: 'default' });
     const channel = sessionSchema.读取扩展文本({ meta: row.meta, key: 'channel', fallback: 'app' });
-
-    /** @type {Record<string, unknown>} */
-    const safeMeta = {};
-    for (const [key, val] of Object.entries(row.meta)) {
-      // systemPrompt 仅供当次推理注入，不重复冗余落盘或外泄。
-      if (key === 'systemPrompt') {
-        continue;
-      }
-      safeMeta[key] = val;
-    }
+    const metaJson = JSON.stringify(row.meta);
 
     this.db
       .insert(sessionSchema.sessionsTable)
@@ -314,7 +305,7 @@ export class SessionStore extends cordis.Service {
         state: row.state,
         steps: row.steps,
         reply: row.reply,
-        metaJson: JSON.stringify(safeMeta),
+        metaJson,
         createdAt: nowMs,
         updatedAt: nowMs,
       })
@@ -328,7 +319,7 @@ export class SessionStore extends cordis.Service {
           state: row.state,
           steps: row.steps,
           reply: row.reply,
-          metaJson: JSON.stringify(safeMeta),
+          metaJson,
           updatedAt: nowMs,
         },
       })

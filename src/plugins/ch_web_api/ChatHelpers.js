@@ -79,6 +79,49 @@ export function 是否本机回环地址(rawIp) {
   return cleanIp === '127.0.0.1' || cleanIp === '::1' || cleanIp === '::ffff:127.0.0.1';
 }
 
+/** 本机回环主机名白名单（WHATWG URL 解析后的 hostname，IPv6 保留方括号）。 */
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/** 需要校验 Origin 的写请求方法。 */
+const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/**
+ * 安全解析 URL 字符串（无效格式返回 null，不抛异常）。
+ * 建议英文：parseUrlSafe
+ * @param {string} rawUrl 原始 URL 字符串。
+ * @returns {URL | null} 解析后的 URL 对象或 null。
+ */
+function 安全解析网址(rawUrl) {
+  try {
+    return new URL(rawUrl);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 判定请求是否来自本机可信来源：Host 必须是回环主机（防 DNS Rebinding），
+ * 写请求若携带 Origin 其主机也必须是回环（防跨站写）；未带 Origin 的本机脚本写请求放行。
+ * 建议英文：isTrustedLocalRequest
+ * @param {{ readonly req: import('fastify').FastifyRequest }} input Fastify 请求对象。
+ * @returns {boolean} 可信返回 true。
+ */
+export function 是否可信本机请求(input) {
+  const hostText = String(input.req.headers.host);
+  const hostUrl = 安全解析网址(`http://${hostText}`);
+  if (hostUrl === null) return false;
+  if (!LOOPBACK_HOSTNAMES.has(hostUrl.hostname)) return false;
+  if (!WRITE_METHODS.has(input.req.method)) return true;
+
+  const originText = input.req.headers.origin;
+  if (originText === undefined) return true;
+
+  const originUrl = 安全解析网址(originText);
+  if (originUrl === null) return false;
+
+  return LOOPBACK_HOSTNAMES.has(originUrl.hostname);
+}
+
 /**
  * 核验请求鉴权：本机回环访问默认放行，非本机需与 config.server.token 严格匹配。
  * @param {{
@@ -154,13 +197,11 @@ export async function 准备对话会话(params) {
   let botId = 'default';
   let botName = '默认助手';
   let workspace = 'default';
-  let systemPrompt = '';
   let activeModel = '';
   if (selectedBot !== undefined) {
     botId = selectedBot.id;
     botName = selectedBot.name;
     workspace = selectedBot.workspace;
-    systemPrompt = selectedBot.systemPrompt;
     activeModel = selectedBot.model;
   }
   if (storedDetail !== undefined) {
@@ -226,9 +267,6 @@ export async function 准备对话会话(params) {
   session.写入扩展数据({ key: 'botName', value: botName });
   session.写入扩展数据({ key: 'workspace', value: workspace });
   session.写入扩展数据({ key: 'channel', value: 'http' });
-  if (systemPrompt.length > 0) {
-    session.写入扩展数据({ key: 'systemPrompt', value: systemPrompt });
-  }
 
   return { session, botId, botName, workspace };
 }

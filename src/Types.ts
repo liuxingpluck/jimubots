@@ -179,6 +179,7 @@ export interface SessionExtraDataInput {
 export interface SessionInstance {
   readonly row: SessionRow;                           /** 当前会话状态行快照 */
   readonly messages: SessionMessage[];                /** 会话内存消息历史 */
+  readonly runStartedAt: number;                      /** 最近一次进入 running 的毫秒时间戳（从未运行为 0） */
   send(text: string): void;                           /** 追加用户消息并广播通知 */
   stop(reason: string): void;                         /** 主动喊停本轮会话 */
   读取扩展数据<T = unknown>(key: string): T | undefined;    /** 读取扩展数据（建议英文：getExtraData） */
@@ -415,10 +416,42 @@ export interface ToolsApi {
 
 /** Sessions 对外暴露的服务接口（与 manifest.exports 严格一致）。 */
 export interface SessionsApi {
-  create(options?: CreateSessionOptions): SessionInstance;    /** 创建或复用内存会话实例 */
-  get(sessionId: string): SessionInstance | undefined;        /** 按会话 ID 获取会话实例 */
-  list(): SessionRow[];                                       /** 列出全部会话状态行快照 */
-  getLogPath(sessionId: string): string;                      /** 查询指定会话的切片日志绝对路径 */
+  create(options?: CreateSessionOptions): SessionInstance;       /** 创建或复用内存会话实例 */
+  get(sessionId: string): SessionInstance | undefined;           /** 按会话 ID 获取会话实例 */
+  list(): SessionRow[];                                          /** 列出全部会话状态行快照 */
+  listRunning(query: RunningSessionQuery): SessionInstance[];    /** 列出同机器人运行中会话 */
+  getLogPath(sessionId: string): string;                         /** 查询指定会话的切片日志绝对路径 */
+}
+
+/** 同机器人运行中会话查询条件。 */
+export interface RunningSessionQuery {
+  readonly botId: string;        /** 机器人 ID */
+  readonly excludeId: string;    /** 需排除的会话 ID（通常为当前会话） */
+}
+
+/** 连发合并派发后真正开跑的单轮会话句柄。 */
+export interface MergedTurn {
+  readonly session: SessionInstance;          /** 合并后开跑的会话实例 */
+  readonly runResult: Promise<SessionRow>;    /** 会话主循环收工承诺 */
+}
+
+/** 单条碎片消息在窗口收口后得到的结果。 */
+export interface MergeOutcome {
+  readonly turn: MergedTurn;    /** 同批共享的会话句柄 */
+  readonly index: number;       /** 本条在批次内的到达序号（0 起） */
+  readonly count: number;       /** 本批合并的碎片总条数 */
+}
+
+/** 提交一条待合并碎片消息的入参。 */
+export interface MergeMessageInput {
+  readonly key: string;                                        /** 合并分组键 */
+  readonly text: string;                                       /** 本条消息正文 */
+  readonly dispatch: (text: string) => Promise<MergedTurn>;    /** 窗口收口后用合并文本开跑会话 */
+}
+
+/** Bots 对外暴露的服务接口（与 manifest.exports 严格一致）。 */
+export interface BotsApi {
+  合并连发消息(input: MergeMessageInput): Promise<MergeOutcome>;    /** 合并连发消息（建议英文：mergeMessage） */
 }
 
 /** ModelRunner 对外暴露的服务接口（纯事件驱动，无外部可调成员）。 */
@@ -438,6 +471,7 @@ export interface BusServiceMap {
   readonly sessionStore: SessionStoreApi;    /** 会话消息自动落盘服务 */
   readonly model: ModelRunnerApi;            /** 模型运行服务 */
   readonly trace: EventTraceApi;             /** 可选事件追踪服务 */
+  readonly bots: BotsApi;                    /** 机器人提示词与连发合并服务 */
   readonly webApi: WebApiApi;                /** HTTP 渠道与前端托管服务 */
 }
 
@@ -512,6 +546,7 @@ declare module 'cordis' {
     sessionStore: SessionStoreApi;    /** 会话持久化服务实例 */
     model: ModelRunnerApi;            /** 模型运行服务实例 */
     trace: EventTraceApi;             /** 可选事件追踪旁听服务实例 */
+    bots: BotsApi;                    /** 机器人服务实例 */
     webApi: WebApiApi;                /** HTTP 渠道服务实例 */
   }
   interface Events {

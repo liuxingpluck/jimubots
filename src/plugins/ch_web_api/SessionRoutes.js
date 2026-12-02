@@ -6,6 +6,7 @@
 import * as fs from 'node:fs/promises';
 import * as recordUtils from '../../utils/RecordUtils.js';
 import * as chatHelpers from './ChatHelpers.js';
+import * as chatSubmit from './ChatSubmit.js';
 
 /** 会话编号合法性校验正则（与总线双轨日志过滤规则对齐）。 */
 const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]{4,64}$/u;
@@ -20,6 +21,18 @@ function readOptionalString(input) {
   if (typeof value === 'string' && value.trim().length > 0) return value;
 
   return undefined;
+}
+
+/**
+ * 从请求体兼容读取机器人标识（优先 botId，回落 bot 字段）。
+ * @param {Record<string, unknown>} body 请求体字典。
+ * @returns {string | undefined} 机器人 ID 或 undefined。
+ */
+function readOptionalBotId(body) {
+  const direct = readOptionalString({ body, key: 'botId' });
+  if (direct !== undefined) return direct;
+
+  return readOptionalString({ body, key: 'bot' });
 }
 
 /**
@@ -331,20 +344,27 @@ export function 注册会话与对话路由(deps) {
       return;
     }
 
-    const prepared = await chatHelpers.准备对话会话({
+    const outcome = await chatSubmit.提交连发对话({
       bus,
+      text: messageText,
       sessionId: readOptionalString({ body, key: 'sessionId' }),
-      botId: readOptionalString({ body, key: 'botId' }),
+      botId: readOptionalBotId(body),
       model: readOptionalString({ body, key: 'model' }),
     });
-    prepared.session.send(messageText);
-    const finalRow = await prepared.session.run();
+    // 批次内非尾条只回「已并入」回执，不等待模型，避免前端挂起或同一回复重复渲染。
+    if (!chatSubmit.是否批次尾条({ outcome })) {
+      await reply.code(200).send(chatSubmit.构造已并入回执({ outcome }));
+      return;
+    }
+    const finalRow = await outcome.turn.runResult;
     await reply.code(200).send({
       ok: finalRow.state === 'done',
       sessionId: finalRow.id,
       state: finalRow.state,
       reply: finalRow.reply,
       logFile: `logs/sessions/${finalRow.id}.log`,
+      merged: false,
+      mergedCount: outcome.count,
     });
   });
 
@@ -357,24 +377,35 @@ export function 注册会话与对话路由(deps) {
       return;
     }
 
-    const prepared = await chatHelpers.准备对话会话({
+    const outcome = await chatSubmit.提交连发对话({
       bus,
+      text: messageText,
       sessionId: readOptionalString({ body, key: 'sessionId' }),
-      botId: readOptionalString({ body, key: 'bot' }),
+      botId: readOptionalBotId(body),
       model: readOptionalString({ body, key: 'model' }),
     });
-    prepared.session.send(messageText);
-    const finalRow = await prepared.session.run();
+    if (!chatSubmit.是否批次尾条({ outcome })) {
+      await reply.code(200).send(chatSubmit.构造已并入回执({ outcome }));
+      return;
+    }
+    const finalRow = await outcome.turn.runResult;
+    let botLabel = '助手';
+    const rawBotName = outcome.turn.session.读取扩展数据('botName');
+    if (typeof rawBotName === 'string' && rawBotName.length > 0) {
+      botLabel = rawBotName;
+    }
     await reply.code(200).send({
       ok: finalRow.state === 'done',
       messageId: recordUtils.generateId20(),
       sessionId: finalRow.id,
-      bot: prepared.botName,
+      bot: botLabel,
       reply: finalRow.reply,
       status: finalRow.state,
       steps: finalRow.steps,
       toolRecords: [],
       logFile: `logs/sessions/${finalRow.id}.log`,
+      merged: false,
+      mergedCount: outcome.count,
     });
   });
 
@@ -387,25 +418,28 @@ export function 注册会话与对话路由(deps) {
       return;
     }
 
-    const prepared = await chatHelpers.准备对话会话({
+    const outcome = await chatSubmit.提交连发对话({
       bus,
+      text: messageText,
       sessionId: readOptionalString({ body, key: 'sessionId' }),
-      botId: readOptionalString({ body, key: 'bot' }),
+      botId: readOptionalBotId(body),
       model: readOptionalString({ body, key: 'model' }),
     });
-    prepared.session.send(messageText);
-
-    // 异步后台推进模型主循环，立即返回 202 Accepted 与 sessionId 供前端接 SSE 流。
-    void prepared.session.run();
-
+    if (!chatSubmit.是否批次尾条({ outcome })) {
+      await reply.code(202).send(chatSubmit.构造已并入回执({ outcome }));
+      return;
+    }
+    const session = outcome.turn.session;
     await reply.code(202).send({
       ok: true,
       accepted: true,
-      sessionId: prepared.session.row.id,
-      botId: prepared.botId,
-      botName: prepared.botName,
+      sessionId: session.row.id,
+      botId: session.读取扩展数据('botId'),
+      botName: session.读取扩展数据('botName'),
       status: 'running',
       messageId: recordUtils.generateId20(),
+      merged: false,
+      mergedCount: outcome.count,
     });
   });
 }

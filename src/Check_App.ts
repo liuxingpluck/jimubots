@@ -12,6 +12,7 @@ import * as cordis from 'cordis';
 import type * as fastifyMod from 'fastify';
 import * as busMod from './Bus.ts';
 import * as mainMod from './Main.js';
+import * as botsMod from './plugins/bots/Index.js';
 import * as webApiMod from './plugins/ch_web_api/Index.js';
 import * as eventTraceMod from './plugins/event-trace/Index.js';
 import * as modelRunnerMod from './plugins/model-runner/Index.js';
@@ -21,6 +22,8 @@ import * as resourcesMod from './Resources.js';
 import * as sessionsMod from './Sessions.js';
 import * as toolsMod from './Tools.js';
 import type { EventDispatchMode, ModuleManifest, SessionMessage } from './Types.ts';
+import * as botsProbes from './utils/CheckBotsProbes.js';
+import * as p0Probes from './utils/CheckP0Probes.js';
 import * as checkProbes from './utils/CheckRuntimeProbes.js';
 
 /** 合法的事件投递语义集合。 */
@@ -211,7 +214,8 @@ function runStaticScans(params: {
 }): void {
   // 运行时拼装禁止词正则，避免自身源码文本误触零假桩静态扫描。
   const forbiddenWord = new RegExp(`\\b${'mo'}${'ck'}\\b`, 'iu');
-  const bareServiceRe = /\bctx\.(resources|tools|sessions|model|trace|store|sessionStore|webApi)\.([\p{L}\p{N}_$]+)/gu;
+  const bareServices = 'resources|tools|sessions|model|trace|store|sessionStore|webApi|bots';
+  const bareServiceRe = new RegExp(`\\bctx\\.(${bareServices})\\.([\\p{L}\\p{N}_$]+)`, 'gu');
   const bareEventRe = /\bctx\.(emit|serial|bail|parallel|on|once)\s*\(/gu;
 
   for (const filePath of params.sourceFiles) {
@@ -295,7 +299,7 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
     });
     const manifestNames = manifests.map((item) => item.name);
     for (const expectedName of [
-      'resources', 'tools', 'sessions', 'store', 'session-store', 'model-runner', 'ch_web_api', 'app',
+      'resources', 'tools', 'sessions', 'store', 'session-store', 'model-runner', 'bots', 'ch_web_api', 'app',
     ]) {
       if (!manifestNames.includes(expectedName)) {
         errors.push(`[清单缺失] listModuleManifests 未包含模块 ${expectedName}`);
@@ -357,6 +361,11 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
   await checkBusFirstAndLogFile(errors);
   await checkProbes.检查两级会话日志(errors);
   await checkProbes.检查存储与HTTP渠道({ errors, getFastify: resolveWebApiFastify });
+  await botsProbes.检查三段式提示词注入({ errors });
+  await botsProbes.检查连发合并与并发会话操控({ errors, getFastify: resolveWebApiFastify });
+  await p0Probes.检查聊天归档({ errors });
+  await p0Probes.检查工具链补全与串行不短路({ errors });
+  await p0Probes.检查本机来源校验({ errors, getFastify: resolveWebApiFastify });
 
   // 验证多步工具历史序列化必须保留 assistant.tool_calls。
   const pingCall = { id: 'tc_1', name: 'ping', arguments: { host: 'local' } };
@@ -458,7 +467,7 @@ export async function runChecks(): Promise<number> {
     resourcesMod.Resources.manifest, toolsMod.Tools.manifest, sessionsMod.Sessions.manifest,
     storeMod.Store.manifest, sessionStoreMod.SessionStore.manifest,
     modelRunnerMod.ModelRunner.manifest, eventTraceMod.EventTrace.manifest,
-    webApiMod.WebApiChannel.manifest, mainMod.APP_MANIFEST,
+    botsMod.Bots.manifest, webApiMod.WebApiChannel.manifest, mainMod.APP_MANIFEST,
   ];
   const serviceExports = new Map<string, ReadonlySet<string>>();
   for (const manifest of manifests) {
@@ -475,6 +484,7 @@ export async function runChecks(): Promise<number> {
     ['plugins/session-store/Index.js', new Set(sessionStoreMod.SessionStore.manifest.emits.map((spec) => spec.event))],
     ['plugins/model-runner/Index.js', new Set(modelRunnerMod.ModelRunner.manifest.emits.map((spec) => spec.event))],
     ['plugins/event-trace/Index.js', new Set(eventTraceMod.EventTrace.manifest.emits.map((spec) => spec.event))],
+    ['plugins/bots/Index.js', new Set(botsMod.Bots.manifest.emits.map((spec) => spec.event))],
     ['plugins/ch_web_api/Index.js', new Set(webApiMod.WebApiChannel.manifest.emits.map((spec) => spec.event))],
     ['Main.js', new Set(mainMod.APP_MANIFEST.emits.map((spec) => spec.event))],
   ]);
@@ -489,7 +499,8 @@ export async function runChecks(): Promise<number> {
   }
   console.log(
     `[Check_App] PASS | files=${String(sourceFiles.length)} | manifests=${String(manifests.length)}`
-      + ' | bus-gate=OK | two-level-log=OK | store-sqlite=OK | ch_web_api=OK | tool_calls=OK',
+      + ' | bus-gate=OK | two-level-log=OK | store-sqlite=OK | ch_web_api=OK | tool_calls=OK'
+      + ' | bots=OK | archive=OK | p0=OK',
   );
   return 0;
 }

@@ -87,27 +87,13 @@ export async function runCli(argv) {
       return 2;
     }
 
-    let systemPrompt = '';
     let botLabel = 'default';
     let botId = 'default';
     let botWorkspace = 'default';
     if (selectedBot !== undefined) {
-      systemPrompt = selectedBot.systemPrompt;
       botLabel = selectedBot.name;
       botId = selectedBot.id;
       botWorkspace = selectedBot.workspace;
-    }
-
-    if (systemPrompt.length > 0) {
-      app.bus.on({
-        module: 'cli',
-        event: 'session/before-model',
-        handlerName: 'injectSystemPrompt',
-        reason: '在模型调用前注入 config.yaml 对应机器人的系统提示词',
-        handler: (request) => {
-          request.system.push(systemPrompt);
-        },
-      });
     }
 
     const session = app.bus.callFn({

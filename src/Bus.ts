@@ -50,6 +50,8 @@ export class Bus {
   private readonly announcedSessions = new Set<string>();                          /** 已在总日志登记指针的会话集合 */
   private readonly sessionStorage = new asyncHooks.AsyncLocalStorage<string>();    /** 异步透传当前会话 ID */
   private readonly silentStorage = new asyncHooks.AsyncLocalStorage<boolean>();    /** 异步透传高频轮询静默标记 */
+  /** 异步透传当前事件派发语义（仅 serial 吞掉监听返回值防短路）。 */
+  private readonly dispatchModeStorage = new asyncHooks.AsyncLocalStorage<EventDispatchMode>();
   private sessionsDirReady = false;                                                /** 会话日志子目录是否已创建 */
 
   /**
@@ -155,11 +157,8 @@ export class Bus {
   ): ReturnType<ServiceMethod<P, K>> {
     const location = traceFormat.抓取调用位置({ stackText: new Error().stack, rootDir: APP_DIR });
     this.assertExportAllowed({
-      serviceKey: params.plugin,
-      memberName: params.fn,
-      expectedKind: 'method',
-      from: params.from,
-      reason: params.reason,
+      serviceKey: params.plugin, memberName: params.fn, expectedKind: 'method',
+      from: params.from, reason: params.reason,
     });
     const serviceObj = this.getServiceObject({ serviceKey: params.plugin, from: params.from });
     const fnRef = serviceObj[params.fn];
@@ -216,11 +215,8 @@ export class Bus {
   readVal<P extends ServiceKey, K extends ServiceValKey<P>>(params: ReadValParams<P, K>): BusServiceMap[P][K] {
     const location = traceFormat.抓取调用位置({ stackText: new Error().stack, rootDir: APP_DIR });
     this.assertExportAllowed({
-      serviceKey: params.plugin,
-      memberName: params.key,
-      expectedKind: 'readonly',
-      from: params.from,
-      reason: params.reason,
+      serviceKey: params.plugin, memberName: params.key, expectedKind: 'readonly',
+      from: params.from, reason: params.reason,
     });
     const serviceObj = this.getServiceObject({ serviceKey: params.plugin, from: params.from });
     const value = serviceObj[params.key] as BusServiceMap[P][K];
@@ -293,11 +289,14 @@ export class Bus {
     }
 
     if (params.mode === 'emit') {
-      this.ctx.emit(params.event as never, params.payload as never);
+      this.dispatchModeStorage.run('emit', () => {
+        this.ctx.emit(params.event as never, params.payload as never);
+      });
       return;
     }
     if (params.mode === 'serial') {
-      return this.ctx.serial(params.event as never, params.payload as never);
+      const runSerial = () => this.ctx.serial(params.event as never, params.payload as never);
+      return this.dispatchModeStorage.run('serial', runSerial);
     }
 
     return this.dispatchFirst({ event: params.event, payload: params.payload });
@@ -337,25 +336,23 @@ export class Bus {
         });
       };
       // 用观察包装记录 [HANDLE] 耗时并原样透传返回值，绝不干扰 first 语义短路判断。
-      return recordUtils.观察执行结果({
+      const observed = recordUtils.观察执行结果({
         runner: invokeHandler,
         onDone: (result, error) => {
           const ms = traceFormat.formatElapsedMs(startMs);
           const line = traceFormat.formatBusLine({
             kind: 'HANDLE',
             info: {
-              module: params.module,
-              handlerName: params.handlerName,
-              reason: params.reason,
-              location,
-              durationMs: ms,
-              result,
-              error,
+              module: params.module, handlerName: params.handlerName, reason: params.reason,
+              location, durationMs: ms, result, error,
             },
           });
           this.writeLog({ line, sessionId: sid });
         },
       });
+      // serial 派发吞掉监听返回值防 Cordis 短路；first 与 emit 原样透传。
+      if (this.dispatchModeStorage.getStore() !== 'serial') return observed;
+      return Promise.resolve(observed).then(() => undefined);
     });
   }
 
@@ -366,7 +363,8 @@ export class Bus {
    * @returns 任意监听者收口返回 true，否则返回 false。
    */
   private async dispatchFirst(params: { readonly event: BusEventName; readonly payload: unknown }): Promise<boolean> {
-    const result: unknown = await this.ctx.serial(params.event as never, params.payload as never);
+    const runFirst = () => this.ctx.serial(params.event as never, params.payload as never);
+    const result: unknown = await this.dispatchModeStorage.run('first', runFirst);
     return result !== undefined && result !== false;
   }
 

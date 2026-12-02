@@ -18,6 +18,17 @@ const DEFAULT_MAX_CACHED_SESSIONS = 200;
  */
 
 /**
+ * 按 20 位会话 ID 升序比较（即按创建时间先后）。
+ * 建议英文：compareSessionId
+ * @param {import('./Types.ts').SessionInstance} left 左侧会话。
+ * @param {import('./Types.ts').SessionInstance} right 右侧会话。
+ * @returns {number} 排序比较值。
+ */
+function 按会话编号升序(left, right) {
+  return left.row.id.localeCompare(right.row.id);
+}
+
+/**
  * 单场会话实例：持有消息历史与推进主循环。
  * @implements {SessionInstance}
  */
@@ -36,6 +47,8 @@ export class Session {
     this.bus = bus;
     /** @private @type {AbortController | undefined} */
     this.abortController = undefined;
+    /** @type {number} */
+    this.runStartedAt = 0;
   }
 
   /**
@@ -107,6 +120,7 @@ export class Session {
       fn: async () => {
         this.abortController = new AbortController();
         const abortSignal = this.abortController.signal;
+        this.runStartedAt = Date.now();
         this.切换状态('running');
 
         try {
@@ -118,6 +132,9 @@ export class Session {
           this.切换状态('stopped');
           return this.row;
         } catch (loopError) {
+          // 外部 stop 中止在途请求引发的异常属预期收尾：保持 stopped 状态与停止原因，不改判 failed。
+          if (abortSignal.aborted) return this.row;
+
           // 捕获主循环未预料异常并收敛为 failed 状态，避免未处理拒绝拖垮进程。
           this.row.reply = recordUtils.getErrorMessage(loopError);
           this.切换状态('failed');
@@ -166,6 +183,7 @@ export class Session {
       this.stop(chatRequest.stop);
       return 'halt';
     }
+    if (abortSignal.aborted || this.row.state !== 'running') return 'halt';
 
     // 阶段二（模型执行）：以 first 语义触发 session/call-model，首个回写并收口的模型服务立即结束。
     await this.bus.emit({
@@ -179,6 +197,8 @@ export class Session {
       this.stop(chatRequest.stop);
       return 'halt';
     }
+    if (abortSignal.aborted || this.row.state !== 'running') return 'halt';
+
     // 无任何模型服务回写 answer 时显式收敛为 failed（严禁假回复兜底）。
     if (chatRequest.answer === undefined) {
       this.row.reply = '失败：未挂载响应 session/call-model 的模型服务';
@@ -200,6 +220,7 @@ export class Session {
       this.stop(answeredRequest.stop);
       return 'halt';
     }
+    if (abortSignal.aborted || this.row.state !== 'running') return 'halt';
 
     const replyText = answeredRequest.answer.text;
     const toolCalls = answeredRequest.answer.toolCalls;
@@ -213,7 +234,7 @@ export class Session {
   }
 
   /**
-   * 顺序执行模型请求的工具调用，逐个经关口三/关口四审查并写入历史。
+   * 顺序执行模型请求的工具调用，逐个经关口三/关口四审查并写入历史；中途喊停或抛错时为剩余调用补写中止结果。
    * @private
    * @param {{
    *   readonly toolCalls: readonly import('./Types.ts').ToolCall[],
@@ -222,37 +243,48 @@ export class Session {
    * @returns {Promise<'continue' | 'halt'>} 关口四喊停返回 `'halt'`，否则返回 `'continue'`。
    */
   async executeToolCalls(input) {
-    for (const toolCall of input.toolCalls) {
-      // 经 Tools.execute 过关口三执行单个工具，再过关口四审查或改写结果后追加进历史。
-      const toolOutcome = await this.bus.callFn({
-        from: 'sessions',
-        plugin: 'tools',
-        fn: 'execute',
-        args: [{ call: toolCall, session: this, signal: input.signal }],
-        reason: '经关口三审查并执行单次工具调用',
-      });
-      /** @type {import('./Types.ts').ToolDone} */
-      const toolDone = { session: this, call: toolCall, outcome: toolOutcome };
-      await this.bus.emit({
-        from: 'sessions',
-        event: 'session/after-tool',
-        mode: 'serial',
-        payload: toolDone,
-        reason: '关口四：工具执行后审查或改写输出',
-      });
-      this.追加消息({
-        role: 'toolResult',
-        text: toolDone.outcome.text,
-        toolCallId: toolCall.id,
-        isError: toolDone.outcome.isError,
-        timestamp: Date.now(),
-      });
-      if (toolDone.stop !== undefined) {
-        this.stop(toolDone.stop);
-        return 'halt';
+    let doneCount = 0;
+    try {
+      for (const toolCall of input.toolCalls) {
+        // 经 Tools.execute 过关口三执行单个工具，再过关口四审查或改写结果后追加进历史。
+        const toolOutcome = await this.bus.callFn({
+          from: 'sessions',
+          plugin: 'tools',
+          fn: 'execute',
+          args: [{ call: toolCall, session: this, signal: input.signal }],
+          reason: '经关口三审查并执行单次工具调用',
+        });
+        /** @type {import('./Types.ts').ToolDone} */
+        const toolDone = { session: this, call: toolCall, outcome: toolOutcome };
+        await this.bus.emit({
+          from: 'sessions',
+          event: 'session/after-tool',
+          mode: 'serial',
+          payload: toolDone,
+          reason: '关口四：工具执行后审查或改写输出',
+        });
+        this.追加消息({
+          role: 'toolResult',
+          text: toolDone.outcome.text,
+          toolCallId: toolCall.id,
+          isError: toolDone.outcome.isError,
+          timestamp: Date.now(),
+        });
+        doneCount += 1;
+        if (toolDone.stop !== undefined) {
+          this.stop(toolDone.stop);
+          return 'halt';
+        }
+        if (input.signal.aborted || this.row.state !== 'running') return 'halt';
+      }
+      return 'continue';
+    } finally {
+      // 中途喊停或抛错时，为剩余未回写结果的工具调用逐个补写中止结果，保证下轮 tool_calls 与 tool 消息成对。
+      for (const skipped of input.toolCalls.slice(doneCount)) {
+        const text = '未执行：本轮工具链已中止';
+        this.追加消息({ role: 'toolResult', text, toolCallId: skipped.id, isError: true, timestamp: Date.now() });
       }
     }
-    return 'continue';
   }
 
   /**
@@ -319,6 +351,7 @@ export class Sessions extends cordis.Service {
       { name: 'create', kind: 'method', description: '创建或按 ID 复用内存会话实例' },
       { name: 'get', kind: 'method', description: '按会话 ID 获取缓存中的会话实例' },
       { name: 'list', kind: 'method', description: '列出内存中全部会话的状态行快照' },
+      { name: 'listRunning', kind: 'method', description: '列出运行中会话：按机器人过滤 running 会话（可排除自身）' },
       { name: 'getLogPath', kind: 'method', description: '查询指定会话对应的切片日志绝对路径' },
     ],                                                            /** 对外服务成员白名单 */
   };
@@ -399,6 +432,26 @@ export class Sessions extends cordis.Service {
       rows.push(item.row);
     }
     return rows;
+  }
+
+  /**
+   * 列出运行中会话：返回同一机器人下 running 状态的内存会话（排除指定会话），按 20 位 ID 升序。
+   * @param {import('./Types.ts').RunningSessionQuery} query 机器人 ID 与需排除的会话 ID。
+   * @returns {Session[]} 同机器人运行中会话实例列表。
+   */
+  listRunning(query) {
+    /** @type {Session[]} */
+    const matched = [];
+    for (const session of this.sessionRecords.values()) {
+      const isRunning = session.row.state === 'running';
+      const isExcluded = session.row.id === query.excludeId;
+      const isSameBot = session.读取扩展数据('botId') === query.botId;
+      if (isRunning && !isExcluded && isSameBot) {
+        matched.push(session);
+      }
+    }
+    matched.sort(按会话编号升序);
+    return matched;
   }
 
   /**
