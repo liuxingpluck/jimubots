@@ -144,6 +144,7 @@ export interface SseSessionEventPayload {
   readonly reply: string;                             /** 当前回复或摘要文本 */
   readonly model?: string;                            /** 当前绑定模型标识 */
   readonly kind?: string;                             /** 会话类型 */
+  readonly relayMessageId?: number;                   /** 可选本次实时到达的外部 Relay 回执 ID */
   readonly relayPending?: RelayPendingMeta | null;    /** 外部 Relay AI 挂起态（null 表示已清除） */
   readonly updatedAt: number;                         /** 事件生成毫秒时间戳 */
 }

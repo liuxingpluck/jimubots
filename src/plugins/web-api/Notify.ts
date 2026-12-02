@@ -31,6 +31,13 @@ export interface DesktopNotifyResult {
   readonly reason?: string;       /** 未送达时的稳定原因编码（如 shell_offline） */
 }
 
+/** 桌面主窗口任务栏闪烁提醒结果对象（`#413`）。 */
+export interface DesktopAttentionResult {
+  readonly ok: boolean;         /** 接口调用是否正常完成（托盘离线降级仍为 true） */
+  readonly flashed: boolean;    /** 桌面主窗口是否实际触发了任务栏温和闪烁 */
+  readonly reason?: string;     /** 未闪烁时的稳定原因编码（如 shell_offline） */
+}
+
 /** 挂于 `ctx.notifyDesktop` 的通知派发函数签名。 */
 export type DesktopNotifyFn = (input: DesktopNotifyInput) => Promise<DesktopNotifyResult>;
 
@@ -281,6 +288,56 @@ export async function sendDesktopNotification(input: {
 }
 
 /**
+ * 向本机桌面壳子 `POST /shell/attention` 发送任务栏温和闪烁提醒（单测态静默抑制，托盘离线优雅降级绝不抛异常）。
+ * @param ctx Cordis 插件上下文句柄。
+ * @returns 标准化任务栏闪烁结果对象。
+ */
+export async function requestDesktopAttention(ctx: cordis.Context): Promise<DesktopAttentionResult> {
+  const resourcesSvc = ctx.get('resources') as { readonly config?: { readonly raw?: unknown } } | undefined;
+  const rawConfig = resourcesSvc?.config?.raw;
+  if (isTestShellNotifySuppressed() && !hasExplicitShellPort(rawConfig)) {
+    return { ok: true, flashed: false, reason: 'shell_offline' };
+  }
+
+  const shellPort = resolveShellControlPort(ctx);
+  const endpointUrl = `http://127.0.0.1:${String(shellPort)}/shell/attention`;
+  const abortController = new AbortController();
+  const timeoutHandle = setTimeout(() => {
+    abortController.abort();
+  }, SHELL_NOTIFY_TIMEOUT_MS);
+  timeoutHandle.unref();
+
+  try {
+    const response = await fetch(endpointUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: '{}',
+      signal: abortController.signal,
+    });
+    if (!response.ok) return { ok: true, flashed: false, reason: 'shell_error' };
+
+    let responseData: unknown;
+    try {
+      responseData = await response.json();
+    } catch {
+      return { ok: true, flashed: false, reason: 'shell_invalid_response' };
+    }
+    if (checks.isRecord(responseData) && responseData.flashed === true) {
+      return { ok: true, flashed: true };
+    }
+    return { ok: true, flashed: false };
+  } catch {
+    //G 托盘未启动、端口拒绝连接或超时一律静默降级，严禁影响主业务。
+    return { ok: true, flashed: false, reason: 'shell_offline' };
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
+}
+
+/**
  * 幂等向 `ctx.tools` 注册 `send_desktop_notify` Bot 原生工具。
  * @param ctx Cordis 插件上下文句柄。
  */
@@ -372,5 +429,12 @@ export function registerNotifyRoute(input: RegisterNotifyRouteInput): void {
 
     const fallbackResult = await sendDesktopNotification({ ctx, payload: parsed.value });
     await reply.code(200).send(fallbackResult);
+  });
+
+  //M 触发本机桌面壳子任务栏温和闪烁提醒（仅允许已认证 boss_admin 调用，`#413`）。
+  fastifyApp.post('/api/system/attention', async (req, reply) => {
+    security.requireBossAdmin(server.getRequestAuth(req));
+    const result = await requestDesktopAttention(ctx);
+    await reply.code(200).send(result);
   });
 }

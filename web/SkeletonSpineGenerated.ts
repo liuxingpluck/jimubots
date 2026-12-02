@@ -707,7 +707,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
           "eventName": "http/register",
-          "line": 156,
+          "line": 157,
           "prepend": false,
           "roleSummary": "挂载主控制台静态资源、对话、设置与 SSE 路由"
         },
@@ -861,7 +861,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/web-api/Notify.ts",
           "fileShortName": "Notify.ts",
           "eventName": "ready",
-          "line": 341,
+          "line": 398,
           "prepend": false,
           "roleSummary": "按需注册桌面系统通知工具"
         },
@@ -985,7 +985,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
           "eventName": "config/reloaded",
-          "line": 160,
+          "line": 161,
           "prepend": false,
           "roleSummary": "热更新 HTTP 鉴权令牌与远端访问策略"
         },
@@ -1086,7 +1086,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "web-api",
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
-          "line": 167,
+          "line": 168,
           "roleSummary": "经 internal/dispatch 旁路向在线会话 SSE 流实时推送过程步骤"
         }
       ]
@@ -1155,7 +1155,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "web-api",
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
-          "line": 167,
+          "line": 168,
           "roleSummary": "经 internal/dispatch 旁路向在线会话 SSE 流实时推送过程步骤"
         }
       ]
@@ -1234,7 +1234,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "web-api",
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
-          "line": 167,
+          "line": 168,
           "roleSummary": "经 internal/dispatch 旁路向在线会话 SSE 流实时推送过程步骤"
         }
       ]
@@ -1293,7 +1293,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "web-api",
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
-          "line": 167,
+          "line": 168,
           "roleSummary": "经 internal/dispatch 旁路向在线会话 SSE 流实时推送过程步骤"
         }
       ]
@@ -1332,7 +1332,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "pluginName": "web-api",
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
-          "line": 167,
+          "line": 168,
           "roleSummary": "经 internal/dispatch 旁路向在线会话 SSE 流实时推送过程步骤"
         }
       ]
@@ -1364,7 +1364,7 @@ export const SKELETON_SPINE_SNAPSHOT: SkeletonSpineSnapshotData = {
           "fileRelPath": "src/plugins/web-api/index.ts",
           "fileShortName": "index.ts",
           "eventName": "session/change",
-          "line": 195,
+          "line": 196,
           "prepend": false,
           "roleSummary": "向订阅前端的 SSE 流实时推送会话状态变化"
         }

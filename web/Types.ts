@@ -1,7 +1,4 @@
-/**
- * JimuBots 主聊天与控制台网页前端强类型契约：
- * 与服务端 /api/health、/api/bots、/api/message、/api/sessions/:id、/api/settings、/api/programs 对齐。
- */
+/** JimuBots 主聊天与控制台网页前端强类型契约（与服务端全量 REST / SSE 接口对齐）。 */
 
 /** 内置主题标识枚举（默认 dark）。 */
 export type BuiltinThemeId = 'dark' | 'claude-warm' | 'eyecare-green' | 'pure-white';
@@ -390,6 +387,7 @@ export interface ChatTurnDisplayItem {
   readonly attachments?: readonly ChatAttachment[];         /** 可选用户发送的图片或文件附件列表 */
   readonly errorNotice?: string;                            /** 失败或中止时的醒目错误摘要 */
   readonly statusBadge?: SessionState;                      /** 末尾回合状态标 */
+  readonly replyToText?: string;                            /** 可选本轮回复对应的用户原提问文本（#421） */
 }
 
 /** 单条脱敏结构化事件轨迹条目（与服务端 TraceEventItem 对齐）。 */
@@ -584,6 +582,7 @@ export interface SseSessionEventPayload {
   readonly reply: string;                           /** 当前回复或摘要文本 */
   readonly model?: string;                          /** 当前绑定模型标识 */
   readonly kind?: string;                           /** 会话类型（front / background） */
+  readonly relayMessageId?: number;                 /** 可选本次实时到达的外部 Relay 回执 ID */
   readonly relayPending?: RelayPendingMeta | null;  /** 可选外部 Relay AI 挂起元信息（null 表示已回信清除） */
   readonly updatedAt: number;                       /** 事件生成毫秒时间戳 */
 }

@@ -161,6 +161,11 @@ function createAntdSubpathPlugin(repoRoot: string): BunPlugin {
         ReplyAckDrawer: 'ReplyAckDrawer.tsx',
         BotsSidebar: 'BotsSidebar.tsx',
         BotSessionsTab: 'BotSessionsTab.tsx',
+        BotSelectionHelpers: 'BotSelectionHelpers.ts',
+        ChatTurnHelpers: 'ChatTurnHelpers.ts',
+        DesktopAttention: 'DesktopAttention.ts',
+        ReplyAutoAck: 'ReplyAutoAck.ts',
+        ReplyQuoteBar: 'ReplyQuoteBar.tsx',
       };
       const webAliasNames = Object.keys(webAliasFileMap).join('|');
       const webAliasRegex = new RegExp(`^@web/(?:${webAliasNames})$`, 'u');

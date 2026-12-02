@@ -1778,25 +1778,15 @@ function parseSseSessionPayload(rawValue: unknown): types.SseSessionEventPayload
     updatedAt = rawValue.updatedAt;
   }
 
-  let prevState: string | undefined;
-  if (typeof rawValue.prevState === 'string') {
-    prevState = rawValue.prevState;
-  }
-  let botId: string | undefined;
-  if (typeof rawValue.botId === 'string') {
-    botId = rawValue.botId;
-  }
-  let botName: string | undefined;
-  if (typeof rawValue.botName === 'string') {
-    botName = rawValue.botName;
-  }
-  let model: string | undefined;
-  if (typeof rawValue.model === 'string') {
-    model = rawValue.model;
-  }
-  let kind: string | undefined;
-  if (typeof rawValue.kind === 'string') {
-    kind = rawValue.kind;
+  /** 读取可选字符串字段。 */
+  const readStr = (val: unknown): string | undefined => {
+    if (typeof val === 'string') return val;
+
+    return undefined;
+  };
+  let relayMessageId: number | undefined;
+  if (typeof rawValue.relayMessageId === 'number' && Number.isInteger(rawValue.relayMessageId)) {
+    relayMessageId = rawValue.relayMessageId;
   }
   let relayPending: types.RelayPendingMeta | null | undefined;
   if (rawValue.relayPending === null) {
@@ -1810,18 +1800,19 @@ function parseSseSessionPayload(rawValue: unknown): types.SseSessionEventPayload
   }
 
   return {
-    sessionId: rawValue.sessionId,    /** 会话唯一 ID */
-    state: normalizedState,           /** 当前运行状态 */
-    status: normalizedState,          /** 状态兼容字段 */
-    prevState,                        /** 变更前旧状态 */
-    botId,                            /** 所属机器人 ID */
-    botName,                          /** 所属机器人显示名 */
-    steps,                            /** 累计推理步数 */
-    reply,                            /** 当前回复或摘要 */
-    model,                            /** 当前绑定模型 */
-    kind,                             /** 会话类型 */
-    relayPending,                     /** 外部 Relay AI 挂起元信息 */
-    updatedAt,                        /** 更新时间戳 */
+    sessionId: rawValue.sessionId,          /** 会话唯一 ID */
+    state: normalizedState,                 /** 当前运行状态 */
+    status: normalizedState,                /** 状态兼容字段 */
+    prevState: readStr(rawValue.prevState), /** 变更前旧状态 */
+    botId: readStr(rawValue.botId),         /** 所属机器人 ID */
+    botName: readStr(rawValue.botName),     /** 所属机器人显示名 */
+    steps,                                  /** 累计推理步数 */
+    reply,                                  /** 当前回复或摘要 */
+    model: readStr(rawValue.model),         /** 当前绑定模型 */
+    kind: readStr(rawValue.kind),           /** 会话类型 */
+    relayMessageId,                         /** 可选外部 Relay 实时回执 ID */
+    relayPending,                           /** 外部 Relay AI 挂起元信息 */
+    updatedAt,                              /** 更新时间戳 */
   };
 }
 

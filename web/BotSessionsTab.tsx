@@ -416,14 +416,21 @@ export function BotSessionsTab(props: BotSessionsTabProps): react.JSX.Element {
         </section>
       )}
 
-      {/* 2. 当前 Bot 前台会话区块 */}
+      {/* 2. 当前 Bot 前台会话区块（#422：移除与左栏/页签重复的 Bot 名标题，直入筛选与新建工具栏） */}
       <section className="jb-ctx-card jb-bot-sessions-card" aria-label="当前机器人会话列表">
         <div className="jb-ctx-card__head">
-          <span className="jb-ctx-card__title">
-            <antdIcons.HistoryOutlined />
-            <span>{props.botName} · 会话</span>
-            <span className="jb-ctx-count-pill">{String(props.frontSessions.length)}</span>
-          </span>
+          <div className="jb-bot-sessions-filter" style={{ flex: 1, minWidth: 0 }}>
+            <antd.Input
+              size="small"
+              allowClear
+              prefix={<antdIcons.FilterOutlined />}
+              value={filterText}
+              placeholder="筛选会话…"
+              aria-label="筛选当前机器人会话"
+              autoComplete="off"
+              onChange={(ev) => setFilterText(ev.target.value)}
+            />
+          </div>
           <span className="jb-bot-sessions-card__actions">
             <antd.Tooltip title="按 sessionId 定位会话">
               <antd.Button
@@ -480,21 +487,6 @@ export function BotSessionsTab(props: BotSessionsTabProps): react.JSX.Element {
             >
               定位
             </antd.Button>
-          </div>
-        )}
-
-        {props.frontSessions.length > 0 && (
-          <div className="jb-bot-sessions-filter">
-            <antd.Input
-              size="small"
-              allowClear
-              prefix={<antdIcons.FilterOutlined />}
-              value={filterText}
-              placeholder={`筛选 ${props.botName} 的会话…`}
-              aria-label="筛选当前机器人会话"
-              autoComplete="off"
-              onChange={(ev) => setFilterText(ev.target.value)}
-            />
           </div>
         )}
 

@@ -11117,3 +11117,110 @@ html[data-native-titlebar="true"] .ant-modal-wrap {
   max-width: 100%;
   text-align: left;
 }
+
+/* #414 输入框上方引用回复紧凑横幅 */
+.jb-reply-quote-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--jb-border);
+  background: var(--jb-bg-surface);
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--jb-text-secondary);
+}
+
+.jb-reply-quote-bar__accent {
+  width: 3px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--jb-accent, #1677ff);
+  flex: 0 0 3px;
+}
+
+.jb-reply-quote-bar__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jb-reply-quote-bar__text strong {
+  color: var(--jb-text-primary);
+  font-weight: 600;
+}
+
+.jb-reply-quote-bar__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--jb-text-muted);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.jb-reply-quote-bar__close:hover {
+  background: var(--jb-bg-surface-hover);
+  color: var(--jb-text-primary);
+}
+
+/* #421 飞书风格单行原问题静默引用条 */
+.jb-reply-origin-quote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 8px;
+  padding: 2px 6px 2px 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--jb-text-muted);
+  min-width: 0;
+}
+
+.jb-reply-origin-quote__bar {
+  width: 2.5px;
+  height: 13px;
+  border-radius: 2px;
+  background: var(--jb-border-strong, var(--jb-border));
+  flex: 0 0 2.5px;
+}
+
+.jb-reply-origin-quote__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* #414 用户气泡脚注轻量引用按钮 */
+.jb-turn__foot-quote-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--jb-text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.jb-turn__foot-quote-btn:hover {
+  opacity: 1;
+  background: var(--jb-bg-surface-hover);
+  color: var(--jb-text-primary);
+}

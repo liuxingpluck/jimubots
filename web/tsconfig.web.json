@@ -45,12 +45,20 @@
       "@web/ReplyAckDrawer": ["./ReplyAckDrawer.tsx"],
       "@web/BotsSidebar": ["./BotsSidebar.tsx"],
       "@web/BotSessionsTab": ["./BotSessionsTab.tsx"],
-      "@web/BotSelectionHelpers": ["./BotSelectionHelpers.ts"]
+      "@web/BotSelectionHelpers": ["./BotSelectionHelpers.ts"],
+      "@web/ChatTurnHelpers": ["./ChatTurnHelpers.ts"],
+      "@web/DesktopAttention": ["./DesktopAttention.ts"],
+      "@web/ReplyAutoAck": ["./ReplyAutoAck.ts"],
+      "@web/ReplyQuoteBar": ["./ReplyQuoteBar.tsx"]
     }
   },
   "include": [
     "./Main.tsx",
     "./BotSelectionHelpers.ts",
+    "./ChatTurnHelpers.ts",
+    "./DesktopAttention.ts",
+    "./ReplyAutoAck.ts",
+    "./ReplyQuoteBar.tsx",
     "./TitleBar.tsx",
     "./ResizableColumns.tsx",
     "./NativeShell.ts",

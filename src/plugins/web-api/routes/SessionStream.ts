@@ -6,6 +6,7 @@ import type { Session, SessionState } from '../../../Sessions.ts';
 import * as channelHelpers from '../../../utils/ChannelHelpers.ts';
 import * as security from '../../../utils/Security.ts';
 import type { QueueChange, QueueSettled } from '../../agent-core/SessionQueue.ts';
+import type { RelayMessageRecord } from '../../../types/Collab.ts';
 import * as accessHelpers from './AccessHelpers.ts';
 import * as parsers from './Parsers.ts';
 import * as sseStreamMod from './SseSessionStream.ts';
@@ -197,6 +198,45 @@ export class SseStreamHub {
   }
 
   /**
+   * 响应 `relay/message-replied`：立即向目标会话的全部活跃非收尾 SSE 流推送增量刷新帧（`#416`），
+   * 确保同会话并发多条 Relay 回信逐条毫秒级呈现在桌面/Web 界面，无需等待全部挂起回执结束或按 F5。
+   * @param repliedMessage 已回执的协同消息记录。
+   * @returns 至少向一条活跃 SSE 流成功广播时返回 true。
+   */
+  broadcastRelayReplied(repliedMessage: RelayMessageRecord): boolean {
+    const sid = (repliedMessage.sessionId ?? '').trim();
+    if (sid.length === 0) return false;
+
+    const streamSet = this.sseStreamsBySession.get(sid);
+    if (streamSet === undefined || streamSet.size === 0) return false;
+
+    const memSession = this.ctx.sessions.get(sid);
+    const snapshot = accessHelpers.buildSessionSnapshot({
+      sessionId: sid,
+      asyncRuns: this.asyncRuns,
+      memSession,
+    });
+    const replyText = repliedMessage.replyText ?? snapshot.sessionPayload.reply;
+    const payload: routeTypes.SseSessionEventPayload = {
+      ...snapshot.sessionPayload,
+      reply: replyText,
+      relayMessageId: repliedMessage.id,
+      updatedAt: Date.now(),
+    };
+
+    let delivered = false;
+    for (const stream of [...streamSet]) {
+      if (stream.isClosed() || stream.isFinalizing()) {
+        continue;
+      }
+      stream.schedulePump();
+      stream.sendSessionEvent(payload, false);
+      delivered = true;
+    }
+    return delivered;
+  }
+
+  /**
    * 响应 `session-queue/changed`：向目标会话的全部活跃 SSE 流推送 `event: queue` 实时排位与状态帧。
    * @param change 队列项状态变化载荷。
    */
@@ -355,7 +395,9 @@ export function registerSessionStreamRoute(deps: routeTypes.WebApiRouteDeps, hub
       storedSession,
     });
     const isRunningAsync = asyncRun !== undefined && asyncRun.activeCount > 0;
-    if (!isRunningAsync && routeTypes.TERMINAL_SESSION_STATES.has(snapshot.state)) {
+    const hasRelayPending =
+      snapshot.sessionPayload.relayPending !== undefined && snapshot.sessionPayload.relayPending !== null;
+    if (!isRunningAsync && !hasRelayPending && routeTypes.TERMINAL_SESSION_STATES.has(snapshot.state)) {
       await stream.flushAndFinalize(snapshot.sessionPayload, snapshot.donePayload);
       return;
     }

@@ -4,6 +4,7 @@
 //! 3. `window_mode: detachable` 独立多窗口（已开聚焦不重复开，复用零 C 盘 WebView2 缓存）；
 //! 4. `:30189` 热换版成功后自动同步原生窗口标题与刷新主窗口，退出时经 Windows Job Object 一次性清零整棵子进程树。
 
+pub mod attention;
 pub mod control_api;
 pub mod crash_log;
 pub mod job;
@@ -1609,6 +1610,7 @@ pub fn run(config: ShellConfig) {
             let app_for_shutdown = app.handle().clone();
             let app_for_open_window = app.handle().clone();
             let app_for_theme = app.handle().clone();
+            let app_for_attention = app.handle().clone();
 
             app.manage(ShellState {
                 config,
@@ -1641,6 +1643,7 @@ pub fn run(config: ShellConfig) {
                         graceful_exit_app(&app_for_shutdown);
                     }),
                     on_notify: Arc::new(dispatch_desktop_notification),
+                    on_attention: Arc::new(move || attention::request_main_window_attention(&app_for_attention).flashed),
                     on_open_window: Arc::new(move |payload| {
                         dispatch_native_open_sync(&app_for_open_window, payload)
                     }),

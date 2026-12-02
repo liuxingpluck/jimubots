@@ -12,10 +12,14 @@ import * as virtuoso from 'react-virtuoso';
 import * as botSessionsTab from '@web/BotSessionsTab';
 import * as botsSidebar from '@web/BotsSidebar';
 import * as causalArchView from '@web/CausalArchView';
+import * as chatTurnHelpers from '@web/ChatTurnHelpers';
 import * as contextPanel from '@web/ContextPanel';
+import * as desktopAttention from '@web/DesktopAttention';
 import * as interactiveGuide from '@web/InteractiveGuide';
 import * as peerNodeModal from '@web/PeerNodeModal';
 import * as replyAckDrawer from '@web/ReplyAckDrawer';
+import * as replyAutoAck from '@web/ReplyAutoAck';
+import * as replyQuoteBar from '@web/ReplyQuoteBar';
 import * as resizableColumns from '@web/ResizableColumns';
 import * as sharedUi from '@web/SharedUi';
 import * as skeletonSpineView from '@web/SkeletonSpineView';
@@ -418,258 +422,6 @@ function sleepWithAbort(delayMs: number, abortSignal?: AbortSignal): Promise<voi
       abortSignal.addEventListener('abort', onAbort, { once: true });
     }
   });
-}
-
-/**
- * 将持久化会话轨迹转换为按用户/助手回合分组的展示节点，并将工具调用与执行结果逐条配对。
- * @param transcript 原始会话消息轨迹。
- * @param sessionState 会话当前状态。
- * @param sessionReply 会话最终回复或错误摘要。
- * @returns 按回合组织好的 UI 展示数组。
- */
-function buildTurnDisplayItems(
-  transcript: readonly types.SessionMessage[],
-  sessionState: types.SessionState,
-  sessionReply: string,
-): types.ChatTurnDisplayItem[] {
-  const displayItems: types.ChatTurnDisplayItem[] = [];
-  let cursor = 0;
-
-  while (cursor < transcript.length) {
-    const currentMsg = transcript[cursor];
-    if (currentMsg === undefined) {
-      cursor += 1;
-      continue;
-    }
-
-    //M 用户消息独立成气泡展示节点。
-    if (currentMsg.role === 'user') {
-      displayItems.push({
-        id: `user-${String(cursor)}-${String(currentMsg.timestamp)}`,
-        role: 'user',
-        text: currentMsg.text,
-        preambles: [],
-        toolTraces: [],
-        timestamp: currentMsg.timestamp,
-        channel: currentMsg.channel,
-        from: currentMsg.from,
-        attachments: currentMsg.attachments,
-      });
-      cursor += 1;
-      continue;
-    }
-
-    //M 将下一条 user 消息之前的连续助手推理与 toolResult 归并为同一助手回合。
-    const turnStart = cursor;
-    while (cursor < transcript.length && transcript[cursor]?.role !== 'user') {
-      cursor += 1;
-    }
-    const turnSlice = transcript.slice(turnStart, cursor);
-    const isLastTurn = cursor === transcript.length;
-
-    const toolResultMap = new Map<string, { readonly text: string; readonly isError: boolean }>();
-    const assistantMessages: types.SessionMessage[] = [];
-    for (const sliceMsg of turnSlice) {
-      if (sliceMsg.role === 'toolResult' && sliceMsg.toolCallId !== undefined) {
-        toolResultMap.set(sliceMsg.toolCallId, {
-          text: sliceMsg.text,
-          isError: sliceMsg.isError === true,
-        });
-      }
-      if (sliceMsg.role === 'assistant') {
-        assistantMessages.push(sliceMsg);
-      }
-    }
-
-    const toolTraces: types.ChatToolTraceItem[] = [];
-    for (const assistantMsg of assistantMessages) {
-      for (const toolCall of assistantMsg.toolCalls ?? []) {
-        const matchedResult = toolResultMap.get(toolCall.id);
-        toolTraces.push({
-          callId: toolCall.id,
-          name: toolCall.name,
-          arguments: toolCall.arguments,
-          output: matchedResult?.text ?? '',
-          isError: matchedResult?.isError === true,
-          hasOutput: matchedResult !== undefined,
-        });
-      }
-    }
-
-    const preambles: string[] = [];
-    let finalReplyText = '';
-    const lastAssistant = assistantMessages[assistantMessages.length - 1];
-    for (let idx = 0; idx < assistantMessages.length; idx += 1) {
-      const msgEntry = assistantMessages[idx];
-      if (msgEntry === undefined) {
-        continue;
-      }
-      const isFinalStep = idx === assistantMessages.length - 1;
-      const lastSliceMsg = turnSlice[turnSlice.length - 1];
-      const endedAfterToolResult = lastSliceMsg?.role === 'toolResult';
-
-      if (isFinalStep && !endedAfterToolResult) {
-        finalReplyText = msgEntry.text;
-        continue;
-      }
-      if (msgEntry.text.trim().length > 0) {
-        preambles.push(msgEntry.text);
-      }
-    }
-
-    let errorNotice: string | undefined;
-    let statusBadge: types.SessionState | undefined;
-    if (isLastTurn && (sessionState === 'failed' || sessionState === 'stopped')) {
-      statusBadge = sessionState;
-      if (sessionReply.trim().length > 0 && sessionReply.trim() !== finalReplyText.trim()) {
-        errorNotice = sessionReply;
-      }
-    }
-
-    const displayTimestamp = lastAssistant?.timestamp ?? turnSlice[turnSlice.length - 1]?.timestamp ?? Date.now();
-    displayItems.push({
-      id: `assistant-${String(turnStart)}-${String(displayTimestamp)}`,
-      role: 'assistant',
-      text: finalReplyText,
-      preambles,
-      toolTraces,
-      timestamp: displayTimestamp,
-      channel: lastAssistant?.channel,
-      from: lastAssistant?.from,
-      errorNotice,
-      statusBadge,
-    });
-  }
-
-  //G 若请求在尚未产生助手消息前即失败/中止（轨迹末尾仍是 user），补一张尾部错误卡片确保用户可见原因。
-  const lastTranscriptMsg = transcript[transcript.length - 1];
-  if (
-    lastTranscriptMsg?.role === 'user'
-    && (sessionState === 'failed' || sessionState === 'stopped')
-    && sessionReply.trim().length > 0
-  ) {
-    displayItems.push({
-      id: `assistant-tail-error-${String(lastTranscriptMsg.timestamp)}`,
-      role: 'assistant',
-      text: '',
-      preambles: [],
-      toolTraces: [],
-      timestamp: lastTranscriptMsg.timestamp,
-      errorNotice: sessionReply,
-      statusBadge: sessionState,
-    });
-  }
-
-  return displayItems;
-}
-
-/** 统一应答方身份展示模型（区分内部 Bot 与外部 Relay 协同 AI）。 */
-interface ResponderIdentity {
-  readonly kind: 'internal' | 'relay';    /** 应答方类型 */
-  readonly label: string;                 /** 统一对外展示标签（外部 AI 统一为「外部 AI · X」） */
-  readonly workerName?: string;           /** 外部 AI 展示名 */
-}
-
-/**
- * 解析当前头部或单条助手气泡的统一应答方身份，确保外部 Relay 回信与内部 Bot 回复视觉清晰可辨。
- * @param input 应答方推断上下文（优先消费单条消息 from/channel 与待阅 ackRef，其次回落会话接管态）。
- * @returns 归一化后的应答方身份对象。
- */
-function resolveResponderIdentity(input: {
-  readonly botName: string;
-  readonly exclusiveHelper?: types.BotExclusiveHelperInfo;
-  readonly relayPending?: types.RelayPendingMeta;
-  readonly ackRef?: types.SessionReplyAckRef;
-  readonly turnFrom?: string;
-  readonly turnChannel?: string;
-  readonly allowSessionFallback?: boolean;
-}): ResponderIdentity {
-  const rawFrom = (input.turnFrom ?? '').trim();
-  if (rawFrom.toLowerCase().startsWith('peer-owner:')) {
-    const ownerTag = rawFrom.slice('peer-owner:'.length).trim() || '主机负责人';
-    return {
-      kind: 'relay',
-      label: `远程主机 · ${ownerTag}`,
-      workerName: ownerTag,
-    };
-  }
-  if (rawFrom.toLowerCase().startsWith('peer-remote:')) {
-    const remoteTag = rawFrom.slice('peer-remote:'.length).trim() || input.botName;
-    return {
-      kind: 'relay',
-      label: `远程助手 · ${remoteTag}`,
-      workerName: remoteTag,
-    };
-  }
-  if (rawFrom.toLowerCase().startsWith('relay:')) {
-    const rawWorkerId = rawFrom.slice('relay:'.length).trim();
-    let workerTag = rawWorkerId;
-    if (workerTag.length > 0 && input.exclusiveHelper?.workerId === workerTag) {
-      workerTag = input.exclusiveHelper.displayName.trim() || workerTag;
-    }
-    if (workerTag.length > 0 && input.relayPending?.workerId === workerTag) {
-      workerTag = input.relayPending.displayName.trim() || workerTag;
-    }
-    if (workerTag.length === 0) {
-      workerTag = input.relayPending?.displayName || input.exclusiveHelper?.displayName || '协同节点';
-    }
-    return {
-      kind: 'relay',
-      label: `外部 AI · ${workerTag}`,
-      workerName: workerTag,
-    };
-  }
-  if ((input.turnChannel ?? '').trim().toLowerCase() === 'relay') {
-    const workerTag =
-      input.relayPending?.displayName
-      ?? input.exclusiveHelper?.displayName
-      ?? input.botName;
-    return {
-      kind: 'relay',
-      label: `外部 AI · ${workerTag}`,
-      workerName: workerTag,
-    };
-  }
-  if (input.ackRef !== undefined) {
-    if (input.ackRef.isExternalRelay) {
-      const cleanedSource = input.ackRef.sourceLabel
-        .replace(/\s*·\s*外部\s*AI\s*$/iu, '')
-        .replace(/^外部\s*AI\s*·\s*/iu, '')
-        .trim();
-      const workerTag = cleanedSource || input.exclusiveHelper?.displayName || '协同节点';
-      return {
-        kind: 'relay',
-        label: `外部 AI · ${workerTag}`,
-        workerName: workerTag,
-      };
-    }
-    return {
-      kind: 'internal',
-      label: input.botName,
-    };
-  }
-  if (input.allowSessionFallback !== false) {
-    if (input.relayPending !== undefined) {
-      const workerTag = input.relayPending.displayName.trim() || input.relayPending.workerId;
-      return {
-        kind: 'relay',
-        label: `外部 AI · ${workerTag}`,
-        workerName: workerTag,
-      };
-    }
-    if (input.exclusiveHelper !== undefined) {
-      const workerTag = input.exclusiveHelper.displayName.trim() || input.exclusiveHelper.workerId;
-      return {
-        kind: 'relay',
-        label: `外部 AI · ${workerTag}`,
-        workerName: workerTag,
-      };
-    }
-  }
-  return {
-    kind: 'internal',
-    label: input.botName,
-  };
 }
 
 /** 单张可折叠工具调用轨迹卡片属性。 */
@@ -4078,7 +3830,26 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
 
   //M 3. 底部 Tiptap 输入框句柄、模型覆盖选择、乐观连发气泡队列、消息流虚拟列表控制与抽屉/弹窗开关状态。
   const tiptapComposerRef = react.useRef<tiptapComposer.TiptapComposerHandle | null>(null);
+  const [quotedMessage, setQuotedMessage] = react.useState<replyQuoteBar.QuotedMessageRef | null>(null);
+  const attentionCtrlRef = react.useRef<desktopAttention.DesktopAttentionController | null>(null);
+  const autoAckCtrlRef = react.useRef<replyAutoAck.ReplyAutoAckController | null>(null);
+  const refreshUnackedRepliesRef = react.useRef<
+    (opts?: { readonly silent?: boolean; readonly sessionId?: string }) => Promise<void>
+  >(async () => undefined);
   const [selectedModel, setSelectedModel] = react.useState<string>('');
+
+  /** 选中一条历史消息作为引用回复对象并立即聚焦底部输入框（#414）。 */
+  const handleQuoteMessage = react.useCallback((target: replyQuoteBar.QuotedMessageRef): void => {
+    const cleanedPreview = replyQuoteBar.extractQuotePreview(target.preview);
+    if (cleanedPreview.length === 0) return;
+
+    setQuotedMessage({
+      id: target.id,
+      senderLabel: target.senderLabel,
+      preview: cleanedPreview,
+    });
+    tiptapComposerRef.current?.focus();
+  }, []);
   const [submittingPostCount, setSubmittingPostCount] = react.useState<number>(0);
   const [pendingUserMessages, setPendingUserMessages] = react.useState<readonly PendingUserMessageItem[]>([]);
   const pendingUserMessagesRef = react.useRef<readonly PendingUserMessageItem[]>([]);
@@ -4377,17 +4148,49 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     }
   }, []);
 
-  //M 同步页面标题（独立工作台固定标题，主控台动态拼接后端版本号）。
+  //M 初始化桌面端新回复标题闪烁/任务栏提醒控制器（#413）与待阅自动已读控制器（#417）。
+  react.useEffect(() => {
+    const attentionCtrl = desktopAttention.createDesktopAttentionController({
+      getAuthToken: api.getSavedAuthToken,
+    });
+    const autoAckCtrl = replyAutoAck.createReplyAutoAckController({
+      isWindowActive: () => !attentionCtrl.isBackgrounded(),
+      onAckSession: async (targetSid) => {
+        await api.ackAllReplies({ sessionId: targetSid });
+        await refreshUnackedRepliesRef.current({ silent: true, sessionId: activeSessionIdRef.current });
+      },
+    });
+    attentionCtrlRef.current = attentionCtrl;
+    autoAckCtrlRef.current = autoAckCtrl;
+    return () => {
+      attentionCtrl.dispose();
+      autoAckCtrl.dispose();
+      attentionCtrlRef.current = null;
+      autoAckCtrlRef.current = null;
+    };
+  }, []);
+
+  //M 同步页面标题（独立工作台固定标题，主控台动态拼接后端版本号），配合 #413 闪烁控制器保留真实原标题。
   react.useEffect(() => {
     if (typeof document === 'undefined') return;
 
     if (standaloneWorkbench) {
-      document.title = 'JimuBots · 工作清单总控台';
+      const nextTitle = 'JimuBots · 工作清单总控台';
+      if (attentionCtrlRef.current !== null) {
+        attentionCtrlRef.current.setBaseTitle(nextTitle);
+        return;
+      }
+      document.title = nextTitle;
       return;
     }
     if (healthStatus !== undefined && healthStatus.version.trim().length > 0) {
       const cleanVersion = healthStatus.version.trim().replace(/^v/iu, '');
-      document.title = `JimuBots v${cleanVersion} · 智能对话控制台`;
+      const nextTitle = `JimuBots v${cleanVersion} · 智能对话控制台`;
+      if (attentionCtrlRef.current !== null) {
+        attentionCtrlRef.current.setBaseTitle(nextTitle);
+        return;
+      }
+      document.title = nextTitle;
     }
   }, [healthStatus, standaloneWorkbench]);
 
@@ -5313,6 +5116,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       }
       const originId = sessionRecord.originSessionId ?? '';
       const recordBotId = sessionRecord.botId.trim();
+      const prevSameSession = activeSessionIdRef.current === sessionRecord.id;
+      const prevAssistantCount = activeTranscriptRef.current.filter((entry) => entry.role === 'assistant').length;
+      const nextAssistantCount = sessionRecord.transcript.filter((entry) => entry.role === 'assistant').length;
+      const hasNewAssistantReply = prevSameSession && nextAssistantCount > prevAssistantCount;
 
       activeSessionIdRef.current = sessionRecord.id;
       activeSessionBotIdRef.current = recordBotId || undefined;
@@ -5391,6 +5198,13 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         originSessionId: originId,
         updatedAt: sessionRecord.updatedAt,
       });
+
+      if (hasNewAssistantReply) {
+        attentionCtrlRef.current?.notifyReplyArrived();
+        if (replyAckEnabledRef.current) {
+          void refreshUnackedRepliesRef.current({ silent: true, sessionId: sessionRecord.id });
+        }
+      }
     },
     [upsertLocalSession],
   );
@@ -5430,7 +5244,13 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           .then((freshSession) => {
             if (activeSessionIdRef.current !== targetSessionId) return;
 
+            const prevLen = activeTranscriptRef.current.length;
             applyStoredSessionRecord(freshSession, undefined, false);
+            if (freshSession.transcript.length > prevLen && (atBottomRef.current || prevLen === 0)) {
+              window.requestAnimationFrame(() => {
+                chatVirtuosoRef.current?.scrollToIndex({ index: 'LAST', align: 'end', behavior: 'smooth' });
+              });
+            }
           })
           .catch(() => {
             //G 忽略瞬时拉取波动，由 SSE 或 2.5 秒静默同步兜底。
@@ -5487,8 +5307,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         hasActivePendingForTarget
         || sessionPayload.steps > 0
         || sessionPayload.relayPending !== undefined
+        || sessionPayload.relayMessageId !== undefined
+        || sessionPayload.reply.length > 0
       ) {
-        scheduleQuickSessionSync(targetSessionId, 120);
+        scheduleQuickSessionSync(targetSessionId, 80);
       }
     },
     [scheduleQuickSessionSync],
@@ -5660,6 +5482,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     highestTraceSeqRef.current = 0;
     atBottomRef.current = true;
     setShowScrollToBottom(false);
+    setQuotedMessage(null);
     setChatListInstanceKey((prevKey) => prevKey + 1);
     setActiveSessionId(undefined);
     setActiveSessionBotId(undefined);
@@ -5706,17 +5529,18 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       options?: { readonly syncBotSelection?: boolean; readonly switchingSession?: boolean },
     ): void => {
       if (options?.switchingSession !== false) {
+        setQuotedMessage(null);
         setChatListInstanceKey((prevKey) => prevKey + 1);
       }
       applyStoredSessionRecord(sessionRecord, undefined, options?.syncBotSelection !== false);
 
-      //G I7 治理：仅本地运行中且无外部 AI 挂起的会话才挂接长期 SSE；relay 会话交由 2.5 秒静默同步。
-      if (sessionRecord.state === 'running') {
-        const hasRelayPending = api.parseRelayPendingMeta(sessionRecord.meta?.relayPending) !== undefined;
+      //M #416：本地运行中或存在外部 AI Relay 挂起的会话一律接入 SSE，确保每条并发 Relay 回信毫秒级呈现。
+      const hasRelayPending = api.parseRelayPendingMeta(sessionRecord.meta?.relayPending) !== undefined;
+      if (sessionRecord.state === 'running' || hasRelayPending) {
         if (!hasRelayPending) {
           setActiveLiveStep('后台运行中，正在接收实时事件…');
-          ensureSessionSseWatcher(sessionRecord.id, 0);
         }
+        ensureSessionSseWatcher(sessionRecord.id, 0);
       }
     },
     [applyStoredSessionRecord, ensureSessionSseWatcher],
@@ -6018,7 +5842,10 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
           (item) => item.sessionId === currentSid && item.status !== 'failed',
         );
         if (currentSid === undefined) return;
-        if (sseAbortRef.current !== null && !hasPendingOptimistic) return;
+
+        if (sseAbortRef.current !== null && !hasPendingOptimistic && activeRelayPendingRef.current === undefined) {
+          return;
+        }
 
         const prevSnap = activeSessionSnapshotRef.current;
         const matchedServerItem = serverRes.sessions.find((item) => item.id === currentSid);
@@ -6442,10 +6269,8 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
         });
 
         if (activeSessionIdRef.current === acceptedSessionId) {
-          //G I7 治理：外部 AI 派发不再挂接长期 SSE（避免 5 次重连误报中断），由快速补拉与 2.5 秒静默同步接手。
-          if (!bubble.isRelayBoundTurn) {
-            ensureSessionSseWatcher(acceptedSessionId, bubble.initialAfterSeq);
-          }
+          //M #416：无论内部 Bot 还是外部 Relay 派发，均复用单条 SSE 实时监听并发回信帧（外部 AI 仍免弹重连告警）。
+          ensureSessionSseWatcher(acceptedSessionId, bubble.initialAfterSeq);
           if (bubble.isRelayBoundTurn) {
             scheduleQuickSessionSync(acceptedSessionId, 100);
           }
@@ -6628,8 +6453,16 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     pendingMsgSeqRef.current += 1;
     const nowTimestamp = Date.now();
     const localBubbleId = `opt_${String(nowTimestamp)}_${String(pendingMsgSeqRef.current)}`;
+    let outgoingText = cleanedDraft;
+    if (quotedMessage !== null) {
+      const quotePrefix = replyQuoteBar.buildQuotedMessagePrefix(quotedMessage);
+      outgoingText = `${quotePrefix}${cleanedDraft}`;
+      setQuotedMessage(null);
+    }
+    autoAckCtrlRef.current?.ackSessionOnSend(targetSessionId, replyAckEnabledRef.current);
+
     const messagePayload: types.SendMessagePayload = {
-      text: cleanedDraft,
+      text: outgoingText,
       bot: targetBotArg,
       from: 'web-ui',
       workspace: targetWorkspace,
@@ -6654,7 +6487,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     const optimisticBubble: PendingUserMessageItem = {
       localId: localBubbleId,
       sessionId: targetSessionId,
-      text: cleanedDraft,
+      text: outgoingText,
       attachments: attachmentsPayload,
       createdAt: nowTimestamp,
       accepted: false,
@@ -7516,6 +7349,34 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     });
   }, [authChecked, authRequired, refreshApprovalSettings, refreshReplyAckSettings, refreshUnackedReplies]);
 
+  refreshUnackedRepliesRef.current = refreshUnackedReplies;
+
+  //M #417：窗口可见且聚焦、用户正停留在当前会话底部时，经 ~1.2 秒温和防抖自动将当前会话未读回复标为已读。
+  const activeSessionUnreadCount = react.useMemo(() => {
+    if (activeSessionId === undefined) return 0;
+
+    return activeSessionReplyAcks.filter((ref) => !ref.acked).length;
+  }, [activeSessionId, activeSessionReplyAcks]);
+
+  react.useEffect(() => {
+    const syncActiveViewAutoAck = (): void => {
+      autoAckCtrlRef.current?.scheduleActiveViewAck({
+        sessionId: activeSessionId ?? '',
+        enabled: replyAckEnabled && activeMode === 'bots',
+        atBottom: !showScrollToBottom && atBottomRef.current,
+        unreadCount: activeSessionUnreadCount,
+      });
+    };
+    syncActiveViewAutoAck();
+    window.addEventListener('focus', syncActiveViewAutoAck);
+    document.addEventListener('visibilitychange', syncActiveViewAutoAck);
+    return () => {
+      autoAckCtrlRef.current?.cancel();
+      window.removeEventListener('focus', syncActiveViewAutoAck);
+      document.removeEventListener('visibilitychange', syncActiveViewAutoAck);
+    };
+  }, [activeMode, activeSessionId, activeSessionUnreadCount, replyAckEnabled, showScrollToBottom]);
+
   //M 仅在开启「待阅回复」模式时，随会话切换/消息轨迹更新刷新已读映射，并每 12 秒轻轮询捕获外部 Relay 新回信。
   react.useEffect(() => {
     if (!authChecked || authRequired || !replyAckEnabled) return;
@@ -7558,7 +7419,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   }, [settingsData, botList]);
 
   const turnDisplayItems = react.useMemo(() => {
-    return buildTurnDisplayItems(activeTranscript, activeSessionState, activeReply);
+    return chatTurnHelpers.buildTurnDisplayItems(activeTranscript, activeSessionState, activeReply);
   }, [activeTranscript, activeSessionState, activeReply]);
 
   const assistantReplyAckMap = react.useMemo(() => {
@@ -7842,7 +7703,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
     return recentSessions.find((entry) => entry.id === activeSessionId);
   }, [activeSessionId, recentSessions]);
   const headerSessionTitle = activeSessionSummary?.title ?? '新对话';
-  const headerResponder = resolveResponderIdentity({
+  const headerResponder = chatTurnHelpers.resolveResponderIdentity({
     botName: displayBotName,
     exclusiveHelper: activeExclusiveHelper,
     relayPending: activeRelayPending,
@@ -8758,7 +8619,12 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                         activeRelayPending?.displayName || activeRelayPending?.workerId || '外部 AI';
                       const relayChipTime = activeRelayPending?.forwardedAt ?? turnItem.timestamp;
                       const showRelayChip = streamItem.showRelayDispatchChip && activeRelayPending !== undefined;
-                      const showFootRow = !isFeishuMsg || showRelayChip;
+                      let userSenderLabel = '你';
+                      if (isFeishuMsg) {
+                        userSenderLabel = '飞书用户';
+                      }
+                      const canQuoteUser = activeSessionKind !== 'background' && turnItem.text.trim().length > 0;
+                      const showFootRow = !isFeishuMsg || showRelayChip || canQuoteUser;
                       return (
                         <div className="jb-turn-vrow">
                           <div className="jb-turn-vrow__inner">
@@ -8774,16 +8640,35 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                                   </span>
                                 </div>
                               )}
-                              <div className="jb-user-bubble">
-                                <TurnMessageMediaBlock
-                                  mediaItems={parsedUserMedia.mediaItems}
-                                  fallbackFiles={parsedUserMedia.fallbackFiles}
-                                  onPreviewImage={setLightboxImage}
-                                />
-                                {parsedUserMedia.cleanedText.length > 0 && (
-                                  <sharedUi.MarkdownContent markdownText={parsedUserMedia.cleanedText} />
-                                )}
-                              </div>
+                              <replyQuoteBar.MessageContextMenuWrapper
+                                canQuote={canQuoteUser}
+                                canCopy={turnItem.text.length > 0}
+                                onQuote={() =>
+                                  handleQuoteMessage({
+                                    id: turnItem.id,
+                                    senderLabel: userSenderLabel,
+                                    preview: turnItem.text,
+                                  })
+                                }
+                                onCopy={() => {
+                                  void sharedUi.copyTextSafe(turnItem.text).then((ok) => {
+                                    if (ok) {
+                                      void message.success('消息已复制');
+                                    }
+                                  });
+                                }}
+                              >
+                                <div className="jb-user-bubble">
+                                  <TurnMessageMediaBlock
+                                    mediaItems={parsedUserMedia.mediaItems}
+                                    fallbackFiles={parsedUserMedia.fallbackFiles}
+                                    onPreviewImage={setLightboxImage}
+                                  />
+                                  {parsedUserMedia.cleanedText.length > 0 && (
+                                    <sharedUi.MarkdownContent markdownText={parsedUserMedia.cleanedText} />
+                                  )}
+                                </div>
+                              </replyQuoteBar.MessageContextMenuWrapper>
                               {showFootRow && (
                                 <div className="jb-turn__foot">
                                   {!isFeishuMsg && (
@@ -8791,6 +8676,23 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                                       <span>你</span>
                                       <span>{sharedUi.formatClockTime(turnItem.timestamp)}</span>
                                     </>
+                                  )}
+                                  {canQuoteUser && (
+                                    <button
+                                      type="button"
+                                      className="jb-turn__foot-quote-btn"
+                                      aria-label="引用回复该条消息"
+                                      onClick={() =>
+                                        handleQuoteMessage({
+                                          id: turnItem.id,
+                                          senderLabel: userSenderLabel,
+                                          preview: turnItem.text,
+                                        })
+                                      }
+                                    >
+                                      <antdIcons.RollbackOutlined />
+                                      <span>引用</span>
+                                    </button>
                                   )}
                                   {streamItem.showRelayDispatchChip && activeRelayPending !== undefined && (
                                     <span
@@ -8814,7 +8716,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                     const hasTraces = turnItem.toolTraces.length > 0;
                     const splitReply = splitAssistantDebugAppendix(turnItem.text);
                     const matchedAckRef = assistantReplyAckMap.get(turnItem.id);
-                    const turnResponder = resolveResponderIdentity({
+                    const turnResponder = chatTurnHelpers.resolveResponderIdentity({
                       botName: displayBotName,
                       exclusiveHelper: activeExclusiveHelper,
                       relayPending: activeRelayPending,
@@ -8824,6 +8726,9 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                       allowSessionFallback: false,
                     });
                     const isFlashingTurn = flashingTurnId === turnItem.id;
+                    const canQuoteAssistant =
+                      activeSessionKind !== 'background' && splitReply.mainMarkdown.trim().length > 0;
+                    const originQuestionText = matchedAckRef?.questionText || turnItem.replyToText;
                     const parsedReplyMedia = api.parseMessageInlineMedia({
                       text: splitReply.mainMarkdown,
                       attachments: turnItem.attachments,
@@ -8838,143 +8743,181 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
                       <div className={assistantRowClass} data-flash={isFlashingTurn}>
                         <div className="jb-turn-vrow__inner">
                           <div className="jb-turn jb-turn--assistant">
-                            <div className="jb-assistant-card">
-                              <div className="jb-assistant-card__head">
-                                <span className="jb-assistant-card__who">
-                                  {turnResponder.kind === 'relay' && (
-                                    <span className="jb-who-chip jb-who-chip--relay" title={turnResponder.label}>
-                                      <antdIcons.ApiOutlined />
-                                      <span>{turnResponder.label}</span>
-                                    </span>
-                                  )}
-                                  {turnResponder.kind === 'internal' && (
-                                    <>
-                                      <span className="jb-bot-avatar jb-bot-avatar--xs" aria-hidden="true">
-                                        {activeBotAvatar}
+                            <replyQuoteBar.MessageContextMenuWrapper
+                              canQuote={canQuoteAssistant}
+                              canCopy={turnItem.text.length > 0}
+                              onQuote={() =>
+                                handleQuoteMessage({
+                                  id: turnItem.id,
+                                  senderLabel: turnResponder.label,
+                                  preview: splitReply.mainMarkdown,
+                                })
+                              }
+                              onCopy={() => {
+                                void sharedUi.copyTextSafe(turnItem.text).then((ok) => {
+                                  if (ok) {
+                                    void message.success('回复已复制');
+                                  }
+                                });
+                              }}
+                            >
+                              <div className="jb-assistant-card">
+                                <div className="jb-assistant-card__head">
+                                  <span className="jb-assistant-card__who">
+                                    {turnResponder.kind === 'relay' && (
+                                      <span className="jb-who-chip jb-who-chip--relay" title={turnResponder.label}>
+                                        <antdIcons.ApiOutlined />
+                                        <span>{turnResponder.label}</span>
                                       </span>
-                                      <span>{displayBotName}</span>
-                                    </>
-                                  )}
-                                  {hasTraces && (
-                                    <antd.Tag color="blue" style={{ marginInlineEnd: 0 }}>
-                                      工具调用 ×{String(turnItem.toolTraces.length)}
-                                    </antd.Tag>
-                                  )}
-                                  {turnItem.statusBadge === 'failed' && (
-                                    <antd.Tag color="error" style={{ marginInlineEnd: 0 }}>
-                                      异常终止
-                                    </antd.Tag>
-                                  )}
-                                  {turnItem.statusBadge === 'stopped' && (
-                                    <antd.Tag color="warning" style={{ marginInlineEnd: 0 }}>
-                                      已拦截停止
-                                    </antd.Tag>
-                                  )}
-                                </span>
+                                    )}
+                                    {turnResponder.kind === 'internal' && (
+                                      <>
+                                        <span className="jb-bot-avatar jb-bot-avatar--xs" aria-hidden="true">
+                                          {activeBotAvatar}
+                                        </span>
+                                        <span>{displayBotName}</span>
+                                      </>
+                                    )}
+                                    {hasTraces && (
+                                      <antd.Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                                        工具调用 ×{String(turnItem.toolTraces.length)}
+                                      </antd.Tag>
+                                    )}
+                                    {turnItem.statusBadge === 'failed' && (
+                                      <antd.Tag color="error" style={{ marginInlineEnd: 0 }}>
+                                        异常终止
+                                      </antd.Tag>
+                                    )}
+                                    {turnItem.statusBadge === 'stopped' && (
+                                      <antd.Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                                        已拦截停止
+                                      </antd.Tag>
+                                    )}
+                                  </span>
 
-                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                                  {replyAckEnabled && matchedAckRef !== undefined && !matchedAckRef.acked && (
-                                    <button
-                                      type="button"
-                                      className="jb-reply-ack-chip jb-reply-ack-chip--unread"
-                                      disabled={ackingMessageId === matchedAckRef.messageId}
-                                      aria-label="确认该条回复已读"
-                                      onClick={() =>
-                                        void handleAckSingleReply(
-                                          matchedAckRef.messageId,
-                                          true,
-                                          matchedAckRef.sessionId,
-                                        )
-                                      }
-                                    >
-                                      <span>未读 · ✓ 确认已读</span>
-                                    </button>
-                                  )}
-                                  {replyAckEnabled && matchedAckRef !== undefined && matchedAckRef.acked && (
-                                    <antd.Tooltip title="已确认已读（点击可撤销回未读）">
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                    {replyAckEnabled && matchedAckRef !== undefined && !matchedAckRef.acked && (
                                       <button
                                         type="button"
-                                        className="jb-reply-ack-chip jb-reply-ack-chip--read"
+                                        className="jb-reply-ack-chip jb-reply-ack-chip--unread"
                                         disabled={ackingMessageId === matchedAckRef.messageId}
-                                        aria-label="撤销该条回复已读标记"
+                                        aria-label="确认该条回复已读"
                                         onClick={() =>
                                           void handleAckSingleReply(
                                             matchedAckRef.messageId,
-                                            false,
+                                            true,
                                             matchedAckRef.sessionId,
                                           )
                                         }
                                       >
-                                        <span>✓ 已读</span>
+                                        <span>未读 · ✓ 确认已读</span>
                                       </button>
-                                    </antd.Tooltip>
-                                  )}
-                                  <span style={{ fontSize: 11, color: 'var(--jb-text-muted)' }}>
-                                    {sharedUi.formatClockTime(turnItem.timestamp)}
+                                    )}
+                                    {replyAckEnabled && matchedAckRef !== undefined && matchedAckRef.acked && (
+                                      <antd.Tooltip title="已确认已读（点击可撤销回未读）">
+                                        <button
+                                          type="button"
+                                          className="jb-reply-ack-chip jb-reply-ack-chip--read"
+                                          disabled={ackingMessageId === matchedAckRef.messageId}
+                                          aria-label="撤销该条回复已读标记"
+                                          onClick={() =>
+                                            void handleAckSingleReply(
+                                              matchedAckRef.messageId,
+                                              false,
+                                              matchedAckRef.sessionId,
+                                            )
+                                          }
+                                        >
+                                          <span>✓ 已读</span>
+                                        </button>
+                                      </antd.Tooltip>
+                                    )}
+                                    <span style={{ fontSize: 11, color: 'var(--jb-text-muted)' }}>
+                                      {sharedUi.formatClockTime(turnItem.timestamp)}
+                                    </span>
+                                    {canQuoteAssistant && (
+                                      <antd.Tooltip title="引用回复">
+                                        <antd.Button
+                                          size="small"
+                                          type="text"
+                                          icon={<antdIcons.RollbackOutlined />}
+                                          aria-label="引用回复该条助手消息"
+                                          onClick={() =>
+                                            handleQuoteMessage({
+                                              id: turnItem.id,
+                                              senderLabel: turnResponder.label,
+                                              preview: splitReply.mainMarkdown,
+                                            })
+                                          }
+                                        />
+                                      </antd.Tooltip>
+                                    )}
+                                    {turnItem.text.length > 0 && (
+                                      <antd.Tooltip title="复制回复全文">
+                                        <antd.Button
+                                          size="small"
+                                          type="text"
+                                          icon={<antdIcons.CopyOutlined />}
+                                          aria-label="复制助手回复"
+                                          onClick={() => {
+                                            void sharedUi.copyTextSafe(turnItem.text).then((ok) => {
+                                              if (ok) {
+                                                void message.success('回复已复制');
+                                              }
+                                            });
+                                          }}
+                                        />
+                                      </antd.Tooltip>
+                                    )}
                                   </span>
-                                  {turnItem.text.length > 0 && (
-                                    <antd.Tooltip title="复制回复全文">
-                                      <antd.Button
-                                        size="small"
-                                        type="text"
-                                        icon={<antdIcons.CopyOutlined />}
-                                        aria-label="复制助手回复"
-                                        onClick={() => {
-                                          void sharedUi.copyTextSafe(turnItem.text).then((ok) => {
-                                            if (ok) {
-                                              void message.success('回复已复制');
-                                            }
-                                          });
-                                        }}
+                                </div>
+
+                                <replyQuoteBar.ReplyOriginQuoteLine text={originQuestionText} />
+
+                                {turnItem.preambles.map((preambleText, preambleIdx) => (
+                                  <div
+                                    key={`${turnItem.id}-pre-${String(preambleIdx)}`}
+                                    className="jb-assistant-preamble"
+                                  >
+                                    <sharedUi.MarkdownContent markdownText={preambleText} />
+                                  </div>
+                                ))}
+
+                                {hasTraces && (
+                                  <div className="jb-traces-wrap" aria-label="工具调用轨迹">
+                                    {turnItem.toolTraces.map((traceEntry, traceIdx) => (
+                                      <ToolTraceCard
+                                        key={`${traceEntry.callId}-${String(traceIdx)}`}
+                                        traceItem={traceEntry}
+                                        defaultExpanded={traceEntry.isError || turnItem.toolTraces.length <= 2}
                                       />
-                                    </antd.Tooltip>
-                                  )}
-                                </span>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {parsedReplyMedia.cleanedText.length > 0 && (
+                                  <sharedUi.MarkdownContent markdownText={parsedReplyMedia.cleanedText} />
+                                )}
+
+                                <TurnMessageMediaBlock
+                                  mediaItems={parsedReplyMedia.mediaItems}
+                                  fallbackFiles={parsedReplyMedia.fallbackFiles}
+                                  onPreviewImage={setLightboxImage}
+                                />
+
+                                {splitReply.debugAppendix.length > 0 && (
+                                  <DebugTraceAppendixBlock content={splitReply.debugAppendix} />
+                                )}
+
+                                {turnItem.errorNotice !== undefined && turnItem.statusBadge === 'stopped' && (
+                                  <antd.Alert type="warning" showIcon message={turnItem.errorNotice} />
+                                )}
+
+                                {turnItem.errorNotice !== undefined && turnItem.statusBadge !== 'stopped' && (
+                                  <antd.Alert type="error" showIcon message={turnItem.errorNotice} />
+                                )}
                               </div>
-
-                              {turnItem.preambles.map((preambleText, preambleIdx) => (
-                                <div
-                                  key={`${turnItem.id}-pre-${String(preambleIdx)}`}
-                                  className="jb-assistant-preamble"
-                                >
-                                  <sharedUi.MarkdownContent markdownText={preambleText} />
-                                </div>
-                              ))}
-
-                              {hasTraces && (
-                                <div className="jb-traces-wrap" aria-label="工具调用轨迹">
-                                  {turnItem.toolTraces.map((traceEntry, traceIdx) => (
-                                    <ToolTraceCard
-                                      key={`${traceEntry.callId}-${String(traceIdx)}`}
-                                      traceItem={traceEntry}
-                                      defaultExpanded={traceEntry.isError || turnItem.toolTraces.length <= 2}
-                                    />
-                                  ))}
-                                </div>
-                              )}
-
-                              {parsedReplyMedia.cleanedText.length > 0 && (
-                                <sharedUi.MarkdownContent markdownText={parsedReplyMedia.cleanedText} />
-                              )}
-
-                              <TurnMessageMediaBlock
-                                mediaItems={parsedReplyMedia.mediaItems}
-                                fallbackFiles={parsedReplyMedia.fallbackFiles}
-                                onPreviewImage={setLightboxImage}
-                              />
-
-                              {splitReply.debugAppendix.length > 0 && (
-                                <DebugTraceAppendixBlock content={splitReply.debugAppendix} />
-                              )}
-
-                              {turnItem.errorNotice !== undefined && turnItem.statusBadge === 'stopped' && (
-                                <antd.Alert type="warning" showIcon message={turnItem.errorNotice} />
-                              )}
-
-                              {turnItem.errorNotice !== undefined && turnItem.statusBadge !== 'stopped' && (
-                                <antd.Alert type="error" showIcon message={turnItem.errorNotice} />
-                              )}
-                            </div>
+                            </replyQuoteBar.MessageContextMenuWrapper>
                           </div>
                         </div>
                       </div>
@@ -9002,8 +8945,9 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
               )}
             </div>
 
-            {/* 底部 Tiptap 富文本输入栏（非阻塞无限连续发问 + 独占接管状态展示 + 后台任务只读保护） */}
+            {/* 底部 Tiptap 富文本输入栏（非阻塞无限连续发问 + 引用回复横幅 + 独占接管状态展示 + 后台任务只读保护） */}
             <div className="jb-composer-wrap" data-tour="bots-composer-stop">
+              <replyQuoteBar.ReplyQuoteBar quote={quotedMessage} onClear={() => setQuotedMessage(null)} />
               <tiptapComposer.TiptapComposer
                 composerRef={tiptapComposerRef}
                 active={activeMode === 'bots' && !showMobileConversationsList && !showMobileSettingsView}

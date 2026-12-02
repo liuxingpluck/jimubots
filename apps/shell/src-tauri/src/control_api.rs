@@ -8,6 +8,7 @@
 //!    - `POST /shell/shutdown` → 立即回复 `200 {"ok":true,"shuttingDown":true}` 并刷新关闭 TCP，100ms 后优雅退出
 //!    - `POST /shell/reload` → 触发主窗口刷新并回复 `200 {"ok":true,"reloaded":true}`
 //!    - `POST /shell/notify` → 触发托盘原生右下角通知并立即回复 `200 {"ok":true,"delivered":true}`
+//!    - `POST /shell/attention` → 触发主窗口任务栏温和闪烁提醒并回复 `200 {"ok":true,"flashed":bool}`
 //!    - `POST /shell/open-window` → 经 URL 分类隔离守卫唤起 Tauri 原生窗口（同源/程序/受控外链），绝不跳系统浏览器
 //!    - `POST /shell/theme` → 按需同步主题配色与 Windows 11 DWM Mica/Acrylic/Tabbed 原生材质（优雅降级）
 //!    - 其余路径返回 `404 {"ok":false,"error":"not_found"}`。
@@ -134,6 +135,7 @@ pub struct ControlCallbacks {
     pub on_reload: Arc<dyn Fn() + Send + Sync>,
     pub on_shutdown: Arc<dyn Fn() + Send + Sync>,
     pub on_notify: Arc<dyn Fn(NotifyPayload) -> bool + Send + Sync>,
+    pub on_attention: Arc<dyn Fn() -> bool + Send + Sync>,
     pub on_open_window: Arc<dyn Fn(OpenWindowPayload) -> OpenWindowOutcome + Send + Sync>,
     pub on_theme: Arc<dyn Fn(ThemeRequestPayload) -> ThemeOutcome + Send + Sync>,
 }
@@ -204,6 +206,7 @@ pub enum ControlRoute {
     Shutdown,
     Reload,
     Notify,
+    Attention,
     OpenWindow,
     Theme,
     MethodNotAllowed(&'static str),
@@ -298,6 +301,12 @@ struct ReloadBody {
 struct NotifyResponseBody {
     ok: bool,
     delivered: bool,
+}
+
+#[derive(Serialize)]
+struct AttentionResponseBody {
+    ok: bool,
+    flashed: bool,
 }
 
 #[derive(Deserialize)]
@@ -616,6 +625,13 @@ pub fn route_request(method: &str, path: &str) -> ControlRoute {
                 ControlRoute::MethodNotAllowed("POST")
             }
         }
+        "/shell/attention" => {
+            if clean_method.eq_ignore_ascii_case("POST") {
+                ControlRoute::Attention
+            } else {
+                ControlRoute::MethodNotAllowed("POST")
+            }
+        }
         "/shell/open-window" => {
             if clean_method.eq_ignore_ascii_case("POST") {
                 ControlRoute::OpenWindow
@@ -729,6 +745,12 @@ pub fn dispatch_for_peer(
                 false,
             ),
         },
+        ControlRoute::Attention => {
+            let flashed = (ctx.callbacks.on_attention)();
+            let body = serde_json::to_string(&AttentionResponseBody { ok: true, flashed })
+                .unwrap_or_else(|_| format!(r#"{{"ok":true,"flashed":{flashed}}}"#));
+            (ControlHttpResponse::json(200, "OK", body), false)
+        }
         ControlRoute::OpenWindow => match parse_open_window_payload(&req.body) {
             Ok(payload) => {
                 let outcome = (ctx.callbacks.on_open_window)(payload);
@@ -1134,6 +1156,14 @@ mod tests {
             ControlRoute::MethodNotAllowed("POST")
         );
         assert_eq!(
+            route_request("POST", "/shell/attention"),
+            ControlRoute::Attention
+        );
+        assert_eq!(
+            route_request("GET", "/shell/attention"),
+            ControlRoute::MethodNotAllowed("POST")
+        );
+        assert_eq!(
             route_request("GET", "/shell/open-window"),
             ControlRoute::MethodNotAllowed("POST, OPTIONS")
         );
@@ -1151,6 +1181,35 @@ mod tests {
         assert!(parse_http_request(b"GET /shell/health FTP/1.0").is_err());
     }
 
+    fn base_test_callbacks() -> ControlCallbacks {
+        ControlCallbacks {
+            shell_version: "0.8.001".to_string(),
+            server_port: Arc::new(|| 30186),
+            on_reload: Arc::new(|| {}),
+            on_shutdown: Arc::new(|| {}),
+            on_notify: Arc::new(|_| true),
+            on_attention: Arc::new(|| true),
+            on_open_window: Arc::new(|_| OpenWindowOutcome {
+                ok: true,
+                label: None,
+                kind: None,
+                url: None,
+                reused: None,
+                reason: None,
+            }),
+            on_theme: Arc::new(|p| ThemeOutcome {
+                ok: true,
+                theme: p.theme,
+                backdrop: p.backdrop,
+                applied: "fallback".to_string(),
+                degraded: false,
+                changed: false,
+                forced: None,
+                reason: None,
+            }),
+        }
+    }
+
     #[test]
     fn loopback_peer_check_rejects_non_loopback_with_403() {
         let local_v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 51234);
@@ -1166,8 +1225,6 @@ mod tests {
         let reload_hits = Arc::new(AtomicUsize::new(0));
         let shutdown_hits = Arc::new(AtomicUsize::new(0));
         let ctx = ControlContext::new(ControlCallbacks {
-            shell_version: "0.8.001".to_string(),
-            server_port: Arc::new(|| 30186),
             on_reload: {
                 let c = Arc::clone(&reload_hits);
                 Arc::new(move || {
@@ -1180,25 +1237,7 @@ mod tests {
                     c.fetch_add(1, Ordering::SeqCst);
                 })
             },
-            on_notify: Arc::new(|_| true),
-            on_open_window: Arc::new(|_| OpenWindowOutcome {
-                ok: true,
-                label: Some("ext-demo".to_string()),
-                kind: Some("external".to_string()),
-                url: Some("https://example.com/".to_string()),
-                reused: Some(false),
-                reason: None,
-            }),
-            on_theme: Arc::new(|p| ThemeOutcome {
-                ok: true,
-                theme: p.theme,
-                backdrop: p.backdrop,
-                applied: "fallback".to_string(),
-                degraded: false,
-                changed: false,
-                forced: None,
-                reason: None,
-            }),
+            ..base_test_callbacks()
         });
 
         let req = ControlHttpRequest {
@@ -1226,8 +1265,6 @@ mod tests {
         let handle = try_start_control_api(
             0,
             ControlCallbacks {
-                shell_version: "0.8.001".to_string(),
-                server_port: Arc::new(|| 30186),
                 on_reload: {
                     let c = Arc::clone(&reload_hits);
                     Arc::new(move || {
@@ -1240,25 +1277,7 @@ mod tests {
                         c.fetch_add(1, Ordering::SeqCst);
                     })
                 },
-                on_notify: Arc::new(|_| true),
-                on_open_window: Arc::new(|_| OpenWindowOutcome {
-                    ok: true,
-                    label: None,
-                    kind: None,
-                    url: None,
-                    reused: None,
-                    reason: None,
-                }),
-                on_theme: Arc::new(|p| ThemeOutcome {
-                    ok: true,
-                    theme: p.theme,
-                    backdrop: p.backdrop,
-                    applied: "fallback".to_string(),
-                    degraded: false,
-                    changed: false,
-                    forced: None,
-                    reason: None,
-                }),
+                ..base_test_callbacks()
             },
         )
         .expect("start control api on ephemeral loopback port");
@@ -1340,35 +1359,7 @@ mod tests {
         let _ = fs::remove_dir_all(&log_dir);
         let log_path = log_dir.join("shell-control.log");
 
-        let handle = start_control_api(
-            port,
-            ControlCallbacks {
-                shell_version: "0.8.001".to_string(),
-                server_port: Arc::new(|| 30186),
-                on_reload: Arc::new(|| {}),
-                on_shutdown: Arc::new(|| {}),
-                on_notify: Arc::new(|_| true),
-                on_open_window: Arc::new(|_| OpenWindowOutcome {
-                    ok: true,
-                    label: None,
-                    kind: None,
-                    url: None,
-                    reused: None,
-                    reason: None,
-                }),
-                on_theme: Arc::new(|p| ThemeOutcome {
-                    ok: true,
-                    theme: p.theme,
-                    backdrop: p.backdrop,
-                    applied: "fallback".to_string(),
-                    degraded: false,
-                    changed: false,
-                    forced: None,
-                    reason: None,
-                }),
-            },
-            Some(&log_path),
-        );
+        let handle = start_control_api(port, base_test_callbacks(), Some(&log_path));
         assert!(handle.is_none(), "端口已被占用时应告警跳过且返回 None");
 
         let logged = fs::read_to_string(&log_path).expect("read control log");
@@ -1385,34 +1376,13 @@ mod tests {
         let handle = try_start_control_api(
             0,
             ControlCallbacks {
-                shell_version: "0.8.001".to_string(),
-                server_port: Arc::new(|| 30186),
-                on_reload: Arc::new(|| {}),
-                on_shutdown: Arc::new(|| {}),
                 on_notify: Arc::new(move |payload| {
                     if let Ok(mut guard) = captured_cb.lock() {
                         guard.push(payload);
                     }
                     true
                 }),
-                on_open_window: Arc::new(|_| OpenWindowOutcome {
-                    ok: true,
-                    label: None,
-                    kind: None,
-                    url: None,
-                    reused: None,
-                    reason: None,
-                }),
-                on_theme: Arc::new(|p| ThemeOutcome {
-                    ok: true,
-                    theme: p.theme,
-                    backdrop: p.backdrop,
-                    applied: "fallback".to_string(),
-                    degraded: false,
-                    changed: false,
-                    forced: None,
-                    reason: None,
-                }),
+                ..base_test_callbacks()
             },
         )
         .expect("start control api for notify test");
@@ -1501,10 +1471,6 @@ mod tests {
             0,
             ControlCallbacks {
                 shell_version: "0.8.029".to_string(),
-                server_port: Arc::new(|| 30186),
-                on_reload: Arc::new(|| {}),
-                on_shutdown: Arc::new(|| {}),
-                on_notify: Arc::new(|_| true),
                 on_open_window: Arc::new(move |payload| {
                     if payload.url.starts_with("javascript:") {
                         return OpenWindowOutcome {
@@ -1528,16 +1494,7 @@ mod tests {
                         reason: None,
                     }
                 }),
-                on_theme: Arc::new(|p| ThemeOutcome {
-                    ok: true,
-                    theme: p.theme,
-                    backdrop: p.backdrop,
-                    applied: "fallback".to_string(),
-                    degraded: false,
-                    changed: false,
-                    forced: None,
-                    reason: None,
-                }),
+                ..base_test_callbacks()
             },
         )
         .expect("start control api for open-window test");
@@ -1601,18 +1558,6 @@ mod tests {
             0,
             ControlCallbacks {
                 shell_version: "0.8.032".to_string(),
-                server_port: Arc::new(|| 30186),
-                on_reload: Arc::new(|| {}),
-                on_shutdown: Arc::new(|| {}),
-                on_notify: Arc::new(|_| true),
-                on_open_window: Arc::new(|_| OpenWindowOutcome {
-                    ok: true,
-                    label: None,
-                    kind: None,
-                    url: None,
-                    reused: None,
-                    reason: None,
-                }),
                 on_theme: Arc::new(move |payload| {
                     if let Ok(mut guard) = captured_cb.lock() {
                         guard.push(payload.clone());
@@ -1628,6 +1573,7 @@ mod tests {
                         reason: Some("test_fallback".to_string()),
                     }
                 }),
+                ..base_test_callbacks()
             },
         )
         .expect("start control api for theme test");
@@ -1712,33 +1658,13 @@ mod tests {
             0,
             ControlCallbacks {
                 shell_version: "0.8.046".to_string(),
-                server_port: Arc::new(|| 30186),
                 on_reload: {
                     let c = Arc::clone(&reload_hits);
                     Arc::new(move || {
                         c.fetch_add(1, Ordering::SeqCst);
                     })
                 },
-                on_shutdown: Arc::new(|| {}),
-                on_notify: Arc::new(|_| true),
-                on_open_window: Arc::new(|_| OpenWindowOutcome {
-                    ok: true,
-                    label: None,
-                    kind: None,
-                    url: None,
-                    reused: None,
-                    reason: None,
-                }),
-                on_theme: Arc::new(|p| ThemeOutcome {
-                    ok: true,
-                    theme: p.theme,
-                    backdrop: p.backdrop,
-                    applied: "fallback".to_string(),
-                    degraded: false,
-                    changed: false,
-                    forced: None,
-                    reason: None,
-                }),
+                ..base_test_callbacks()
             },
         )
         .expect("start control api for host & sec-fetch-site test");
@@ -1796,6 +1722,42 @@ mod tests {
         );
         assert_eq!(status, 403);
         assert_eq!(body, r#"{"ok":false,"error":"forbidden_cross_site"}"#);
+
+        drop(handle);
+    }
+
+    #[test]
+    fn shell_attention_endpoint_dispatches_callback_and_enforces_method() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = Arc::clone(&hits);
+        let handle = try_start_control_api(
+            0,
+            ControlCallbacks {
+                on_attention: Arc::new(move || {
+                    hits_cb.fetch_add(1, Ordering::SeqCst);
+                    true
+                }),
+                ..base_test_callbacks()
+            },
+        )
+        .expect("start control api for attention test");
+
+        let port = handle.port();
+        let (status, body) = send_loopback_http(
+            port,
+            &format!("POST /shell/attention HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\n\r\n"),
+        );
+        assert_eq!(status, 200);
+        assert_eq!(body, r#"{"ok":true,"flashed":true}"#);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let (status, body) = send_loopback_http(
+            port,
+            &format!("GET /shell/attention HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        );
+        assert_eq!(status, 405);
+        assert_eq!(body, r#"{"ok":false,"error":"method_not_allowed"}"#);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
 
         drop(handle);
     }

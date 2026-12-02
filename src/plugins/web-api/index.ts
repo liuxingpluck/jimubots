@@ -105,6 +105,7 @@ export const contract = {
       '/api/media/inbox',
       '/api/audio/transcribe',
       '/api/system/notify',
+      '/api/system/attention',
       '/api/ui/reply-ack/settings',
       '/api/replies/*',
     ],
@@ -213,13 +214,27 @@ export class WebApiService extends cordis.Service {
     ctx.on('relay/message-replied', (repliedMessage: RelayMessageRecord) => {
       if (this.disposed) return;
 
-      const settledAsync = this.asyncManager.handleRelayMessageReplied(repliedMessage);
-      if (settledAsync) return;
-
       const sid = (repliedMessage.sessionId ?? '').trim();
-      if (sid.length === 0 || channelHelpers.isFeishuSessionId(sid) || channelHelpers.isPeerSessionId(sid)) {
-        return;
+      const fromWorkerLower = (repliedMessage.fromWorker ?? '').trim().toLowerCase();
+      const isWebOrigin = fromWorkerLower.startsWith('web:');
+      const isDesktopSession =
+        sid.length > 0
+        && (isWebOrigin || (!channelHelpers.isFeishuSessionId(sid) && !channelHelpers.isPeerSessionId(sid)));
+
+      const settledAsync = this.asyncManager.handleRelayMessageReplied(repliedMessage);
+
+      //M #416：无论同会话是否仍有并发挂起 Relay 或是否经由 asyncRuns，一律立即广播 SSE 刷新帧，消除 F5 延迟。
+      if (sid.length > 0) {
+        this.streamHub.broadcastRelayReplied(repliedMessage);
       }
+
+      //M #413：桌面/Web 会话收到外部 Relay 回信时，异步触发本机任务栏温和闪烁提醒（单测静默抑制）。
+      if (settledAsync || isDesktopSession) {
+        void notifyMod.requestDesktopAttention(this.ctx).catch(() => undefined);
+      }
+
+      if (settledAsync || !isDesktopSession) return;
+
       const replyText = repliedMessage.replyText ?? '';
       if (replyText.trim().length === 0) return;
 
