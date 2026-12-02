@@ -1,10 +1,16 @@
 /**
- * src8 极简事件驱动模型插件（model-http）：
- * 仅监听 session/before-model 事件，依据 config.yaml 中 providers 配置调用上游接口并回写 request.answer。
+ * src8 模型服务插件（Cordis Service: model）：
+ * 以标准 Service 类方式挂载，仅响应 session/call-model 事件，依据 Resources 中的 providers 配置调用上游模型并回写 request.answer。
  */
-import type * as cordis from 'cordis';
+import * as cordis from 'cordis';
 import type { ChatRequest } from '../Sessions.ts';
 import type { ModelAnswer, ProviderConfig, SessionMessage, ToolCall, ToolSummary } from '../Types.ts';
+
+declare module 'cordis' {
+  interface Context {
+    model: ModelHttp;  /** 模型调用服务实例 */
+  }
+}
 
 /** OpenAI 兼容聊天消息体结构。 */
 interface OpenAiMessagePayload {
@@ -15,12 +21,24 @@ interface OpenAiMessagePayload {
 
 /** OpenAI 兼容工具声明体结构。 */
 interface OpenAiToolPayload {
-  readonly type: 'function';                  /** 工具类型固定为 function */
+  readonly type: 'function';                            /** 工具类型固定为 function */
   readonly function: {
-    readonly name: string;                    /** 工具名称 */
-    readonly description: string;             /** 工具说明 */
-    readonly parameters: Record<string, unknown>;  /** 入参 JSON Schema */
-  };                                          /** 函数签名定义 */
+    readonly name: string;                              /** 工具名称 */
+    readonly description: string;                       /** 工具说明 */
+    readonly parameters: Record<string, unknown>;       /** 入参 JSON Schema */
+  };                                                    /** 函数签名定义 */
+}
+
+/**
+ * 安全将未知值规整为普通键值对象（非对象返回空对象）。
+ * @param value 待规整的未知值。
+ * @returns 普通键值对象。
+ */
+function asRecord(value: unknown): Record<string, unknown> {
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return {};
 }
 
 /**
@@ -55,25 +73,13 @@ function buildOpenAiMessages(
  */
 function buildOpenAiTools(tools: readonly ToolSummary[]): OpenAiToolPayload[] {
   return tools.map((tool) => ({
-    type: 'function',                                                                          /** 函数工具类型 */
+    type: 'function',                                                                   /** 函数工具类型 */
     function: {
-      name: tool.name,                                                                         /** 工具唯一名 */
-      description: tool.description,                                                           /** 工具功能描述 */
-      parameters: tool.parameters ?? { type: 'object', properties: {}, required: [] },         /** 入参 Schema */
+      name: tool.name,                                                                  /** 工具唯一名 */
+      description: tool.description,                                                    /** 工具功能描述 */
+      parameters: tool.parameters ?? { type: 'object', properties: {}, required: [] },  /** 入参 Schema */
     },
   }));
-}
-
-/**
- * 安全将未知值规整为普通键值对象（非对象返回空对象）。
- * @param value 待规整的未知值。
- * @returns 普通键值对象。
- */
-function asRecord(value: unknown): Record<string, unknown> {
-  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  return {};
 }
 
 /**
@@ -138,7 +144,7 @@ function parseOpenAiResponse(rawJson: unknown): ModelAnswer {
  * 向 OpenAI 兼容供应商发起一次非流式 Chat Completions 请求。
  * @param provider 命中的上游供应商配置。
  * @param modelId 上游纯模型名称。
- * @param request 当前会话的关口一对话请求载荷。
+ * @param request 当前会话的对话请求载荷。
  * @returns 模型回复结果。
  */
 async function callOpenAiCompatible(
@@ -152,24 +158,24 @@ async function callOpenAiCompatible(
     endpoint = cleanBase;
   }
   const headers: Record<string, string> = {
-    'content-type': 'application/json',    /** JSON 请求体类型 */
+    'content-type': 'application/json',  /** JSON 请求体类型 */
   };
   if (provider.apiKey.length > 0) {
     headers.authorization = `Bearer ${provider.apiKey}`;
   }
   const bodyPayload: Record<string, unknown> = {
-    model: modelId,                                                     /** 上游纯模型 ID */
-    messages: buildOpenAiMessages(request.system, request.messages),    /** 完整对话上下文 */
-    stream: false,                                                      /** 极简首版采用非流式直返 */
+    model: modelId,                                                   /** 上游纯模型 ID */
+    messages: buildOpenAiMessages(request.system, request.messages),  /** 完整对话上下文 */
+    stream: false,                                                    /** 首版采用非流式直返 */
   };
   if (request.tools.length > 0) {
     bodyPayload.tools = buildOpenAiTools(request.tools);
   }
   const response = await fetch(endpoint, {
-    method: 'POST',                          /** HTTP POST 调用 */
-    headers,                                 /** 鉴权与内容头 */
-    body: JSON.stringify(bodyPayload),       /** 序列化后的请求体 */
-    signal: request.signal,                  /** 关联会话中止信号 */
+    method: 'POST',                     /** HTTP POST 调用 */
+    headers,                            /** 鉴权与内容头 */
+    body: JSON.stringify(bodyPayload),  /** 序列化后的请求体 */
+    signal: request.signal,             /** 关联会话中止信号 */
   });
   const responseText = await response.text();
   if (!response.ok) {
@@ -179,29 +185,32 @@ async function callOpenAiCompatible(
   return parseOpenAiResponse(parsedJson);
 }
 
-/** 插件唯一名称（供 Resources.pluginStatus 记录）。 */
-export const name = 'model-http';
+/** Cordis 模型调用服务：响应 session/call-model 事件并把回复写回事件载荷。 */
+export class ModelHttp extends cordis.Service {
+  static readonly inject = ['resources'];  /** 声明前置依赖 resources 服务 */
 
-/** 声明前置依赖 resources 骨架服务。 */
-export const inject = ['resources'] as const;
+  /**
+   * 构造并挂载模型服务，向事件总线注册 session/call-model 响应函数。
+   * @param ctx Cordis 上下文容器。
+   */
+  constructor(ctx: cordis.Context) {
+    super(ctx, 'model');
+    ctx.resources.recordEventBinding({
+      event: 'session/call-model',  /** 响应模型调用事件 */
+      module: 'model-http',         /** 所属模块名称 */
+      handler: 'handleCallModel',   /** 响应方法名 */
+    });
+    ctx.on('session/call-model', (request: ChatRequest) => this.handleCallModel(request));
+  }
 
-/**
- * 挂载极简事件驱动模型插件：监听 session/before-model 并通过事件载荷回传 answer。
- * @param ctx Cordis 上下文容器。
- */
-export function apply(ctx: cordis.Context): void {
-  ctx.on('session/before-model', async (request: ChatRequest) => {
-    //G 若前置插件已写入回答或喊停，直接跳过不重复调用模型。
+  /**
+   * 响应 session/call-model 事件：按 Resources 解析供应商并请求上游模型，把结果写入 request.answer。
+   * @param request 会话传来的对话请求载荷。
+   */
+  async handleCallModel(request: ChatRequest): Promise<void> {
     if (request.answer !== undefined || request.stop !== undefined) return;
 
-    //M 离线 mock/echo 兜底，方便无网络单测与快速验收。
-    if (request.model === 'mock/echo') {
-      const lastUser = [...request.messages].reverse().find((msg) => msg.role === 'user');
-      request.answer = { text: `echo: ${lastUser?.text ?? ''}`, toolCalls: [] };
-      return;
-    }
-
-    const target = ctx.resources.resolveModel(request.model);
+    const target = this.ctx.resources.resolveModel(request.model);
     if (target === undefined) {
       throw new Error(`在 config.yaml 的 providers 中找不到模型对应的供应商：${request.model}`);
     }
@@ -209,5 +218,5 @@ export function apply(ctx: cordis.Context): void {
       throw new Error(`供应商 ${target.provider.id} 缺少 base_url 配置`);
     }
     request.answer = await callOpenAiCompatible(target.provider, target.modelId, request);
-  });
+  }
 }

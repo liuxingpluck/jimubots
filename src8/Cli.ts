@@ -84,13 +84,22 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
   try {
     const selectedBot = app.ctx.resources.pickBot(options.botId);
-    const activeModel = options.model ?? selectedBot?.model ?? 'mock/echo';
+    const activeModel = options.model ?? selectedBot?.model ?? '';
+    if (activeModel.length === 0) {
+      console.error('[src8] 未指定模型且 config.yaml 对应机器人未配置 model 字段。');
+      return 2;
+    }
     const systemPrompt = selectedBot?.systemPrompt ?? '';
 
     if (systemPrompt.length > 0) {
+      app.ctx.resources.recordEventBinding({
+        event: 'session/before-model',  /** 前置注入提示词事件 */
+        module: 'cli',                  /** 所属模块名称 */
+        handler: 'injectSystemPrompt',  /** 响应函数名称 */
+      });
       app.ctx.on('session/before-model', (request) => {
         request.system.push(systemPrompt);
-      }, { prepend: true });
+      });
     }
 
     const session = app.ctx.sessions.create({ model: activeModel });

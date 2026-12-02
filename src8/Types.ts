@@ -114,6 +114,13 @@ export interface PluginStatus {
   error: string;             /** 挂载失败时的错误摘要 */
 }
 
+/** 单条事件监听器登记记录（便于随时追踪“哪个模块用哪个函数响应了某事件”）。 */
+export interface EventBinding {
+  readonly event: string;      /** 监听的 Cordis 事件名称 */
+  readonly module: string;     /** 注册监听的模块名称 */
+  readonly handler: string;    /** 响应函数名称 */
+}
+
 /** 解析后的目标模型与供应商配对结果。 */
 export interface ResolvedModelTarget {
   readonly provider: ProviderConfig;    /** 命中的上游模型供应商配置 */

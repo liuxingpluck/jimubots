@@ -21,11 +21,12 @@ declare module 'cordis' {
     sessions: Sessions;  /** 会话骨架服务实例 */
   }
   interface Events {
-    'session/before-model'(request: ChatRequest): void | Promise<void>;        /** 关口一：调模型前改写或填充回答 */
-    'session/after-model'(request: AnsweredRequest): void | Promise<void>;     /** 关口二：模型返回后审查回答 */
-    'session/after-tool'(done: ToolDone): void | Promise<void>;                /** 关口四：工具执行后审查结果 */
-    'session/new-message'(session: Session, message: SessionMessage): void;    /** 通知：会话新增消息 */
-    'session/change'(session: Session, prevState: SessionState): void;         /** 通知：会话状态变更 */
+    'session/before-model'(request: ChatRequest): void | Promise<void>;      /** 关口一：改写提示词/上下文或拦停 */
+    'session/call-model'(request: ChatRequest): void | Promise<void>;        /** 执行阶段：模型 Service 回写 answer */
+    'session/after-model'(request: AnsweredRequest): void | Promise<void>;   /** 关口二：模型返回后审查回答 */
+    'session/after-tool'(done: ToolDone): void | Promise<void>;              /** 关口四：工具执行后审查结果 */
+    'session/new-message'(session: Session, message: SessionMessage): void;  /** 通知：会话新增消息 */
+    'session/change'(session: Session, prevState: SessionState): void;       /** 通知：会话状态变更 */
   }
 }
 
@@ -74,13 +75,13 @@ function buildInitialSessionRow(id: string, options?: CreateSessionOptions): Ses
     }
   }
   return {
-    id,                                      /** 会话唯一 ID */
-    kind: options?.kind ?? 'front',          /** 会话类型（默认 front） */
-    model: options?.model ?? 'mock/echo',    /** 绑定模型标识 */
-    state: initialState,                     /** 归一化后的初始运行状态 */
-    steps: options?.seed?.steps ?? 0,        /** 累计执行步数 */
-    reply: options?.seed?.reply ?? '',       /** 最近一轮最终回复或终止原因 */
-    meta: initialMeta,                       /** 插件扩展元数据 */
+    id,                                /** 会话唯一 ID */
+    kind: options?.kind ?? 'front',    /** 会话类型（默认 front） */
+    model: options?.model ?? '',       /** 绑定模型标识（由配置或调用方显式指定） */
+    state: initialState,               /** 归一化后的初始运行状态 */
+    steps: options?.seed?.steps ?? 0,  /** 累计执行步数 */
+    reply: options?.seed?.reply ?? '', /** 最近一轮最终回复或终止原因 */
+    meta: initialMeta,                 /** 插件扩展元数据 */
   };
 }
 
@@ -203,17 +204,26 @@ export class Session {
       signal: abortSignal,                                 /** 本轮运行的中止控制信号 */
     };
 
+    //M 阶段一（前置关口）：仅询问各插件是否要改写提示词/上下文或拦停，绝不在此调模型。
     await this.ctx.serial('session/before-model', chatRequest);
     if (chatRequest.stop !== undefined) {
       this.stop(chatRequest.stop);
       return 'halt';
     }
+
+    //M 阶段二（模型执行）：触发 session/call-model 由模型 Service 响应并回写 answer。
+    await this.ctx.serial('session/call-model', chatRequest);
+    if (chatRequest.stop !== undefined) {
+      this.stop(chatRequest.stop);
+      return 'halt';
+    }
     if (chatRequest.answer === undefined) {
-      this.row.reply = '失败：未挂载模型响应插件';
+      this.row.reply = '失败：未挂载响应 session/call-model 的模型服务';
       this.transition('failed');
       return 'halt';
     }
 
+    //M 阶段三（后置关口）：模型返回后允许各插件审查、改写或拦停。
     const answeredRequest: AnsweredRequest = { ...chatRequest, answer: chatRequest.answer };
     await this.ctx.serial('session/after-model', answeredRequest);
     if (answeredRequest.stop !== undefined) {

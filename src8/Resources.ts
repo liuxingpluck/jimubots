@@ -9,6 +9,7 @@ import * as yaml from 'yaml';
 import type {
   BotConfig,
   ConfigSnapshot,
+  EventBinding,
   PluginMountConfig,
   PluginStatus,
   ProviderConfig,
@@ -120,7 +121,7 @@ function parseBots(rawBots: unknown): BotConfig[] {
       continue;
     }
     const id = readStringField(item, ['id']) || botName;
-    const model = readStringField(item, ['model']) || 'mock/echo';
+    const model = readStringField(item, ['model']);
     const systemPrompt = readStringField(item, ['systemPrompt', 'system_prompt']);
     const workspace = readStringField(item, ['workspace']) || 'default';
     const rawFallbacks = item.fallbackModels ?? item.fallback_models;
@@ -203,6 +204,7 @@ export class Resources extends cordis.Service {
   readonly configPath: string;                   /** config.yaml 完整磁盘路径 */
   config: ConfigSnapshot;                        /** 当前只读加载的配置快照 */
   readonly pluginStatus: PluginStatus[] = [];    /** 已挂载插件状态表 */
+  readonly eventBindings: EventBinding[] = [];   /** 事件 → 响应模块/函数登记表 */
 
   /**
    * 初始化资源骨架服务：直接按优先级加载内联 YAML、磁盘 config.yaml 或空默认配置（绝不改动原文件）。
@@ -276,6 +278,35 @@ export class Resources extends cordis.Service {
       return this.config.bots.find((bot) => bot.id === botId || bot.name === botId);
     }
     return this.config.bots[0];
+  }
+
+  /**
+   * 登记某模块对指定事件的响应函数（随调用方 ctx.effect 卸载自动注销，方便随时追踪事件流向）。
+   * @param binding 事件名、所属模块名与响应函数名。
+   */
+  recordEventBinding(binding: EventBinding): void {
+    const bindings = this.eventBindings;  //M 供卸载回调捕获登记表引用
+    this.ctx.effect(() => {
+      bindings.push(binding);
+      return () => {
+        const index = bindings.indexOf(binding);
+        if (index >= 0) {
+          bindings.splice(index, 1);
+        }
+      };
+    });
+  }
+
+  /**
+   * 查询指定事件（或全部事件）上当前挂载的所有模块与响应函数清单。
+   * @param eventName 可选事件名过滤（省略则返回全部）。
+   * @returns 匹配的事件响应绑定列表。
+   */
+  listEventBindings(eventName?: string): readonly EventBinding[] {
+    if (eventName !== undefined) {
+      return this.eventBindings.filter((entry) => entry.event === eventName);
+    }
+    return [...this.eventBindings];
   }
 
   /**

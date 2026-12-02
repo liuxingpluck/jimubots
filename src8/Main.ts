@@ -48,9 +48,9 @@ export async function createApp8(options: CreateApp8Options = {}): Promise<JimuA
     await ctx.plugin(toolsMod.Tools);            //M 挂载工具登记与关口三服务
     await ctx.plugin(sessionsMod.Sessions);      //M 挂载会话状态机与四关口循环服务
 
-    //M 挂载极简事件驱动模型插件并登记在线状态。
-    await ctx.plugin(modelHttpPlugin);
-    const modelStatus: PluginStatus = { name: modelHttpPlugin.name, state: 'ok', error: '' };
+    //M 挂载事件驱动模型 Service 并登记在线状态。
+    await ctx.plugin(modelHttpPlugin.ModelHttp);
+    const modelStatus: PluginStatus = { name: 'model-http', state: 'ok', error: '' };
     ctx.resources.pluginStatus.push(modelStatus);
 
     for (const extraPlugin of options.extraPlugins ?? []) {
