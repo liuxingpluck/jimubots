@@ -73,6 +73,7 @@ export async function runCli(argv) {
       reason: '按命令行参数或默认配置定位机器人',
     });
 
+    //M 模型解析优先级：命令行 --model > 机器人默认 model。
     let activeModel = '';
     if (selectedBot !== undefined) {
       activeModel = selectedBot.model;

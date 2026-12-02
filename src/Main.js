@@ -51,6 +51,7 @@ export async function createApp(options = {}) {
   }
 
   try {
+    //M 按前置依赖序挂载三件核心骨架服务：Resources -> Tools -> Sessions。
     await bus.mount({
       plugin: resourcesMod.Resources,
       config: { dir: dataDir, configPath: options.configPath, configYaml: options.configYaml, bus },
@@ -78,6 +79,7 @@ export async function createApp(options = {}) {
       reason: '集中登记应用总装入口模块自声明能力清单',
     });
 
+    //M 委托插件总表挂载内置存储、模型运行器与可选 HTTP 渠道等业务插件。
     await pluginsMod.装配内置插件(bus, options);
   } catch (startupError) {
     //G 启动阶段任一插件挂载失败时，释放已挂载的 Cordis 容器防止半初始化泄漏。

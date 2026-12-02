@@ -243,7 +243,7 @@ export interface ExtraPluginSpec {
 export interface WebApiMountConfig {
   readonly enabled?: boolean;       /** 是否启用 HTTP 服务（默认 false，由 Serve.js 开启） */
   readonly host?: string;           /** 监听主机地址（默认 127.0.0.1） */
-  readonly port?: number;           /** 监听端口（默认 30286，严禁撞 30186） */
+  readonly port?: number;           /** 监听端口（默认 30086，严禁撞 30186） */
   readonly autoListen?: boolean;    /** 是否立即 listen（测试 inject 时可设为 false） */
 }
 

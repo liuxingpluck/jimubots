@@ -107,6 +107,7 @@ export function 转为会话摘要(dbRow) {
       const decoded = JSON.parse(dbRow.metaJson);
       parsedMeta = recordUtils.转为普通对象(decoded);
     } catch {
+      //G 损坏或非对象 JSON 兜底回落为空扩展字典，防止历史查询整页失败。
       parsedMeta = {};
     }
   }

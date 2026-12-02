@@ -2,7 +2,7 @@
 /**
  * 积木 AI 首选纯净 HTTP 渠道插件（Cordis Service: webApi，模块名 ch_web_api）：
  * 基于 Fastify 5 挂载 dist/web/ 前端（暗黑科技风 / Bot 对话 / 设置 / 刷新 / 交互式引导），
- * 默认独立开发端口 127.0.0.1:30286（严禁默认占用 30186）。
+ * 默认独立开发端口 127.0.0.1:30086（严禁默认占用 30186）。
  */
 import * as cordis from 'cordis';
 import * as fastifyMod from 'fastify';
@@ -16,7 +16,7 @@ import * as webStaticServe from '../utils/WebStaticServe.js';
 const DEFAULT_HTTP_HOST = '127.0.0.1';
 
 /** 默认独立开发端口号（严格与线上 30186 隔离）。 */
-const DEFAULT_HTTP_PORT = 30286;
+const DEFAULT_HTTP_PORT = 30086;
 
 /** web_preferences 表建表 SQL（由 ch_web_api 自行定义并交 Store 登记）。 */
 const WEB_PREFS_CREATE_SQL = [
@@ -85,6 +85,7 @@ export class WebApiChannel extends cordis.Service {
     /** @private @readonly @type {string} */
     this.appVersion = webChatHelpers.readPackageVersion();
 
+    //M 向 Store 自声明并幂等注册 web_preferences 表，独立管理前端界面引导偏好。
     this.bus.callFn({
       from: 'ch_web_api',
       plugin: 'store',
@@ -99,6 +100,7 @@ export class WebApiChannel extends cordis.Service {
       reason: '注册前端引导与界面偏好持久化表',
     });
 
+    //M 创建无噪声 Fastify 实例并按静态资源 -> 系统配置 -> 会话对话顺序注册路由。
     /** @private @readonly @type {import('fastify').FastifyInstance} */
     this.app = fastifyMod.fastify({ logger: false });
     webStaticServe.挂载前端静态路由(this.app, this.webDistDir);
@@ -153,6 +155,7 @@ export class WebApiChannel extends cordis.Service {
    */
   async 启动监听() {
     await this.app.listen({ host: this.host, port: this.port });
+    //M 当传入 port=0 申请临时端口时，回写系统分配的真实端口与完整基址。
     const addr = this.app.server.address();
     if (addr !== null && typeof addr !== 'string') {
       this.port = addr.port;

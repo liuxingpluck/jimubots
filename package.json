@@ -28,8 +28,8 @@
     "test:stage1": "bun test tests/Stage1_Loop.test.ts tests/Security_RedTeam.test.ts",
     "test:stage2": "bun test tests/Stage2_Db.test.ts tests/Stage2_E2E.test.ts",
     "test": "bun test",
-    "dev": "node src/Serve.js --port 30286",
-    "start": "node src/Serve.js --port 30286"
+    "dev": "node src/Serve.js --port 30086",
+    "start": "node src/Serve.js --port 30086"
   },
   "dependencies": {
     "@ant-design/icons": "6.3.4",

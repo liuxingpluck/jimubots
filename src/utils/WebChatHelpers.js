@@ -92,6 +92,7 @@ export function 核验请求鉴权(req, config) {
     suppliedToken = authHeader.slice(7).trim();
   }
 
+  //G 未配置 server.token 时仅允许本机回环访问；配置 token 后本机空头放行、远端强验一致。
   if (expectedToken.length === 0) return { verified: isLocal, isLocal };
   if (isLocal && suppliedToken.length === 0) return { verified: true, isLocal: true };
 
@@ -166,6 +167,7 @@ export async function 准备对话会话(bus, input) {
       activeModel = storedDetail.model;
     }
   }
+  //M 模型解析优先级：显式入参 model > 选中机器人默认 model > 历史会话残留 model > 全局 default_model。
   if (input.model !== undefined && input.model.trim().length > 0) {
     activeModel = input.model.trim();
   }

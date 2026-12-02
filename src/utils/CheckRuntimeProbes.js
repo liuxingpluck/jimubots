@@ -89,6 +89,7 @@ export async function 检查两级会话日志(errors) {
 
     const masterText = fs.readFileSync(app.bus.logFilePath, 'utf8');
     const pointerTarget = `logs/sessions/${sessionId}.log`;
+    //M 验证总日志仅保留唯一一条 [SESSION] 指针，绝不混入单会话细节轨迹。
     if (!masterText.includes(`[SESSION] ${sessionId}`) || !masterText.includes(pointerTarget)) {
       errors.push('[总日志指针缺失] jimu-YYYYMMDD.log 未登记 [SESSION] 切片指针行');
     }
@@ -163,6 +164,7 @@ export async function 检查存储与HTTP渠道(errors, getFastify) {
  * 建议英文：checkStoreAndSessionPersistence
  * @param {import('../Bus.ts').JimuApp} app 已启动的应用句柄。
  * @param {string[]} errors 错误收集数组。
+ * @returns {Promise<void>} 校验完成承诺。
  */
 async function 检查Store与会话落盘(app, errors) {
   const dbPath = app.bus.readVal({
@@ -286,6 +288,7 @@ async function 检查Store与会话落盘(app, errors) {
  * @param {string} secretApiKey 测试配置的密钥文本。
  * @param {string} secretToken 测试配置的令牌文本。
  * @param {string[]} errors 错误收集数组。
+ * @returns {Promise<void>} 校验完成承诺。
  */
 async function 检查HTTP渠道接口(app, getFastify, secretApiKey, secretToken, errors) {
   const fastify = getFastify(app.ctx);

@@ -55,6 +55,40 @@ export function 生成日志文件名称(now = new Date()) {
 }
 
 /**
+ * 依据配置参数推导每日总日志与单会话切片日志路径（纯路径计算，不执行建目录 IO）。
+ * 建议英文：resolveBusLogPaths
+ * @param {{ readonly dataDir?: string, readonly logDir?: string, readonly enableLog?: boolean }} options 日志参数。
+ * @param {string} defaultDataDir 默认数据目录名。
+ * @returns {{
+ *   readonly resolvedDir: string,
+ *   readonly sessionsLogDirPath: string,
+ *   readonly logFilePath: string,
+ * }} 归一化后的总日志目录、会话切片目录与当日总日志路径（禁用写盘时均为空串）。
+ */
+export function 解析总线日志路径(options, defaultDataDir) {
+  const enableLog = options.enableLog !== false;
+  let dataDir = options.dataDir;
+  if (dataDir === undefined) {
+    dataDir = defaultDataDir;
+  }
+  let rawLogDir = options.logDir;
+  if (rawLogDir === undefined) {
+    rawLogDir = path.join(path.resolve(dataDir), 'logs');
+  }
+  //G 禁用日志总开关或显式传入空 logDir 时返回空串，关闭后续一切写盘动作。
+  if (!enableLog || rawLogDir.length === 0) {
+    return { resolvedDir: '', sessionsLogDirPath: '', logFilePath: '' };
+  }
+
+  const resolvedDir = path.resolve(rawLogDir);
+  return {
+    resolvedDir,                                                       /** 总日志目录绝对路径 */
+    sessionsLogDirPath: path.join(resolvedDir, 'sessions'),            /** 单会话切片日志子目录 */
+    logFilePath: path.join(resolvedDir, 生成日志文件名称(new Date())),    /** 当日总日志绝对路径 */
+  };
+}
+
+/**
  * 格式化毫秒耗时文本（小于 10ms 保留 1 位小数，其余取整）。
  * @param {number} startMs performance.now() 起始时间。
  * @returns {string} 不带单位的耗时数字字符串。
@@ -100,6 +134,7 @@ function 解析单行堆栈(stackLine) {
     return undefined;
   }
 
+  //M 将 ESM 堆栈中的 file:// URL 还原为本地文件系统路径后再做相对化。
   if (rawFile.startsWith('file://')) {
     rawFile = url.fileURLToPath(rawFile);
   }
@@ -128,6 +163,7 @@ export function 抓取调用位置(stackText, rootDir) {
     }
 
     const relPath = path.relative(rootDir, parsed.filePath).split(path.sep).join('/');
+    //G 跳过 Bus 门面与格式化工具自身栈帧，精准命中真实发起跨模块调用的业务位置。
     if (!relPath.startsWith('..')) {
       if (BUS_INTERNAL_PATHS.has(relPath)) {
         continue;

@@ -213,6 +213,7 @@ export class Session {
    */
   async executeToolCalls(toolCalls, abortSignal) {
     for (const toolCall of toolCalls) {
+      //M 经 Tools.execute 过关口三执行单个工具，再过关口四审查或改写结果后追加进历史。
       const toolOutcome = await this.bus.callFn({
         from: 'sessions',
         plugin: 'tools',

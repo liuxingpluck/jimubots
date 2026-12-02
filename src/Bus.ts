@@ -108,25 +108,13 @@ export class Bus {
     this.enableLog = options.enableLog !== false;
     this.onLog = options.onLog;
 
-    let dataDir = options.dataDir;
-    if (dataDir === undefined) {
-      dataDir = DEFAULT_DATA_DIR;
+    //M 委托纯辅助函数推导总日志与切片日志路径，启用写盘时预先建好 logs 根目录。
+    const paths = traceFormat.解析总线日志路径(options, DEFAULT_DATA_DIR);
+    if (paths.resolvedDir.length > 0) {
+      fs.mkdirSync(paths.resolvedDir, { recursive: true });
     }
-    let rawLogDir = options.logDir;
-    if (rawLogDir === undefined) {
-      rawLogDir = path.join(path.resolve(dataDir), 'logs');
-    }
-
-    if (this.enableLog && rawLogDir.length > 0) {
-      const resolvedDir = path.resolve(rawLogDir);
-      fs.mkdirSync(resolvedDir, { recursive: true });
-      this.sessionsLogDirPath = path.join(resolvedDir, 'sessions');
-      this.logFilePath = path.join(resolvedDir, traceFormat.生成日志文件名称(new Date()));
-      return;
-    }
-
-    this.sessionsLogDirPath = '';
-    this.logFilePath = '';
+    this.sessionsLogDirPath = paths.sessionsLogDirPath;
+    this.logFilePath = paths.logFilePath;
   }
 
   /**
@@ -158,10 +146,15 @@ export class Bus {
    * 挂载 Cordis 插件（合三为一：ctx.plugin + recordModuleManifest + recordPluginStatus）并输出 [MOUNT] 日志。
    * @template TConfig
    * @param params 插件构造函数、配置、自声明清单与挂载理由。
+   * @returns 插件挂载与状态登记完成承诺。
    */
   async mount<TConfig = undefined>(params: MountParams<TConfig>): Promise<void> {
     const location = traceFormat.抓取调用位置(new Error().stack, APP_DIR);
     const startMs = performance.now();
+    /**
+     * 挂载结束时统一登记模块清单与插件状态，并输出 [MOUNT] 竖线日志。
+     * @param errMsg 挂载失败时的错误文本（成功时省略）。
+     */
     const finishMount = (errMsg?: string): void => {
       const resources = this.getResourcesService();
       if (resources !== undefined) {
@@ -225,6 +218,7 @@ export class Bus {
         if (error === undefined) {
           out = traceSummary.提炼值摘要(result);
         }
+        //M 若当前无 ALS 会话上下文（如 sessions.create 新建瞬间），尝试从返回值提炼会话 ID。
         let targetSid = activeSid;
         if (targetSid.length === 0 && error === undefined) {
           targetSid = traceSummary.提取会话编号(result);
@@ -269,13 +263,25 @@ export class Bus {
     return value;
   }
 
-  /** 广播纯通知事件（emit 语义，同步触发且无返回值）。 */
+  /**
+   * 广播纯通知事件（emit 语义，同步触发且无返回值）。
+   * @param params 广播事件参数包（from / event / mode / payload / reason）。
+   * @returns 无返回值。
+   */
   emit<E extends EventNamesByMode<'emit'>>(params: EmitParams<E, 'emit'>): void;
 
-  /** 串行派发关口事件（serial 语义，按序等待全部监听者处理完成）。 */
+  /**
+   * 串行派发关口事件（serial 语义，按序等待全部监听者处理完成）。
+   * @param params 串行事件参数包（from / event / mode / payload / reason）。
+   * @returns 全部监听者顺序执行完成承诺。
+   */
   emit<E extends EventNamesByMode<'serial'>>(params: EmitParams<E, 'serial'>): Promise<void>;
 
-  /** 首响应收口派发事件（first 语义，首个监听者返回 true 立即短路停止）。 */
+  /**
+   * 首响应收口派发事件（first 语义，首个监听者返回 true 立即短路停止）。
+   * @param params 首响应事件参数包（from / event / mode / payload / reason）。
+   * @returns 任意监听者收口返回 true，全部跳过则返回 false。
+   */
   emit<E extends EventNamesByMode<'first'>>(params: EmitParams<E, 'first'>): Promise<boolean>;
 
   /**
@@ -336,9 +342,14 @@ export class Bus {
         sid = traceSummary.提取会话编号(payload);
       }
       const startMs = performance.now();
+      /**
+       * 在会话 ALS 上下文内执行真实监听回调，确保内部子调用自动写入该会话切片日志。
+       * @returns 原监听函数返回值（用于透传 first 短路信号）。
+       */
       const invokeHandler = (): BusEventMap[E]['result'] => {
         return this.runWithSession(sid, () => params.handler(payload as BusEventMap[E]['payload']));
       };
+      //G 用观察包装记录 [HANDLE] 耗时并原样透传返回值，绝不干扰 first 语义短路判断。
       return recordUtils.观察执行结果(invokeHandler, (result, error) => {
         const ms = traceFormat.formatElapsedMs(startMs);
         const line = traceFormat.formatBusLine('HANDLE', {
@@ -392,6 +403,7 @@ export class Bus {
 
     for (const arg of args) {
       if (typeof arg === 'string') {
+        //G 仅对 sessions/sessionStore 的首参字符串按会话 ID 匹配，防文件路径误匹配。
         if (plugin === 'sessions' || plugin === 'sessionStore') {
           const directSid = traceSummary.提取会话编号(arg);
           if (directSid.length > 0) return directSid;
@@ -551,6 +563,7 @@ export class Bus {
   private writeLog(line: string, sessionId: string): void {
     if (!this.enableLog) return;
 
+    //M 有归属会话时：总日志仅打一次 [SESSION] 指针行，细节全量路由到单会话切片文件。
     if (sessionId.length > 0) {
       this.announceSessionPointer(sessionId);
       let sessionLogFile = '';

@@ -23,10 +23,14 @@ import * as toolsMod from './Tools.js';
 import type { EventDispatchMode, ModuleManifest, SessionMessage } from './Types.ts';
 import * as checkProbes from './utils/CheckRuntimeProbes.js';
 
-/** 合法的事件投递语义与导出成员类别集合。 */
+/** 合法的事件投递语义集合。 */
 const VALID_DISPATCH_MODES = new Set<EventDispatchMode>(['serial', 'first', 'emit']);
+
+/** 合法的模块导出成员类别集合。 */
 const VALID_EXPORT_KINDS = new Set<string>(['method', 'readonly']);
-const APP_DIR = path.dirname(url.fileURLToPath(import.meta.url));  //M 动态定位源码根目录
+
+/** 动态定位应用源码根目录绝对路径。 */
+const APP_DIR = path.dirname(url.fileURLToPath(import.meta.url));
 
 /** 允许直接使用底层 ctx 原语的基础设施/自检文件白名单。 */
 const RAW_CTX_EXEMPT_FILES = new Set<string>([
@@ -35,30 +39,48 @@ const RAW_CTX_EXEMPT_FILES = new Set<string>([
   'plugins/EventTrace.js',    /** 可选独立旁听插件 */
 ]);
 
-/** 从可能为 undefined 的正则捕获组中读取字符串。 */
+/**
+ * 从可能为 undefined 的正则捕获组中读取字符串。
+ * @param raw 正则匹配捕获组原始值。
+ * @returns 捕获组字符串（未定义时返回空串）。
+ */
 function readCaptureText(raw: string | undefined): string {
   if (raw !== undefined) return raw;
 
   return '';
 }
 
-/** 从可能为 undefined 的索引中读取数字。 */
+/**
+ * 从可能为 undefined 的正则匹配索引中读取偏移位置。
+ * @param raw 正则 match.index 原始偏移值。
+ * @returns 零基字符偏移索引（未定义时返回 0）。
+ */
 function readMatchIndex(raw: number | undefined): number {
   if (raw !== undefined) return raw;
 
   return 0;
 }
 
-/** 提取已挂载 HTTP 渠道内部的 Fastify 实例（供无端口路由 inject 自检）。 */
+/**
+ * 提取已挂载 HTTP 渠道内部的 Fastify 实例（供无端口路由 inject 自检）。
+ * @param ctx 已挂载服务的 Cordis 上下文对象。
+ * @returns 用于无端口 HTTP 探针测试的 Fastify 实例。
+ */
 function resolveWebApiFastify(ctx: unknown): fastifyMod.FastifyInstance {
-  const rec = ctx as { readonly webApi?: webApiMod.WebApiChannel };
+  const rec = ctx as {
+    readonly webApi?: webApiMod.WebApiChannel;  /** 可选已挂载 HTTP 渠道服务实例 */
+  };
   if (rec.webApi === undefined) {
     throw new Error('[Check_App] ctx.webApi 尚未挂载');
   }
   return rec.webApi.getFastifyForTest();
 }
 
-/** 递归收集指定目录下全部 .ts 与 .js 源码文件路径（按路径排序）。 */
+/**
+ * 递归收集指定目录下全部 `.ts` 与 `.js` 源码文件路径（按路径字典序排列）。
+ * @param dirPath 待递归遍历的目录绝对路径。
+ * @returns 排序后的源码文件绝对路径数组。
+ */
 function collectSourceFiles(dirPath: string): string[] {
   const collected: string[] = [];
   for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
@@ -74,19 +96,34 @@ function collectSourceFiles(dirPath: string): string[] {
   return collected.sort();
 }
 
-/** 剥离单行与块级注释但保留换行符（保证静态扫描行号精确）。 */
+/**
+ * 剥离单行与块级注释但保留换行符（保证静态扫描报错行号精确对齐）。
+ * @param source 原始源码全文。
+ * @returns 去除注释内容且保留原行号分布的纯代码文本。
+ */
 function stripCommentsKeepLines(source: string): string {
+  //M 块注释内部只把非换行符替换为空格，确保后续字符偏移转行号完全精确。
   const withoutBlock = source.replace(/\/\*[\s\S]*?\*\//gu, (match) => match.replace(/[^\n]/gu, ' '));
   return withoutBlock.replace(/\/\/[^\n]*/gu, '');
 }
 
-/** 根据字符偏移计算 1 基源码行号。 */
+/**
+ * 根据零基字符偏移计算 1 基源码行号字符串。
+ * @param text 源码全文。
+ * @param index 字符偏移索引。
+ * @returns 1 基源码行号字符串。
+ */
 function getLineNumberAt(text: string, index: number): string {
   const prefix = text.slice(0, index);
   return String(prefix.split('\n').length);
 }
 
-/** 校验单份 ModuleManifest 的字段完整性与枚举合法性。 */
+/**
+ * 校验单份 ModuleManifest 的字段完整性与枚举合法性。
+ * @param manifest 待校验的模块自声明能力清单。
+ * @param errors 违规错误消息收集数组。
+ * @returns 无返回值，发现不合法条目时追加错误信息至 errors。
+ */
 function validateManifest(manifest: ModuleManifest, errors: string[]): void {
   if (manifest.name.trim().length === 0) { errors.push('存在空 name 的 ModuleManifest'); }
   if (manifest.summary.trim().length === 0) { errors.push(`模块 ${manifest.name} 缺少 summary`); }
@@ -105,7 +142,15 @@ function validateManifest(manifest: ModuleManifest, errors: string[]): void {
   }
 }
 
-/** 扫描单个文件中的总线调用（bus.callFn / bus.readVal / bus.emit）并与 manifest 清单对账。 */
+/**
+ * 扫描单个文件中的总线调用（bus.callFn / bus.readVal / bus.emit）并与 manifest 清单静态对账。
+ * @param relPath 相对 src/ 的正斜杠文件路径。
+ * @param cleanText 已剥离注释但保留行号的源码文本。
+ * @param serviceExports 服务键名到合法导出成员集合的映射表。
+ * @param fileEmits 源码相对路径到该模块声明发出事件集合的映射表。
+ * @param errors 静态扫描违例消息收集数组。
+ * @returns 无返回值，发现未声明事件或越界访问时追加错误信息至 errors。
+ */
 function scanBusUsages(
   relPath: string,
   cleanText: string,
@@ -117,6 +162,7 @@ function scanBusUsages(
   if (declaredEmits === undefined) {
     declaredEmits = new Set<string>();
   }
+  //M 核对模块内所有 bus.emit 调用的事件名是否已在该模块的 manifest.emits 中登记。
   const emitBlockRe = /\bbus\.emit\(\s*\{([\s\S]*?)\}\s*\)/gu;
   for (const match of cleanText.matchAll(emitBlockRe)) {
     const eventMatch = /\bevent:\s*['"]([^'"]+)['"]/u.exec(readCaptureText(match[1]));
@@ -129,6 +175,7 @@ function scanBusUsages(
     }
   }
 
+  //M 核对所有跨模块 bus.callFn / bus.readVal 访问的成员是否列在目标服务 manifest.exports 白名单。
   const callBlockRe = /\bbus\.(callFn|readVal)\(\s*\{([\s\S]*?)\}\s*\)/gu;
   for (const match of cleanText.matchAll(callBlockRe)) {
     const body = readCaptureText(match[2]);
@@ -153,13 +200,21 @@ function scanBusUsages(
   }
 }
 
-/** 执行全部静态扫描：零假桩词、禁止业务文件裸调 ctx、bus 静态导出与事件对账。 */
+/**
+ * 执行全部静态扫描：零假桩词校验、禁止业务文件裸调 ctx、bus 静态导出与事件对账。
+ * @param sourceFiles 待扫描的全部源码文件绝对路径列表。
+ * @param serviceExports 服务键名到合法导出成员集合的映射表。
+ * @param fileEmits 源码相对路径到模块声明发出事件集合的映射表。
+ * @param errors 静态扫描违例消息收集数组。
+ * @returns 无返回值，违规明细写入 errors。
+ */
 function runStaticScans(
   sourceFiles: readonly string[],
   serviceExports: ReadonlyMap<string, ReadonlySet<string>>,
   fileEmits: ReadonlyMap<string, ReadonlySet<string>>,
   errors: string[],
 ): void {
+  //G 运行时拼装禁止词正则，避免自身源码文本误触零假桩静态扫描。
   const forbiddenWord = new RegExp(`\\b${'mo'}${'ck'}\\b`, 'iu');
   const bareServiceRe = /\bctx\.(resources|tools|sessions|model|trace|store|sessionStore|webApi)\.([\p{L}\p{N}_$]+)/gu;
   const bareEventRe = /\bctx\.(emit|serial|bail|parallel|on|once)\s*\(/gu;
@@ -173,6 +228,7 @@ function runStaticScans(
         errors.push(`[禁区违例] ${relPath}:${String(index + 1)} 命中禁止词`);
       }
     }
+    //G 放行底层基础设施与自检脚本自身使用 ctx 原语，其余业务与插件文件一律严格拦截。
     if (RAW_CTX_EXEMPT_FILES.has(relPath)) {
       continue;
     }
@@ -195,7 +251,14 @@ function runStaticScans(
   }
 }
 
-/** 断言给定同步动作抛出含期望文本的错误，未抛出或消息不符时记录违例。 */
+/**
+ * 断言给定同步动作抛出含期望文本的错误，未抛出或消息不符时记录违例。
+ * @param label 负测检查项可读名称。
+ * @param expectedFragment 期望抛错消息中必须包含的子串。
+ * @param action 待执行并预期抛出越权异常的同步回调。
+ * @param errors 契约违例消息收集数组。
+ * @returns 无返回值，断言失败时追加错误信息至 errors。
+ */
 function assertThrowsExpected(label: string, expectedFragment: string, action: () => unknown, errors: string[]): void {
   try {
     action();
@@ -207,7 +270,11 @@ function assertThrowsExpected(label: string, expectedFragment: string, action: (
   }
 }
 
-/** 验证清单自登记、20 位 ID、Bus 越权拦截、first 短路、两级日志、Store/HTTP 与 tool_calls。 */
+/**
+ * 验证清单自登记、20 位 ID、Bus 越权拦截、first 短路、两级日志、Store/HTTP 与 tool_calls。
+ * @param errors 运行时契约违例消息收集数组。
+ * @returns 全部运行时契约检查完成承诺（违规项追加至 errors）。
+ */
 async function checkRuntimeContracts(errors: string[]): Promise<void> {
   const tempCheckDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jimu-check-app-'));
   const app = await mainMod.createApp({
@@ -291,7 +358,11 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
   }
 }
 
-/** 实测 bus.emit + bus.on 的 first 短路语义、竖线缩进 [HANDLE] 日志以及按天日志文件落盘。 */
+/**
+ * 实测 bus.emit + bus.on 的 first 短路语义、竖线缩进 [HANDLE] 日志以及按天日志文件落盘。
+ * @param errors 契约违例消息收集数组。
+ * @returns 校验完成承诺（违规项追加至 errors）。
+ */
 async function checkBusFirstAndLogFile(errors: string[]): Promise<void> {
   const tempLogDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jimu-bus-log-'));
   const probeCtx = new cordis.Context();
@@ -323,6 +394,7 @@ async function checkBusFirstAndLogFile(errors: string[]): Promise<void> {
       reason: '验证 first 短路后绝不被触发', handler: () => { secondCalls += 1; return true; },
     });
 
+    //M 发出 first 模式事件，验证首个返回 true 的监听器立即截断后续监听执行。
     const handled = await probeBus.emit({
       from: 'sessions', event: 'session/call-model', mode: 'first',
       payload: {} as never, reason: '自检测试 first 短路与竖线日志输出',
@@ -352,7 +424,10 @@ async function checkBusFirstAndLogFile(errors: string[]): Promise<void> {
   }
 }
 
-/** 串联执行全部静态与运行时校验并输出清晰摘要。 */
+/**
+ * 串联执行全部静态与运行时校验并输出清晰摘要。
+ * @returns 进程退出码（0 表示全量通过，1 表示存在违例或失败）。
+ */
 export async function runChecks(): Promise<number> {
   const errors: string[] = [];
   const sourceFiles = collectSourceFiles(APP_DIR);

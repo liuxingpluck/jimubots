@@ -70,6 +70,7 @@ function getStaticMimeType(filePath) {
 export async function 发送前端静态文件(webDistDir, relativePath, reply) {
   if (webDistDir === undefined) return false;
 
+  //G 拦截空字节、父级目录穿越与反斜杠路径，防止任意本地文件读取。
   if (relativePath.includes('\0') || relativePath.includes('..') || relativePath.includes('\\')) {
     await reply.code(403).send({ ok: false, error: 'forbidden_static_path' });
     return true;
@@ -90,6 +91,7 @@ export async function 发送前端静态文件(webDistDir, relativePath, reply) 
     const fileStat = await fs.stat(candidatePath);
     if (!fileStat.isFile()) return false;
 
+    //G 二次经 realpath 校验符号链接真实目标，阻止 symlink 越权逃逸出 dist/web。
     const realRoot = await fs.realpath(webDistDir);
     const realTarget = await fs.realpath(candidatePath);
     const realRel = path.relative(realRoot, realTarget);
@@ -117,10 +119,15 @@ export async function 发送前端静态文件(webDistDir, relativePath, reply) 
  * 建议英文：registerStaticWebRoutes
  * @param {import('fastify').FastifyInstance} app Fastify 实例。
  * @param {string | undefined} webDistDir 前端构建静态目录绝对路径。
+ * @returns {void} 无返回值。
  */
 export function 挂载前端静态路由(app, webDistDir) {
-  /** 统一响应前端入口 HTML，缺少构建产物时给出明确构建提示。 */
-  const serveIndexPage = async (/** @type {import('fastify').FastifyReply} */ reply) => {
+  /**
+   * 统一响应前端入口 HTML，缺少构建产物时返回 503 构建引导提示。
+   * @param {import('fastify').FastifyReply} reply Fastify 响应对象。
+   * @returns {Promise<void>} 响应发送完成承诺。
+   */
+  const serveIndexPage = async (reply) => {
     const served = await 发送前端静态文件(webDistDir, 'index.html', reply);
     if (served) return;
 

@@ -232,6 +232,7 @@ export class SessionStore extends cordis.Service {
   enqueueSessionWrite(sessionId, taskFn) {
     if (this.disposed) return;
 
+    //M 按会话维护尾随 Promise 链，保证同会话增量落盘严格有序而不同会话互不阻塞。
     let prev = this.writeTailBySession.get(sessionId);
     if (prev === undefined) {
       prev = Promise.resolve();

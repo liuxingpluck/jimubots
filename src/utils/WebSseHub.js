@@ -11,15 +11,22 @@ const TERMINAL_STATES = new Set(['done', 'stopped', 'failed']);
 const SSE_HEARTBEAT_MS = 20_000;
 
 /**
- * @typedef {{
- *   readonly state: string,
- *   readonly steps: number,
- *   readonly reply: string,
- *   readonly botId: string,
- *   readonly botName: string,
- *   readonly model: string,
- *   readonly kind: string,
- * }} SseInitialSnapshot
+ * 单会话 SSE 首次建连推流所需的会话状态快照结构。
+ * @typedef {Object} SseInitialSnapshot
+ * @property {string} state 当前会话运行状态（idle / running / done / stopped / failed）。
+ * @property {number} steps 已累计执行的模型推理步数。
+ * @property {string} reply 最近一轮回复文本或终止原因说明。
+ * @property {string} botId 关联机器人配置 ID。
+ * @property {string} botName 关联机器人显示名称。
+ * @property {string} model 当前绑定的模型标识（provider/model）。
+ * @property {string} kind 会话类型标识（front / work）。
+ */
+
+/**
+ * 单个活跃 SSE 客户端连接句柄契约。
+ * @typedef {Object} SseStreamHandle
+ * @property {(chunk: string) => void} write 向客户端响应流写入 SSE 文本帧或心跳注释。
+ * @property {() => void} end 清理心跳定时器并优雅结束当前 SSE 响应流。
  */
 
 /**
@@ -36,7 +43,7 @@ function formatSseFrame(eventName, payload) {
 export class WebSseHub {
   /** 初始化订阅流映射表。 */
   constructor() {
-    /** @private @readonly @type {Map<string, Set<{ write: (chunk: string) => void, end: () => void }>>} */
+    /** @private @readonly @type {Map<string, Set<SseStreamHandle>>} */
     this.streamsBySession = new Map();
   }
 
@@ -46,8 +53,10 @@ export class WebSseHub {
    * @param {import('fastify').FastifyRequest} req Fastify 请求对象。
    * @param {import('fastify').FastifyReply} reply Fastify 响应对象。
    * @param {SseInitialSnapshot} snapshot 当前会话状态快照。
+   * @returns {void} 无返回值。
    */
   attachStream(sessionId, req, reply, snapshot) {
+    //M 接管 Fastify 底层响应流，自行下发 SSE 响应头并维持持久连接。
     void reply.hijack();
     reply.raw.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
@@ -63,22 +72,29 @@ export class WebSseHub {
     let closed = false;
     /** @type {ReturnType<typeof setInterval> | undefined} */
     let heartbeat;
-    /** @type {Set<{ write: (chunk: string) => void, end: () => void }> | undefined} */
+    /** @type {Set<SseStreamHandle> | undefined} */
     let activeGroup = this.streamsBySession.get(sessionId);
     if (activeGroup === undefined) {
       activeGroup = new Set();
       this.streamsBySession.set(sessionId, activeGroup);
     }
 
-    /** @type {{ write: (chunk: string) => void, end: () => void }} */
+    /** @type {SseStreamHandle} */
     const handle = {
-      /** 写入 SSE 文本块。 */
+      /**
+       * 向当前连接的客户端响应流写入单段 SSE 数据帧或心跳注释。
+       * @param {string} chunk 待写入的 SSE 文本块。
+       * @returns {void} 无返回值。
+       */
       write(chunk) {
         if (!closed && !reply.raw.writableEnded) {
           reply.raw.write(chunk);
         }
       },
-      /** 结束当前 SSE 响应流并触发资源释放。 */
+      /**
+       * 结束当前 SSE 响应流并触发定时器与连接句柄资源释放。
+       * @returns {void} 无返回值。
+       */
       end() {
         cleanup();
         if (!reply.raw.writableEnded) {
@@ -87,7 +103,12 @@ export class WebSseHub {
       },
     };
 
+    /**
+     * 幂等释放心跳定时器并从会话订阅池摘除当前连接句柄。
+     * @returns {void} 无返回值。
+     */
     const cleanup = () => {
+      //G 防止 req.close / reply.close / end() 多路径并发触发导致重复清理。
       if (closed) return;
 
       closed = true;
@@ -105,6 +126,7 @@ export class WebSseHub {
     heartbeat = setInterval(() => {
       handle.write(': ping\n\n');
     }, SSE_HEARTBEAT_MS);
+    //M 调用 unref() 避免空转心跳定时器阻止服务端优雅停机退出。
     heartbeat.unref();
 
     req.raw.on('close', cleanup);
@@ -125,6 +147,7 @@ export class WebSseHub {
     };
     handle.write(formatSseFrame('session', sessionPayload));
 
+    //G 若建连瞬间会话已到达终态，首推 session 后立即补发 done 并收口关闭连接。
     if (TERMINAL_STATES.has(snapshot.state)) {
       handle.write(
         formatSseFrame('done', {

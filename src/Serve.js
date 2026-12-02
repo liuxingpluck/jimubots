@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * 积木 AI HTTP 服务独立启动入口：
- * 解析 --data / --config / --host / --port（默认 127.0.0.1:30286，严禁默认占用线上 30186），
+ * 解析 --data / --config / --host / --port（默认 127.0.0.1:30086，严禁默认占用线上 30186），
  * 装配全套骨架、Store 与 ch_web_api 并对外提供完整前后端服务。
  */
 import * as util from 'node:util';
@@ -10,8 +10,8 @@ import * as mainMod from './Main.js';
 /** 默认 HTTP 监听主机。 */
 const DEFAULT_SERVE_HOST = '127.0.0.1';
 
-/** 默认 HTTP 独立开发端口号。 */
-const DEFAULT_SERVE_PORT = 30286;
+/** 默认 HTTP 独立开发端口号（严格与线上 30186 隔离）。 */
+const DEFAULT_SERVE_PORT = 30086;
 
 /**
  * 解析服务端命令行启动参数。
@@ -48,6 +48,7 @@ export function parseServeArgs(argv) {
   let port = DEFAULT_SERVE_PORT;
   if (parsed.values.port !== undefined) {
     const parsedPort = Number(parsed.values.port);
+    //G 严格拦截非整数或越界端口号，防止底层 Fastify 抛出模糊绑定异常。
     if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
       throw new Error(`非法端口号：${parsed.values.port}`);
     }
@@ -97,7 +98,12 @@ if (import.meta.main) {
   runServe(process.argv.slice(2))
     .then((app) => {
       let closing = false;
+      /**
+       * 幂等响应 SIGINT/SIGTERM 退出信号，优雅释放所有插件与数据库连接后退出进程。
+       * @returns {void} 无返回值。
+       */
       const handleShutdown = () => {
+        //G 防止连续触发 Ctrl+C 导致重复调用 app.close()。
         if (closing) return;
 
         closing = true;
@@ -107,6 +113,7 @@ if (import.meta.main) {
       process.on('SIGTERM', handleShutdown);
     })
     .catch((/** @type {unknown} */ error) => {
+      //G 兜底捕获服务启动失败异常并打印简洁中文错误后非零退出。
       let detail = String(error);
       if (error instanceof Error) {
         detail = error.message;

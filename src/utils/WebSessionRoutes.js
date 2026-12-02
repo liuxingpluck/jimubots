@@ -92,6 +92,7 @@ function buildMemorySessionSnapshot(memSession) {
  *   readonly bus: import('../Bus.ts').Bus,
  *   readonly sseHub: import('./WebSseHub.js').WebSseHub,
  * }} deps Fastify 实例、总线与 SSE 推送管理器。
+ * @returns {void} 无返回值。
  */
 export function 注册会话与对话路由(deps) {
   const app = deps.app;

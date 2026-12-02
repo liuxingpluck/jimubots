@@ -104,6 +104,7 @@ export function getErrorMessage(error) {
 export function 观察执行结果(runner, onDone) {
   try {
     const raw = runner();
+    //M 按鸭子类型识别 PromiseLike 异步结果：异步挂接 .then 回调，同步立即执行 onDone。
     const isAsync = (typeof raw === 'object' || typeof raw === 'function')
       && raw !== null && typeof (/** @type {{ readonly then?: unknown }} */ (raw)).then === 'function';
     if (isAsync) {

@@ -185,11 +185,20 @@ function 打开双运行时连接(dbPath) {
     };
 
     return {
-      /** 执行无返回值的 DDL/PRAGMA 语句。 */
+      /**
+       * 执行无返回值的 DDL/PRAGMA 语句。
+       * @param {string} sqlText 原生 SQL 语句。
+       * @returns {void} 无返回值。
+       */
       exec(sqlText) {
         rawDb.exec(sqlText);
       },
-      /** 执行参数化写入语句并返回影响行数。 */
+      /**
+       * 执行参数化写入语句并返回影响行数与自增行号。
+       * @param {string} sqlText 参数化写 SQL 语句。
+       * @param {readonly unknown[]} [params] 绑定参数数组。
+       * @returns {import('../Types.ts').StoreSqlRunResult} 影响行数与最近插入行主键值。
+       */
       run(sqlText, params) {
         return withBunStmt(sqlText, params, (stmt, bindings) => {
           const res = /** @type {{ readonly changes?: unknown, readonly lastInsertRowid?: unknown }} */ (
@@ -201,7 +210,12 @@ function 打开双运行时连接(dbPath) {
           };
         });
       },
-      /** 执行参数化查询并返回普通对象数组。 */
+      /**
+       * 执行参数化查询并返回标准普通对象数组。
+       * @param {string} sqlText 参数化 SELECT 语句。
+       * @param {readonly unknown[]} [params] 绑定参数数组。
+       * @returns {Record<string, unknown>[]} 拷贝后的普通键值对象行数组。
+       */
       allObjects(sqlText, params) {
         return withBunStmt(sqlText, params, (stmt, bindings) => {
           const rawRows = stmt.all(...bindings);
@@ -216,24 +230,39 @@ function 打开双运行时连接(dbPath) {
           return output;
         });
       },
-      /** 执行参数化查询并返回首行普通对象。 */
+      /**
+       * 执行参数化查询并返回首行普通对象（无结果返回 undefined）。
+       * @param {string} sqlText 参数化 SELECT 语句。
+       * @param {readonly unknown[]} [params] 绑定参数数组。
+       * @returns {Record<string, unknown> | undefined} 首行普通对象或 undefined。
+       */
       getObject(sqlText, params) {
         return withBunStmt(sqlText, params, (stmt, bindings) => 拷贝普通行(stmt.get(...bindings)));
       },
-      /** 供 drizzle-orm/sqlite-proxy 调用的异步执行桥接。 */
+      /**
+       * 供 `drizzle-orm/sqlite-proxy` 调用的 Bun SQLite 异步执行桥接。
+       * @param {string} sqlText Drizzle 编译生成的参数化 SQL。
+       * @param {readonly unknown[]} params Drizzle 传入的绑定参数数组。
+       * @param {'run' | 'all' | 'values' | 'get'} method 查询执行模式。
+       * @returns {Promise<{ rows: unknown[] }>} 适配 Drizzle 代理协议的行数组包。
+       */
       async drizzleCallback(sqlText, params, method) {
         return withBunStmt(sqlText, params, (stmt, bindings) => {
           if (method === 'run') {
             stmt.run(...bindings);
             return { rows: [] };
           }
+          //M Bun sqlite 使用 stmt.values() 直接返回按列顺序排列的值数组供 Drizzle 映射。
           const valueRows = stmt.values(...bindings);
           if (method === 'get') return { rows: valueRows[0] };
 
           return { rows: valueRows };
         });
       },
-      /** 释放 SQLite 数据库句柄（非内存库先检查点收口 WAL）。 */
+      /**
+       * 释放 Bun SQLite 数据库句柄（非内存库关闭前先截断收敛 WAL 日志）。
+       * @returns {void} 无返回值。
+       */
       close() {
         if (dbPath !== ':memory:') {
           try {
@@ -247,6 +276,7 @@ function 打开双运行时连接(dbPath) {
     };
   }
 
+  //M Node v24 分支：加载内置 node:sqlite DatabaseSync 并开启 WAL + 5s 锁等待。
   const nodeSqlite = /** @type {typeof import('node:sqlite')} */ (加载内置模块('node:sqlite'));
   const rawDb = new nodeSqlite.DatabaseSync(dbPath);
   rawDb.exec('PRAGMA journal_mode = WAL;');
@@ -254,11 +284,20 @@ function 打开双运行时连接(dbPath) {
   rawDb.exec('PRAGMA foreign_keys = ON;');
 
   return {
-    /** 执行无返回值的 DDL/PRAGMA 语句。 */
+    /**
+     * 执行无返回值的 DDL/PRAGMA 语句。
+     * @param {string} sqlText 原生 SQL 语句。
+     * @returns {void} 无返回值。
+     */
     exec(sqlText) {
       rawDb.exec(sqlText);
     },
-    /** 执行参数化写入语句并返回影响行数。 */
+    /**
+     * 执行参数化写入语句并返回影响行数与自增行号。
+     * @param {string} sqlText 参数化写 SQL 语句。
+     * @param {readonly unknown[]} [params] 绑定参数数组。
+     * @returns {import('../Types.ts').StoreSqlRunResult} 影响行数与最近插入行主键值。
+     */
     run(sqlText, params) {
       const bindings = 规整绑定参数(params);
       const stmt = rawDb.prepare(sqlText);
@@ -268,7 +307,12 @@ function 打开双运行时连接(dbPath) {
         lastInsertRowid: Number(res.lastInsertRowid),
       };
     },
-    /** 执行参数化查询并返回普通对象数组。 */
+    /**
+     * 执行参数化查询并返回标准普通对象数组。
+     * @param {string} sqlText 参数化 SELECT 语句。
+     * @param {readonly unknown[]} [params] 绑定参数数组。
+     * @returns {Record<string, unknown>[]} 拷贝后的普通键值对象行数组。
+     */
     allObjects(sqlText, params) {
       const bindings = 规整绑定参数(params);
       const stmt = rawDb.prepare(sqlText);
@@ -283,13 +327,24 @@ function 打开双运行时连接(dbPath) {
       }
       return output;
     },
-    /** 执行参数化查询并返回首行普通对象。 */
+    /**
+     * 执行参数化查询并返回首行普通对象（无结果返回 undefined）。
+     * @param {string} sqlText 参数化 SELECT 语句。
+     * @param {readonly unknown[]} [params] 绑定参数数组。
+     * @returns {Record<string, unknown> | undefined} 首行普通对象或 undefined。
+     */
     getObject(sqlText, params) {
       const bindings = 规整绑定参数(params);
       const stmt = rawDb.prepare(sqlText);
       return 拷贝普通行(stmt.get(...bindings));
     },
-    /** 供 drizzle-orm/sqlite-proxy 调用的异步执行桥接。 */
+    /**
+     * 供 `drizzle-orm/sqlite-proxy` 调用的 Node SQLite 异步执行桥接。
+     * @param {string} sqlText Drizzle 编译生成的参数化 SQL。
+     * @param {readonly unknown[]} params Drizzle 传入的绑定参数数组。
+     * @param {'run' | 'all' | 'values' | 'get'} method 查询执行模式。
+     * @returns {Promise<{ rows: unknown[] }>} 适配 Drizzle 代理协议的行数组包。
+     */
     async drizzleCallback(sqlText, params, method) {
       const bindings = 规整绑定参数(params);
       const stmt = rawDb.prepare(sqlText);
@@ -299,7 +354,10 @@ function 打开双运行时连接(dbPath) {
       }
       return 读取Node数组行(stmt, bindings, method);
     },
-    /** 释放 SQLite 数据库句柄。 */
+    /**
+     * 释放 Node SQLite 数据库句柄。
+     * @returns {void} 无返回值。
+     */
     close() {
       rawDb.close();
     },

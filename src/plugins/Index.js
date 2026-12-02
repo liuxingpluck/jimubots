@@ -22,6 +22,7 @@ export * from './ch_web_api.js';
  * @returns {Promise<void>} 全部插件挂载与就绪承诺。
  */
 export async function 装配内置插件(bus, options) {
+  //M 按依赖序装配：存储底座(Store/SessionStore) -> 可选旁听(EventTrace) -> 模型与渠道 -> 外部扩展。
   if (options.enableStore !== false) {
     await bus.mount({
       plugin: storeMod.Store,

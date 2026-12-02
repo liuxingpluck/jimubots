@@ -97,6 +97,7 @@ export class Tools extends cordis.Service {
 
     /** @type {import('./Types.ts').ToolGate} */
     const toolGate = { session, call: toolCall };
+    //M 关口三：顺序询问安全/策略插件是否拒单次(deny)或喊停整轮(stop)。
     await this.bus.emit({
       from: 'tools',
       event: 'session/before-tool',
