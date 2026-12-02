@@ -4,13 +4,14 @@
 
 ```text
 Cli.ts::runCli(argv)
-  ├─ util.parseArgs(argv)                                  解析 --data / --config / --bot / --model / 对话正文
+  ├─ util.parseArgs(argv)                                  解析 --data / --config / --bot / --model / --trace / 对话正文
   ├─ Main.ts::createApp8(options)                          装配纯净 Cordis 4 容器
   │   ├─ ctx.plugin(Resources)                             无损读取 config.yaml（ConfigParser.ts）
   │   │   └─ resources.recordModuleManifest(Resources)     自登记清单（发出 resources/config-reloaded）
   │   ├─ ctx.plugin(Tools)                                 初始化工具登记表与关口三（session/before-tool）
   │   ├─ ctx.plugin(Sessions)                              初始化会话状态机（20 位时间 ID：YYYYMMDDHHmmssSSS + 3位随机）
   │   ├─ ctx.resources.recordModuleManifest(...)           集中登记 Tools / Sessions / App 清单
+  │   ├─ [可选 --trace / TRACE_EVENTS=1] ctx.plugin(EventTrace)  纯旁听竖线时间轴（排在 ModelRunner 前，不短路 first）
   │   ├─ ctx.plugin(ModelRunner)                           挂载模型运行服务
   │   │   └─ ctx.on('session/call-model', handleCallModel) 监听模型调用事件（first 收口语义）
   │   └─ ctx.emit('app/ready', argv)                       [emit]   全部装配完毕，广播开工通知

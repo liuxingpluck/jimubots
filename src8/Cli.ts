@@ -11,6 +11,8 @@ export interface CliOptions {
   readonly configPath?: string;    /** 可选显式 config.yaml 路径 */
   readonly botId?: string;         /** 指定使用的机器人 ID 或名称 */
   readonly model?: string;         /** 可选覆盖使用的模型标识（provider/model） */
+  readonly trace: boolean;         /** 是否开启竖线时间轴事件追踪（--trace） */
+  readonly traceFile?: string;     /** 可选事件 JSONL 落盘路径（--trace-file） */
   readonly message: string;        /** 待发送的对话文本 */
 }
 
@@ -24,12 +26,14 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
     args: [...argv],              /** 待解析的命令行参数切片 */
     allowPositionals: true,       /** 允许位置参数作为对话正文 */
     options: {
-      data: { type: 'string' },    /** 数据目录路径参数 */
-      config: { type: 'string' },  /** 显式 config.yaml 路径参数 */
-      bot: { type: 'string' },     /** 机器人 ID 或名称参数 */
-      model: { type: 'string' },   /** 模型标识覆盖参数 */
-      prompt: { type: 'string' },  /** 可选命名提问文本参数 */
-    },                             /** 命名命令行选项声明表 */
+      data: { type: 'string' },          /** 数据目录路径参数 */
+      config: { type: 'string' },        /** 显式 config.yaml 路径参数 */
+      bot: { type: 'string' },           /** 机器人 ID 或名称参数 */
+      model: { type: 'string' },         /** 模型标识覆盖参数 */
+      prompt: { type: 'string' },        /** 可选命名提问文本参数 */
+      trace: { type: 'boolean' },        /** 开启竖线时间轴事件追踪开关 */
+      'trace-file': { type: 'string' },  /** 可选事件追踪 JSONL 落盘路径 */
+    },                                   /** 命名命令行选项声明表 */
   });
 
   const parts: string[] = [];  //M 合并 --prompt 与位置参数作为最终对话正文
@@ -38,12 +42,15 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
   }
   parts.push(...parsed.positionals);
 
+  const traceFile = parsed.values['trace-file'];
   return {
-    dataDir: parsed.values.data ?? mainMod.DEFAULT_DATA_DIR,  /** 数据目录路径 */
-    configPath: parsed.values.config,                         /** 可选显式 config.yaml 路径 */
-    botId: parsed.values.bot,                                 /** 指定机器人 ID */
-    model: parsed.values.model,                               /** 可选模型覆盖 */
-    message: parts.join(' ').trim(),                          /** 待发送的对话文本 */
+    dataDir: parsed.values.data ?? mainMod.DEFAULT_DATA_DIR,       /** 数据目录路径 */
+    configPath: parsed.values.config,                              /** 可选显式 config.yaml 路径 */
+    botId: parsed.values.bot,                                      /** 指定机器人 ID */
+    model: parsed.values.model,                                    /** 可选模型覆盖 */
+    trace: parsed.values.trace === true || traceFile !== undefined, /** 开启事件追踪 */
+    traceFile,                                                     /** 可选事件落盘路径 */
+    message: parts.join(' ').trim(),                               /** 待发送的对话文本 */
   };
 }
 
@@ -56,7 +63,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   const options = parseCliArgs(argv);
   //G 缺少提问文本时直接打印用法并退出 2，不进入多余交互循环。
   if (options.message.length === 0) {
-    console.error('用法：bun src8/Cli.ts [--data <dir>] [--bot <id>] [--model <provider/model>] "<提问内容>"');
+    console.error(
+      '用法：bun src8/Cli.ts [--data <dir>] [--bot <id>] [--model <provider/model>] [--trace] "<提问内容>"',
+    );
     return 2;
   }
 
@@ -64,6 +73,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     dataDir: options.dataDir,        /** 数据目录路径 */
     configPath: options.configPath,  /** 可选显式 config.yaml 路径 */
     argv,                            /** 透传命令行参数 */
+    traceEvents: options.trace,      /** 可选竖线时间轴事件追踪开关 */
+    traceFile: options.traceFile,    /** 可选事件 JSONL 落盘路径 */
   });
 
   try {

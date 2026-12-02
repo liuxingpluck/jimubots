@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import * as url from 'node:url';
 import * as cordis from 'cordis';
 import * as mainMod from './Main.ts';
+import * as eventTraceMod from './plugins/EventTrace.ts';
 import * as modelRunnerMod from './plugins/ModelRunner.ts';
 import * as resourcesMod from './Resources.ts';
 import * as sessionsMod from './Sessions.ts';
@@ -88,7 +89,7 @@ function runStaticScans(
   errors: string[],
 ): void {
   const forbiddenWord = new RegExp(`\\b${'mo'}${'ck'}\\b`, 'iu');
-  const accessPattern = /\bctx\.(resources|tools|sessions|model)\.([A-Za-z_$][A-Za-z0-9_$]*)/gu;
+  const accessPattern = /\bctx\.(resources|tools|sessions|model|trace)\.([A-Za-z_$][A-Za-z0-9_$]*)/gu;
   const emitPatterns = [
     /\.(?:emit|serial|bail|parallel)\(\s*['"]((?:session\/|resources\/|app\/)[^'"]+)['"]/gu,
     /dispatchFirst\(\s*[^,]+,\s*['"]((?:session\/|resources\/|app\/)[^'"]+)['"]/gu,
@@ -186,6 +187,23 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
   if (serialized[1]?.role !== 'assistant' || serialized[1].tool_calls?.[0]?.function.name !== 'ping') {
     errors.push('[tool_calls 修复失效] buildOpenAiMessages 未保留 assistant.tool_calls');
   }
+  //M 验证 EventTrace 纯旁听插件：开启 traceEvents 时能捕获 app/ready 与 session/new-message 且不短路。
+  const seenEvents: string[] = [];
+  const tracedApp = await mainMod.createApp8({
+    configYaml: '',                                         /** 空配置用于纯本地事件探针 */
+    traceEvents: true,                                      /** 开启纯旁听事件追踪 */
+    traceSilent: true,                                      /** 自检期静默终端输出 */
+    onTraceRecord: (_line, name) => seenEvents.push(name),  /** 收集捕获到的事件名 */
+  });
+  try {
+    const tracedSession = tracedApp.ctx.sessions.create({ model: 'xiaomi/mimo-v2.6-flash' });
+    tracedSession.send('ping');
+    if (!seenEvents.includes('app/ready') || !seenEvents.includes('session/new-message')) {
+      errors.push(`[事件追踪失效] 未捕获预期事件，实际：${seenEvents.join(',')}`);
+    }
+  } finally {
+    await tracedApp.close();
+  }
 }
 
 /**
@@ -197,7 +215,7 @@ export async function runChecks(): Promise<number> {
   const tsFiles = collectTsFiles(SRC8_DIR);
   const manifests: readonly ModuleManifest[] = [
     resourcesMod.Resources.manifest, toolsMod.Tools.manifest, sessionsMod.Sessions.manifest,
-    modelRunnerMod.ModelRunner.manifest, mainMod.APP_MANIFEST,
+    modelRunnerMod.ModelRunner.manifest, eventTraceMod.EventTrace.manifest, mainMod.APP_MANIFEST,
   ];
   const serviceExports = new Map<string, ReadonlySet<string>>();
   for (const manifest of manifests) {
@@ -211,6 +229,7 @@ export async function runChecks(): Promise<number> {
     ['Tools.ts', new Set(toolsMod.Tools.manifest.emits.map((spec) => spec.event))],
     ['Sessions.ts', new Set(sessionsMod.Sessions.manifest.emits.map((spec) => spec.event))],
     ['plugins/ModelRunner.ts', new Set(modelRunnerMod.ModelRunner.manifest.emits.map((spec) => spec.event))],
+    ['plugins/EventTrace.ts', new Set(eventTraceMod.EventTrace.manifest.emits.map((spec) => spec.event))],
     ['Main.ts', new Set(mainMod.APP_MANIFEST.emits.map((spec) => spec.event))],
   ]);
 
