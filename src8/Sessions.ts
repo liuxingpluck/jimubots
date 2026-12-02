@@ -8,8 +8,9 @@ import * as contractMod from './Contract.ts';
 import type { ToolDone } from './Tools.ts';
 import type {
   CreateSessionOptions, ModelAnswer, ModuleManifest, SessionMessage,
-  SessionMeta, SessionRow, SessionState, ToolCall, ToolSummary,
+  SessionRow, SessionState, ToolCall, ToolSummary,
 } from './Types.ts';
+import * as sessionUtils from './utils/SessionUtils.ts';
 
 declare module 'cordis' {
   interface Context {
@@ -52,49 +53,6 @@ const MAX_LOOP_STEPS = 9999;
 
 /** 默认内存中保留的最近会话上限。 */
 const DEFAULT_MAX_CACHED_SESSIONS = 200;
-
-/**
- * 依据 CreateSessionOptions 构建初始 SessionRow（过滤原型污染键并归一初始状态）。
- * @param id 会话唯一 ID。
- * @param options 创建与恢复选项。
- * @returns 初始会话状态行快照。
- */
-function buildInitialSessionRow(id: string, options?: CreateSessionOptions): SessionRow {
-  //G 历史种子残留的 running 状态已无存活执行循环，恢复时降级为 idle 防重入死锁。
-  let initialState: SessionState = options?.seed?.state ?? 'idle';
-  if (initialState === 'running') {
-    initialState = 'idle';
-  }
-  const rawMeta = options?.seed?.meta ?? options?.meta;
-  const initialMeta: SessionMeta = {};  //M 浅拷贝隔离后的扩展元数据
-  if (rawMeta !== undefined) {
-    for (const [key, value] of Object.entries(rawMeta)) {
-      //G 拦截原型污染保留键，防止外部种子数据污染 session.row.meta 原型链。
-      if (key === '__proto__' || key === 'constructor' || key === 'prototype') { continue; }
-      initialMeta[key] = value;
-    }
-  }
-  return {
-    id,                                 /** 会话唯一 ID */
-    kind: options?.kind ?? 'front',     /** 会话类型（默认 front） */
-    model: options?.model ?? '',        /** 绑定模型标识（由配置或调用方显式指定） */
-    state: initialState,                /** 归一化后的初始运行状态 */
-    steps: options?.seed?.steps ?? 0,   /** 累计执行步数 */
-    reply: options?.seed?.reply ?? '',  /** 最近一轮最终回复或终止原因 */
-    meta: initialMeta,                  /** 插件扩展元数据 */
-  };
-}
-
-/**
- * 刷新 Map 条目的 LRU 访问顺序（移到队尾）。
- * @param map 目标 Map 容器。
- * @param key 键。
- * @param value 值。
- */
-function touchLru<K, V>(map: Map<K, V>, key: K, value: V): void {
-  map.delete(key);
-  map.set(key, value);
-}
 
 /** 单场会话实例：持有消息历史与推进主循环。 */
 export class Session {
@@ -340,13 +298,13 @@ export class Sessions extends cordis.Service {
     //M 命中已有会话时按需覆盖模型并刷新 LRU 顺位，避免重复创建同 ID 会话。
     if (existing !== undefined) {
       if (options?.model !== undefined) { existing.row.model = options.model; }
-      touchLru(this.sessionRecords, sessionId, existing);
+      sessionUtils.touchLru(this.sessionRecords, sessionId, existing);
       return existing;
     }
 
-    const created = new Session(this.ctx, buildInitialSessionRow(sessionId, options));
+    const created = new Session(this.ctx, sessionUtils.buildInitialSessionRow(sessionId, options));
     if (options?.seed?.messages !== undefined) { created.messages.push(...options.seed.messages); }
-    touchLru(this.sessionRecords, sessionId, created);
+    sessionUtils.touchLru(this.sessionRecords, sessionId, created);
     this.evictExcessIdle();
     return created;
   }
@@ -358,7 +316,7 @@ export class Sessions extends cordis.Service {
    */
   get(sessionId: string): Session | undefined {
     const cached = this.sessionRecords.get(sessionId);
-    if (cached !== undefined) { touchLru(this.sessionRecords, sessionId, cached); }
+    if (cached !== undefined) { sessionUtils.touchLru(this.sessionRecords, sessionId, cached); }
     return cached;
   }
 
