@@ -23,6 +23,7 @@ import type {
 import type { PluginContract } from '../Contract.ts';
 import * as scaffoldMod from './ContextScaffold.ts';
 import * as hubMod from './HubService.ts';
+import * as branchMod from './PeerBranchSession.ts';
 import * as spokeMod from './SpokeClient.ts';
 import * as typesMod from './Types.ts';
 import type {
@@ -498,16 +499,13 @@ export class PeerNodeService extends cordis.Service {
       const nodeSummary = this.hub.getNodeSummary(rawNodeId);
       if (nodeSummary === undefined) return;
 
-      let expectedSessionId = `ses_peer_${rawNodeId}`;
-      if (nodeSummary.targetBotId !== undefined) {
-        expectedSessionId = hubMod.buildModeAPeerSessionId(nodeSummary.targetBotId, rawNodeId);
-      }
-      const rawSessionId = rawPayload.sessionId;
-      const hasSessionId = rawSessionId !== undefined && rawSessionId !== null;
-      if (hasSessionId) {
-        if (typeof rawSessionId !== 'string' || rawSessionId.trim() !== expectedSessionId) return;
-      }
-      if (!hasSessionId && rawPayload.source === 'relay') return;
+      const sessionCheck = branchMod.validateChannelSendSession({
+        rawSessionId: rawPayload.sessionId,
+        source: rawPayload.source,
+        nodeId: rawNodeId,
+        targetBotId: nodeSummary.targetBotId,
+      });
+      if (!sessionCheck.allowed) return;
 
       if (nodeSummary.targetBotId !== undefined) {
         const relaySvc = this.ctx.get('relay');
@@ -525,6 +523,7 @@ export class PeerNodeService extends cordis.Service {
           text,
           sender: 'assistant',
           senderName,
+          hubSessionId: sessionCheck.hubSessionId,
           requireFromWorker,
           replyToMessageId,
           enqueueIfOffline: true,
@@ -564,6 +563,7 @@ export class PeerNodeService extends cordis.Service {
         text: payload.text,
         sender: 'owner',
         senderName: payload.senderName || '主机负责人',
+        hubSessionId: payload.sessionId,
         enqueueIfOffline: true,
       });
       payload.handled = true;

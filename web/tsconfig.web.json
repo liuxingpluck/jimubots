@@ -44,11 +44,13 @@
       "@web/PeerNodeModal": ["./PeerNodeModal.tsx"],
       "@web/ReplyAckDrawer": ["./ReplyAckDrawer.tsx"],
       "@web/BotsSidebar": ["./BotsSidebar.tsx"],
-      "@web/BotSessionsTab": ["./BotSessionsTab.tsx"]
+      "@web/BotSessionsTab": ["./BotSessionsTab.tsx"],
+      "@web/BotSelectionHelpers": ["./BotSelectionHelpers.ts"]
     }
   },
   "include": [
     "./Main.tsx",
+    "./BotSelectionHelpers.ts",
     "./TitleBar.tsx",
     "./ResizableColumns.tsx",
     "./NativeShell.ts",

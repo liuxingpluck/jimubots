@@ -16,6 +16,7 @@ import * as yaml from 'yaml';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as scaffoldMod from './ContextScaffold.ts';
+import * as branchMod from './PeerBranchSession.ts';
 import * as typesMod from './Types.ts';
 import type {
   ExecRemoteToolResult,
@@ -123,6 +124,8 @@ export interface SendChatReplyToPeerInput {
   readonly senderName: string;                  /** 回复者展示名称 */
   readonly botId?: string;                      /** 可选目标机器人 ID（默认取节点强绑定 targetBotId） */
   readonly requestId?: string;                  /** 可选关联原 chat_send 请求 ID */
+  readonly hubSessionId?: string;               /** 可选关联 Hub 隔离会话 ID（用于反查分支映射） */
+  readonly branchSessionId?: string;            /** 可选显式回显的 Spoke 分支会话 ID */
   readonly replyToMessageId?: string;           /** 可选关联协同消息 ID */
   readonly requireFromWorker?: string;          /** 可选发信 Worker 归属核验字段 */
   readonly enqueueIfOffline?: boolean;          /** 离线时是否缓存待重连补发（默认 true） */
@@ -304,17 +307,7 @@ function readNonEmptyString(rawVal: unknown, fallback: string): string {
   return fallback;
 }
 
-/**
- * 构造 Mode A 严格按好友隔离的确定性会话 ID：`ses_peer_<targetBotId>_<nodeId>`。
- * @param targetBotId Hub 侧强绑定的目标机器人 ID。
- * @param nodeId 友机节点唯一 ID。
- * @returns 确定性隔离会话 ID。
- */
-export function buildModeAPeerSessionId(targetBotId: string, nodeId: string): string {
-  const safeBot = targetBotId.trim().replace(/[\s/\\:*?"<>|\0\r\n]+/gu, '_');
-  const safeNode = scaffoldMod.validatePeerNodeId(nodeId);
-  return `ses_peer_${safeBot}_${safeNode}`;
-}
+export const buildModeAPeerSessionId = branchMod.buildModeAPeerSessionId;
 
 /** 离线可缓存的 Hub 下行聊天帧联合类型。 */
 type OutboundPeerChatFrame = PeerWsChatOutFrame | PeerWsChatReplyFrame;
@@ -373,7 +366,7 @@ export class HubService {
   private readonly activeSocketCredentialIds = new Map<string, string>();          /** nodeId → 在线 WS 绑定凭证 ID */
   private readonly socketAlive = new Map<string, boolean>();                       /** nodeId → WS 最近探测活性标记 */
   private readonly pendingChatOut = new Map<string, OutboundPeerChatFrame[]>();    /** 离线待推消息队列 */
-  private readonly relayRequestIdByMessageId = new Map<string, string>();          /** relayMessageId → requestId */
+  private readonly branchStore = new branchMod.PeerBranchStore();                  /** 分支映射与 Relay 关联表 */
   private readonly pendingToolCalls = new Map<string, PendingToolExecution>();     /** 挂起待返回工具调用 */
   private readonly chatInBuckets = new Map<string, ChatInRateBucket>();            /** nodeId → chat_in 速率桶 */
   private lastSeenDirty = false;                                                   /** 节点活跃时间待写盘脏标记 */
@@ -1464,13 +1457,11 @@ export class HubService {
       if (node.status !== 'active') {
         continue;
       }
-      if (node.targetBotId !== undefined) {
-        if (buildModeAPeerSessionId(node.targetBotId, node.nodeId) === cleanSid) {
-          matches.push(node);
-        }
+      const expectedBot = node.targetBotId ?? cleanBotId;
+      if (expectedBot.length === 0) {
         continue;
       }
-      if (cleanBotId.length > 0 && buildModeAPeerSessionId(cleanBotId, node.nodeId) === cleanSid) {
+      if (branchMod.matchesPeerNodeSession({ sessionId: cleanSid, targetBotId: expectedBot, nodeId: node.nodeId })) {
         matches.push(node);
       }
     }
@@ -1529,10 +1520,21 @@ export class HubService {
     }
     const senderName = input.senderName.trim() || defaultSenderName;
 
-    let resolvedRequestId = input.requestId?.trim();
-    if ((resolvedRequestId === undefined || resolvedRequestId.length === 0) && input.replyToMessageId !== undefined) {
-      resolvedRequestId = this.consumeRelayRequestId(input.replyToMessageId);
+    let relayMeta: branchMod.RelayBranchMeta | undefined;
+    if (input.replyToMessageId !== undefined) {
+      relayMeta = this.branchStore.consumeRelayMeta(input.replyToMessageId);
     }
+    let resolvedRequestId = input.requestId?.trim();
+    if (resolvedRequestId === undefined || resolvedRequestId.length === 0) {
+      resolvedRequestId = relayMeta?.requestId;
+    }
+    const resolvedBranchId = branchMod.normalizeBranchSessionId(input.branchSessionId)
+      ?? relayMeta?.branchSessionId
+      ?? this.branchStore.lookupBranchByHubSession({
+        nodeDir: this.getNodeAuditDir(nodeId),
+        nodeId,
+        hubSessionId: input.hubSessionId,
+      });
 
     let auditSenderLabel = `AI (${senderName})`;
     if (input.sender === 'owner') {
@@ -1550,6 +1552,7 @@ export class HubService {
       id: messageId,
       ...(resolvedRequestId !== undefined && resolvedRequestId.length > 0 && { requestId: resolvedRequestId }),
       botId: effectiveBotId,
+      ...(resolvedBranchId !== undefined && { branchSessionId: resolvedBranchId }),
       text: cleanText,
       sender: input.sender,
       senderName,
@@ -1581,38 +1584,6 @@ export class HubService {
       });
     }
     return { delivered, messageId };
-  }
-
-  /**
-   * 登记 Relay 协同消息 ID 到 Spoke `chat_send` 请求 ID 的有界关联表（最多保留 1000 条）。
-   * @param relayMessageId Relay 协同消息主键 ID。
-   * @param requestId Spoke 发来的请求追踪 ID。
-   */
-  private rememberRelayRequestId(relayMessageId: string, requestId: string): void {
-    this.relayRequestIdByMessageId.delete(relayMessageId);
-    this.relayRequestIdByMessageId.set(relayMessageId, requestId);
-    if (this.relayRequestIdByMessageId.size > 1000) {
-      const oldest = this.relayRequestIdByMessageId.keys().next().value;
-      if (oldest !== undefined) {
-        this.relayRequestIdByMessageId.delete(oldest);
-      }
-    }
-  }
-
-  /**
-   * 按 Relay 协同消息 ID 取出并消费关联的 Spoke `requestId`。
-   * @param relayMessageId Relay 协同消息主键 ID。
-   * @returns 关联的 `requestId` 或 undefined。
-   */
-  private consumeRelayRequestId(relayMessageId: string): string | undefined {
-    const key = relayMessageId.trim();
-    if (key.length === 0) return undefined;
-
-    const hit = this.relayRequestIdByMessageId.get(key);
-    if (hit !== undefined) {
-      this.relayRequestIdByMessageId.delete(key);
-    }
-    return hit;
   }
 
   /**
@@ -1883,6 +1854,7 @@ export class HubService {
     this.activeSocketCredentialIds.clear();
     this.socketAlive.clear();
     this.chatInBuckets.clear();
+    this.branchStore.clear();
     for (const [callId, pending] of Array.from(this.pendingToolCalls.entries())) {
       this.pendingToolCalls.delete(callId);
       clearTimeout(pending.timer);
@@ -2088,7 +2060,16 @@ export class HubService {
 
     const cleanText = rawFrame.text.trim().slice(0, 64_000);
     const taggedText = `[${node.displayName}] ${cleanText}`;
-    const peerSessionId = buildModeAPeerSessionId(targetBot.id, node.nodeId);
+    const branchSessionId = branchMod.normalizeBranchSessionId(rawFrame.branchSessionId);
+    const peerSessionId = branchMod.buildModeAPeerSessionId(targetBot.id, node.nodeId, branchSessionId);
+    if (branchSessionId !== undefined) {
+      this.branchStore.recordBranch({
+        nodeDir: this.getNodeAuditDir(node.nodeId),
+        nodeId: node.nodeId,
+        hubSessionId: peerSessionId,
+        branchSessionId,
+      });
+    }
 
     //M 1. 立即回传轻量非流式处理中状态帧（不推 token 流）。
     const statusFrame: PeerWsChatStatusFrame = {
@@ -2097,6 +2078,7 @@ export class HubService {
       status: 'processing',
       message: '已送达远程，处理中…',
       botId: targetBot.id,
+      ...(branchSessionId !== undefined && { branchSessionId }),
       timestamp: ts,
     };
     this.safeSendFrame(ws, statusFrame);
@@ -2145,7 +2127,11 @@ export class HubService {
           direction: 'inbound',
           createdAt: ts,
         });
-        this.rememberRelayRequestId(String(enqueued.id), requestId);
+        this.branchStore.rememberRelayMeta({
+          relayMessageId: String(enqueued.id),
+          requestId,
+          branchSessionId,
+        });
 
         await botsSvc.mirrorInboundMessage({
           sessionId: peerSessionId,
@@ -2171,6 +2157,7 @@ export class HubService {
           status: 'failed',
           message: '远程协同队列转发失败，请稍后重试',
           botId: targetBot.id,
+          ...(branchSessionId !== undefined && { branchSessionId }),
           timestamp: Date.now(),
         };
         this.safeSendFrame(ws, failFrame);
@@ -2204,6 +2191,8 @@ export class HubService {
           sender: 'assistant',
           senderName: targetBot.name,
           requestId,
+          hubSessionId: peerSessionId,
+          branchSessionId,
           enqueueIfOffline: true,
         });
         return;
@@ -2214,6 +2203,7 @@ export class HubService {
         status: 'failed',
         message: '远程助手未返回有效回复，请稍后重试',
         botId: targetBot.id,
+        ...(branchSessionId !== undefined && { branchSessionId }),
         timestamp: Date.now(),
       };
       this.safeSendFrame(ws, emptyFrame);
@@ -2224,6 +2214,7 @@ export class HubService {
         status: 'failed',
         message: '远程助手处理失败，请稍后重试',
         botId: targetBot.id,
+        ...(branchSessionId !== undefined && { branchSessionId }),
         timestamp: Date.now(),
       };
       this.safeSendFrame(ws, errFrame);

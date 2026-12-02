@@ -26,6 +26,7 @@ import * as titleBar from '@web/TitleBar';
 import * as tutorialView from '@web/TutorialView';
 import * as workspaceView from '@web/WorkspaceView';
 import * as api from './Api.ts';
+import * as botSelectionHelpers from './BotSelectionHelpers.ts';
 import * as guideData from './GuideData.ts';
 import * as nativeLinks from './NativeLinks.ts';
 import * as nativeShell from './NativeShell.ts';
@@ -3989,6 +3990,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
   );
   const [loadingBots, setLoadingBots] = react.useState<boolean>(true);
   const [selectedBotId, setSelectedBotId] = react.useState<string>(() => api.getSavedBotId());
+  const userExplicitlySelectedBotRef = react.useRef<boolean>(false);
   const [programList, setProgramList] = react.useState<types.ProgramSnapshot[]>([]);
   const [controllingProgramKey, setControllingProgramKey] = react.useState<string | undefined>(undefined);
   const [workspaceList, setWorkspaceList] = react.useState<types.WorkspaceProfile[]>([]);
@@ -4442,14 +4444,15 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       botListRef.current = fetchedBots;
       setBotList(fetchedBots);
       setSelectedBotId((currentBotId) => {
-        if (currentBotId.length > 0 && fetchedBots.some((botEntry) => botEntry.id === currentBotId)) {
-          return currentBotId;
+        const nextBotId = botSelectionHelpers.resolvePreferredBotId({
+          currentBotId,
+          bots: fetchedBots,
+          allowAutoSwitchToRemote: !userExplicitlySelectedBotRef.current,
+        });
+        if (nextBotId.length > 0 && nextBotId !== currentBotId) {
+          api.saveSelectedBotId(nextBotId);
         }
-        const firstBotId = fetchedBots[0]?.id ?? '';
-        if (firstBotId.length > 0) {
-          api.saveSelectedBotId(firstBotId);
-        }
-        return firstBotId;
+        return nextBotId;
       });
       return fetchedBots;
     } catch (botsError: unknown) {
@@ -5811,6 +5814,7 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       setSubSessionCrumb(undefined);
       setSelectedBotId(targetBot.id);
       setSelectedModel('');
+      userExplicitlySelectedBotRef.current = true;
       selectedBotRef.current = targetBot;
       api.saveSelectedBotId(targetBot.id);
       setMobileNavOpen(false);
@@ -5869,20 +5873,11 @@ function ChatConsoleBody(props: ChatConsoleBodyProps): react.JSX.Element {
       const fetched = await reloadBotList();
       if (fetched === undefined) return false;
 
-      let targetBot: types.BotProfile | undefined;
-      const explicitBotId = importedEvent?.result.botId?.trim();
-      if (explicitBotId !== undefined && explicitBotId.length > 0) {
-        targetBot = fetched.find((entry) => entry.id === explicitBotId);
-      }
-      if (targetBot === undefined) {
-        const addedBots = fetched.filter((entry) => !beforeIds.has(entry.id));
-        if (addedBots.length === 1 && addedBots[0] !== undefined) {
-          targetBot = addedBots[0];
-        }
-      }
-      if (targetBot === undefined) {
-        targetBot = fetched.find((entry) => entry.isRemotePeer === true);
-      }
+      const targetBot = botSelectionHelpers.pickImportedRemoteBot({
+        bots: fetched,
+        beforeIds,
+        importedResult: importedEvent?.result,
+      });
       if (targetBot !== undefined) {
         setSpokeImportOpen(false);
         setPeerNodeModalOpen(false);

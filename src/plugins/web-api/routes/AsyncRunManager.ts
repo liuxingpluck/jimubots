@@ -10,6 +10,7 @@ import * as spanContext from '../../../utils/SpanContext.ts';
 import type { ReceiveMessageInput, ReceiveMessageResult } from '../../../types/AgentCore.ts';
 import type { RelayMessageRecord } from '../../../types/Collab.ts';
 import type { EnqueueResult } from '../../agent-core/SessionQueue.ts';
+import * as webChatLoggerMod from '../WebChatLogger.ts';
 import * as parsers from './Parsers.ts';
 import * as routeTypes from './Types.ts';
 
@@ -151,6 +152,17 @@ export class AsyncRunManager {
     const turnEpoch = runState.stopEpoch;
     let handedOffToRelay = false;
     let turnTerminalState: SessionState = 'done';
+    const webLogDataDir = webChatLoggerMod.resolveWebChatDataDir(this.ctx);
+    webChatLoggerMod.appendWebChatLog({
+      dataDir: webLogDataDir,
+      channel: runState.channel,
+      botId: runState.botId,
+      sessionId: runState.sessionId,
+      role: 'user',
+      senderName: input.from,
+      text: input.text,
+      attachments: input.attachments,
+    });
     try {
       const isAdminDebugAllowed = input.actor?.verified === true && input.actor.role === 'boss_admin';
       const isDebug = isAdminDebugAllowed && (paramDiff.isStackDocDebugText(input.text) || input.debug === true);
@@ -249,6 +261,21 @@ export class AsyncRunManager {
       runState.lastError = undefined;
       turnTerminalState = parsers.toNormalizedState(result.status);
       runState.updatedAt = Date.now();
+      if (result.status !== 'running' && result.reply.trim().length > 0) {
+        let replyRole: 'assistant' | 'relay' = 'assistant';
+        if (result.routedTo !== undefined && result.routedTo.length > 0) {
+          replyRole = 'relay';
+        }
+        webChatLoggerMod.appendWebChatLog({
+          dataDir: webLogDataDir,
+          channel: runState.channel,
+          botId: runState.botId,
+          sessionId: runState.sessionId,
+          role: replyRole,
+          senderName: result.bot || runState.botName,
+          text: result.reply,
+        });
+      }
 
       if (result.status === 'running' && result.relayMessageId !== undefined) {
         const relayMsgId = result.relayMessageId;
@@ -284,14 +311,24 @@ export class AsyncRunManager {
           }
           if (claimed !== undefined && currentRelay.state === 'replied') {
             turnTerminalState = 'done';
+            const relayReplyText = currentRelay.replyText ?? '';
             runState.lastResult = {
               ...result,
               ok: true,
               status: 'done',
-              reply: currentRelay.replyText ?? '',
+              reply: relayReplyText,
               steps: Math.max(1, result.steps),
             };
             runState.updatedAt = Date.now();
+            webChatLoggerMod.appendWebChatLog({
+              dataDir: webLogDataDir,
+              channel: runState.channel,
+              botId: runState.botId,
+              sessionId: runState.sessionId,
+              role: 'relay',
+              senderName: currentRelay.toWorker,
+              text: relayReplyText,
+            });
           }
           if (claimed !== undefined && currentRelay.state !== 'replied') {
             turnTerminalState = 'done';
@@ -335,12 +372,21 @@ export class AsyncRunManager {
    * 响应 Relay 外部 AI 回信事件：若存在挂起的异步 `@@` / `exclusive_bots` 运行追踪，更新终态回复并收尾全部 SSE 订阅流。
    * @param repliedMessage 已回执的协同消息记录。
    */
-  handleRelayMessageReplied(repliedMessage: RelayMessageRecord): void {
+  handleRelayMessageReplied(repliedMessage: RelayMessageRecord): boolean {
     const runState = this.trySettlePendingRelayRun(repliedMessage.id);
-    if (runState === undefined) return;
+    if (runState === undefined) return false;
 
     const prevResult = runState.lastResult;
     const replyText = repliedMessage.replyText ?? '';
+    webChatLoggerMod.appendWebChatLog({
+      dataDir: webChatLoggerMod.resolveWebChatDataDir(this.ctx),
+      channel: runState.channel,
+      botId: runState.botId,
+      sessionId: runState.sessionId,
+      role: 'relay',
+      senderName: repliedMessage.toWorker,
+      text: replyText,
+    });
     runState.lastError = undefined;
     runState.updatedAt = Date.now();
     runState.lastResult = {
@@ -363,11 +409,12 @@ export class AsyncRunManager {
       if (!this.isDisposed()) {
         void this.finalizeStreams(runState.sessionId);
       }
-      return;
+      return true;
     }
 
     runState.status = 'running';
     void this.reconcileClosedPendingRelayRuns(runState);
+    return true;
   }
 
   /**

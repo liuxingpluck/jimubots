@@ -183,15 +183,63 @@ export function writeFileAtomicSecure(filePath: string, content: string): void {
 }
 
 /**
- * 向节点审计或本地目录追加一条格式化 Markdown 对话记录（自动按 UTC 日期分片、缩进续行防伪造并过 SEC-02 脱敏）。
+ * 从节点目录路径推导（或读取显式传入的）统一 `channels/remote/` 镜像所需的 `(dataDir, safeNodeId)`。
+ * @param baseDir 节点本地目录（如 `<dataDir>/peers/<nodeId>` 或 `<dataDir>/peers/spoke/<nodeId>`）。
+ * @param explicitDataDir 可选显式数据根目录。
+ * @param explicitNodeId 可选显式节点 ID。
+ * @returns 解析成功返回 `{ dataDir, safeNodeId }`，否则返回 undefined。
+ */
+function resolveRemoteChannelMirrorTarget(
+  baseDir: string,
+  explicitDataDir?: string,
+  explicitNodeId?: string,
+): { readonly dataDir: string; readonly safeNodeId: string } | undefined {
+  let dataDir = explicitDataDir?.trim() ?? '';
+  let nodeId = explicitNodeId?.trim() ?? '';
+  if (dataDir.length === 0 || nodeId.length === 0) {
+    const resolvedBase = path.resolve(baseDir);
+    const baseName = path.basename(resolvedBase);
+    const parentDir = path.dirname(resolvedBase);
+    const parentName = path.basename(parentDir);
+    if (parentName === 'peers') {
+      if (dataDir.length === 0) {
+        dataDir = path.dirname(parentDir);
+      }
+      if (nodeId.length === 0) {
+        nodeId = baseName;
+      }
+    }
+    if (parentName === 'spoke' && path.basename(path.dirname(parentDir)) === 'peers') {
+      if (dataDir.length === 0) {
+        dataDir = path.dirname(path.dirname(parentDir));
+      }
+      if (nodeId.length === 0) {
+        nodeId = baseName;
+      }
+    }
+  }
+  if (dataDir.length === 0 || !typesMod.SAFE_PEER_NODE_ID_RE.test(nodeId)) return undefined;
+
+  if (nodeId === '__proto__' || nodeId === 'constructor' || nodeId === 'prototype') {
+    return undefined;
+  }
+
+  return { dataDir, safeNodeId: nodeId };
+}
+
+/**
+ * 向节点审计或本地目录追加一条格式化 Markdown 对话记录（自动按 UTC 日期分片、缩进续行防伪造并过 SEC-02 脱敏），
+ * 同时镜像写入统一渠道目录 `<dataDir>/channels/remote/<safeNodeId>/chats/<YYYY-MM-DD>.md`。
  * @param input 目录路径、角色标签、消息正文及时间戳单对象入参（`#783`）。
- * @returns 实际写入的每日 Markdown 文件绝对路径。
+ * @returns 实际写入的每日 Markdown 文件绝对路径（`<baseDir>/chat-YYYY-MM-DD.md`）。
  */
 export function appendDailyChatMarkdown(input: {
   readonly baseDir: string;        /** 节点聊天记录存放根目录 */
   readonly senderLabel: string;    /** 对话行显示的发送方名称 */
   readonly text: string;           /** 原始消息正文 */
   readonly timestamp?: number;     /** 可选毫秒时间戳 */
+  readonly dataDir?: string;       /** 可选显式数据根目录（缺省自动由 baseDir 推导） */
+  readonly nodeId?: string;        /** 可选显式友机节点 ID（缺省自动由 baseDir 推导） */
 }): string {
   let ts = Date.now();
   if (typeof input.timestamp === 'number' && Number.isFinite(input.timestamp) && input.timestamp > 0) {
@@ -210,12 +258,36 @@ export function appendDailyChatMarkdown(input: {
 
   const headerNeeded = !fs.existsSync(filePath);
   const safeBody = security.maskInlineSecrets(input.text).replaceAll('\r\n', '\n').trimEnd().replaceAll('\n', '\n    ');
+  const entryLine = `- [${timePart} UTC] **${input.senderLabel}**: ${safeBody}`;
   const lines: string[] = [];
   if (headerNeeded) {
     lines.push(`# Peer Chat Log (${datePart})`, '');
   }
-  lines.push(`- [${timePart} UTC] **${input.senderLabel}**: ${safeBody}`);
+  lines.push(entryLine);
   fs.appendFileSync(filePath, `${lines.join('\n')}\n`, { encoding: 'utf8', mode: 0o600 });
+
+  //M 同步镜像至统一渠道目录 <dataDir>/channels/remote/<safeNodeId>/chats/<YYYY-MM-DD>.md（SEC-03 越界防护）。
+  const mirrorTarget = resolveRemoteChannelMirrorTarget(input.baseDir, input.dataDir, input.nodeId);
+  if (mirrorTarget !== undefined) {
+    try {
+      const remoteRoot = path.join(mirrorTarget.dataDir, 'channels', 'remote');
+      const relChatsDir = path.join(mirrorTarget.safeNodeId, 'chats');
+      fs.mkdirSync(path.join(remoteRoot, relChatsDir), { recursive: true });
+      const safeChatsDir = security.resolveSafeWorkspacePath(remoteRoot, relChatsDir);
+      const mirrorPath = path.join(safeChatsDir, `${datePart}.md`);
+      if (path.dirname(mirrorPath) === safeChatsDir) {
+        const mirrorHeaderNeeded = !fs.existsSync(mirrorPath);
+        const mirrorLines: string[] = [];
+        if (mirrorHeaderNeeded) {
+          mirrorLines.push(`# Remote Peer Chat Log (${mirrorTarget.safeNodeId} · ${datePart})`, '');
+        }
+        mirrorLines.push(entryLine);
+        fs.appendFileSync(mirrorPath, `${mirrorLines.join('\n')}\n`, { encoding: 'utf8', mode: 0o600 });
+      }
+    } catch {
+      //G 统一渠道镜像写盘失败不影响主审计日志写入。
+    }
+  }
   return filePath;
 }
 

@@ -5,6 +5,7 @@
 //! 4. `:30189` 热换版成功后自动同步原生窗口标题与刷新主窗口，退出时经 Windows Job Object 一次性清零整棵子进程树。
 
 pub mod control_api;
+pub mod crash_log;
 pub mod job;
 pub mod native_window;
 pub mod supervisor;
@@ -1453,11 +1454,9 @@ fn acquire_single_instance_lock(data_dir: &Path) -> Option<SingleInstanceGuard> 
 
 /// 启动 JimuBots Tauri v2 极简桌面壳子。
 pub fn run(config: ShellConfig) {
-    let Some(_instance_guard) = acquire_single_instance_lock(&config.data_dir_path) else {
-        return;
-    };
-
-    // 将壳子自身纳入外层 KILL_ON_JOB_CLOSE Job Object（子进程另有专用 Job 保护）。
+    let crash_log_dir = config.log_file_path.parent().map_or_else(|| config.data_dir_path.join("logs"), Path::to_path_buf);
+    crash_log::install_panic_hook(crash_log_dir);
+    let Some(_instance_guard) = acquire_single_instance_lock(&config.data_dir_path) else { return; };
     let _outer_job = ProcessJob::attach_current_process().ok();
 
     let webview2_dir = config.webview2_dir_path.clone();

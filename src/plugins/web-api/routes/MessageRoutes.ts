@@ -13,6 +13,7 @@ import * as spanContext from '../../../utils/SpanContext.ts';
 import type { ReceiveMessageResult, StoredSessionRecord } from '../../../types/AgentCore.ts';
 import type {} from '../../peer-node/index.ts';
 import * as sessionExportMod from '../SessionExport.ts';
+import * as webChatLoggerMod from '../WebChatLogger.ts';
 import * as accessHelpers from './AccessHelpers.ts';
 import * as parsers from './Parsers.ts';
 import * as routeTypes from './Types.ts';
@@ -299,6 +300,34 @@ export function registerMessageRoutes(deps: routeTypes.WebApiRouteDeps): void {
           return result;
         },
       });
+      const dataDir = webChatLoggerMod.resolveWebChatDataDir(deps.ctx);
+      const logBotId = previewBot?.id ?? payload.bot ?? syncResult.bot;
+      webChatLoggerMod.appendWebChatLog({
+        dataDir,
+        channel: syncResult.channel,
+        botId: logBotId,
+        sessionId: syncResult.sessionId,
+        role: 'user',
+        senderName: payload.from,
+        text: payload.text,
+        attachments: payload.attachments,
+        timestampMs: requestArrivedAt,
+      });
+      if (syncResult.status !== 'running' && syncResult.reply.trim().length > 0) {
+        let syncReplyRole: 'assistant' | 'relay' = 'assistant';
+        if (syncResult.routedTo !== undefined && syncResult.routedTo.length > 0) {
+          syncReplyRole = 'relay';
+        }
+        webChatLoggerMod.appendWebChatLog({
+          dataDir,
+          channel: syncResult.channel,
+          botId: logBotId,
+          sessionId: syncResult.sessionId,
+          role: syncReplyRole,
+          senderName: syncResult.bot,
+          text: syncResult.reply,
+        });
+      }
       await reply.code(200).send(syncResult);
     } catch (error: unknown) {
       if (error instanceof security.SecurityError) {

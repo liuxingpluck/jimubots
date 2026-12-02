@@ -176,12 +176,13 @@ export interface PeerWsToolResFrame {
 
 /** 友机主聊天框发往 Hub 的 Mode A 对话请求帧（Spoke → Hub）。 */
 export interface PeerWsChatSendFrame {
-  readonly type: 'chat_send';      /** 帧类型标识 */
-  readonly requestId: string;      /** 请求唯一追踪 ID */
-  readonly text: string;           /** 好友发送的消息正文 */
-  readonly timestamp: number;      /** 发送毫秒时间戳 */
-  readonly sessionId?: string;     /** Spoke 本地会话 ID（Hub 侧严格忽略并强制采用 ses_peer_<targetBotId>_<nodeId>） */
-  readonly botId?: string;         /** 仅作诊断字段，Hub 侧绝对不信任并强制使用节点强绑定的 targetBotId */
+  readonly type: 'chat_send';           /** 帧类型标识 */
+  readonly requestId: string;           /** 请求唯一追踪 ID */
+  readonly text: string;                /** 好友发送的消息正文 */
+  readonly timestamp: number;           /** 发送毫秒时间戳 */
+  readonly sessionId?: string;          /** Spoke 本地会话 ID（兼容旧版诊断字段） */
+  readonly branchSessionId?: string;    /** 可选 Spoke 本地分支会话 ID（Hub 侧映射为 ses_peer_<bot>_<node>_b<hash8>） */
+  readonly botId?: string;              /** 仅作诊断字段，Hub 侧绝对不信任并强制使用节点强绑定的 targetBotId */
 }
 
 /** Hub 回推给友机的非流式处理状态帧（Hub → Spoke）。 */
@@ -191,6 +192,7 @@ export interface PeerWsChatStatusFrame {
   readonly status: 'processing' | 'failed';      /** 状态枚举（处理中 / 失败） */
   readonly message: string;                      /** 轻量中文状态说明（如「已送达远程，处理中…」） */
   readonly botId?: string;                       /** Hub 侧实际路由的目标机器人 ID */
+  readonly branchSessionId?: string;             /** 可选回显的 Spoke 分支会话 ID */
   readonly timestamp: number;                    /** 状态生成毫秒时间戳 */
 }
 
@@ -200,6 +202,7 @@ export interface PeerWsChatReplyFrame {
   readonly id: string;                       /** 唯一消息 ID（用于断线重连去重） */
   readonly requestId?: string;               /** 可选关联的原 chat_send 请求 ID */
   readonly botId: string;                    /** Hub 侧目标机器人 ID */
+  readonly branchSessionId?: string;         /** 可选回显的 Spoke 分支会话 ID（用于精准投递对应本地分支） */
   readonly text: string;                     /** 完整回复正文 */
   readonly sender: 'assistant' | 'owner';    /** 回复者身份（assistant=AI 助手 / owner=主机负责人） */
   readonly senderName: string;               /** 回复者展示名称 */

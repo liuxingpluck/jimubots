@@ -7,6 +7,7 @@
 import * as cordis from 'cordis';
 import type { JimuHttpServer } from '../../Server.ts';
 import type { Session, SessionState } from '../../Sessions.ts';
+import * as channelHelpers from '../../utils/ChannelHelpers.ts';
 import * as checks from '../../utils/Checks.ts';
 import type { RelayMessageRecord } from '../../types/Collab.ts';
 import type { TraceRecordPayload } from '../../types/Trace.ts';
@@ -17,6 +18,7 @@ import type { PluginContract } from '../Contract.ts';
 import * as compressionMod from './Compression.ts';
 import * as notifyMod from './Notify.ts';
 import * as replyAckMod from './ReplyAck.ts';
+import * as webChatLoggerMod from './WebChatLogger.ts';
 import * as asyncRunManagerMod from './routes/AsyncRunManager.ts';
 import * as audioTranscribeMod from './routes/AudioTranscribe.ts';
 import * as messageAsyncMod from './routes/MessageAsync.ts';
@@ -32,6 +34,7 @@ export * from './Compression.ts';
 export * from './Notify.ts';
 export * from './ReplyAck.ts';
 export * from './SessionExport.ts';
+export * from './WebChatLogger.ts';
 export { formatSseFrame, parseSseAfterSeq } from './routes/SseSessionStream.ts';
 
 /** 插件唯一标识名称。 */
@@ -210,7 +213,31 @@ export class WebApiService extends cordis.Service {
     ctx.on('relay/message-replied', (repliedMessage: RelayMessageRecord) => {
       if (this.disposed) return;
 
-      this.asyncManager.handleRelayMessageReplied(repliedMessage);
+      const settledAsync = this.asyncManager.handleRelayMessageReplied(repliedMessage);
+      if (settledAsync) return;
+
+      const sid = (repliedMessage.sessionId ?? '').trim();
+      if (sid.length === 0 || channelHelpers.isFeishuSessionId(sid) || channelHelpers.isPeerSessionId(sid)) {
+        return;
+      }
+      const replyText = repliedMessage.replyText ?? '';
+      if (replyText.trim().length === 0) return;
+
+      const memSes = this.ctx.sessions.get(sid);
+      const rawBotId = memSes?.getMeta('botId');
+      let botId = repliedMessage.toWorker;
+      if (typeof rawBotId === 'string' && rawBotId.trim().length > 0) {
+        botId = rawBotId.trim();
+      }
+      webChatLoggerMod.appendWebChatLog({
+        dataDir: webChatLoggerMod.resolveWebChatDataDir(this.ctx),
+        channel: 'http',
+        botId,
+        sessionId: sid,
+        role: 'relay',
+        senderName: repliedMessage.toWorker,
+        text: replyText,
+      });
     });
 
     ctx.on('relay/message-closed', (closedMessage: RelayMessageRecord) => {

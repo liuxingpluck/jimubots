@@ -18,6 +18,7 @@ import * as yaml from 'yaml';
 import * as checks from '../../utils/Checks.ts';
 import * as security from '../../utils/Security.ts';
 import * as scaffoldMod from './ContextScaffold.ts';
+import * as branchMod from './PeerBranchSession.ts';
 import * as runnerMod from './SpokeToolRunner.ts';
 import * as typesMod from './Types.ts';
 import type {
@@ -1193,9 +1194,12 @@ export class SpokeClient {
 
     const remoteBot = this.getRemoteBotProfile()!;
     const effectiveTargetId = this.liveTargetBotId ?? this.config.targetBotId ?? this.config.nodeId;
-    let targetSessionId = `ses_remote_${effectiveTargetId}`;
-    if (typeof input.sessionId === 'string' && input.sessionId.trim().length > 0) {
-      targetSessionId = input.sessionId.trim();
+    const defaultRemoteSid = `ses_remote_${effectiveTargetId}`;
+    const explicitSid = branchMod.normalizeBranchSessionId(input.sessionId);
+    const targetSessionId = explicitSid ?? defaultRemoteSid;
+    let branchSessionId: string | undefined;
+    if (explicitSid !== undefined && explicitSid !== defaultRemoteSid) {
+      branchSessionId = explicitSid;
     }
 
     const cleanText = input.text.trim().slice(0, 64_000);
@@ -1207,6 +1211,7 @@ export class SpokeClient {
       text: cleanText,
       timestamp: now,
       sessionId: targetSessionId,
+      ...(branchSessionId !== undefined && { branchSessionId }),
     };
 
     let sentOverWs = false;
@@ -1796,22 +1801,7 @@ export class SpokeClient {
     cfg: NormalizedSpokeConfig,
     rawFrame: Record<string, unknown>,
   ): Promise<void> {
-    let requestId = '';
-    if (typeof rawFrame.requestId === 'string') {
-      requestId = rawFrame.requestId.trim();
-    }
-    let statusVal: 'processing' | 'failed' = 'processing';
-    if (rawFrame.status === 'failed') {
-      statusVal = 'failed';
-    }
-    let statusMsg = '已送达远程，处理中…';
-    if (typeof rawFrame.message === 'string' && rawFrame.message.trim().length > 0) {
-      statusMsg = rawFrame.message.trim().slice(0, 500);
-    }
-    let ts = Date.now();
-    if (typeof rawFrame.timestamp === 'number' && Number.isFinite(rawFrame.timestamp)) {
-      ts = rawFrame.timestamp;
-    }
+    const { requestId, statusVal, statusMsg, ts } = branchMod.parseInboundChatStatusMeta(rawFrame);
 
     const remoteBot = this.getRemoteBotProfile();
     if (remoteBot === undefined) return;
@@ -1821,7 +1811,12 @@ export class SpokeClient {
       pending = this.pendingRemoteChats.get(requestId);
     }
     const effectiveTargetId = this.liveTargetBotId ?? cfg.targetBotId ?? cfg.nodeId;
-    const targetSessionId = pending?.sessionId ?? this.lastRemoteSessionId ?? `ses_remote_${effectiveTargetId}`;
+    const targetSessionId = branchMod.resolveSpokeInboundSessionId({
+      frameBranchSessionId: rawFrame.branchSessionId,
+      pendingSessionId: pending?.sessionId,
+      lastRemoteSessionId: this.lastRemoteSessionId,
+      defaultRemoteSessionId: `ses_remote_${effectiveTargetId}`,
+    });
     const botsSvc = this.ctx.get('bots');
     if (botsSvc === undefined) return;
 
@@ -1919,16 +1914,13 @@ export class SpokeClient {
 
     const botsSvc = this.ctx.get('bots');
     const effectiveTargetId = this.liveTargetBotId ?? cfg.targetBotId ?? cfg.nodeId;
-    let targetSessionId = pending?.sessionId ?? this.lastRemoteSessionId;
+    const frameBranchId = branchMod.normalizeBranchSessionId(rawFrame.branchSessionId);
+    let targetSessionId = frameBranchId ?? pending?.sessionId ?? this.lastRemoteSessionId;
     if (targetSessionId === undefined && botsSvc !== undefined) {
       const existingList = await botsSvc.listSessions({ botId: remoteBot.id, limit: 1 });
-      if (existingList[0] !== undefined) {
-        targetSessionId = existingList[0].id;
-      }
+      targetSessionId = existingList[0]?.id;
     }
-    if (targetSessionId === undefined) {
-      targetSessionId = `ses_remote_${effectiveTargetId}`;
-    }
+    targetSessionId = targetSessionId ?? `ses_remote_${effectiveTargetId}`;
     this.lastRemoteSessionId = targetSessionId;
 
     let replyFrom = `peer-remote:${senderName}`;
