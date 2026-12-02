@@ -1,6 +1,7 @@
 /**
  * src8 会话与工具底层辅助函数集（初始状态行构造、LRU 排序与工具安全执行包装）。
  */
+import type * as cordis from 'cordis';
 import type {
   CreateSessionOptions,
   SessionMeta,
@@ -10,6 +11,22 @@ import type {
   ToolOutcome,
 } from '../Types.ts';
 import * as recordUtils from './RecordUtils.ts';
+
+/**
+ * 以 first 语义异步派发 Cordis 事件：按监听顺序逐一执行，首个返回真值即短路收口。
+ * @param ctx Cordis 上下文容器。
+ * @param eventName 目标事件名称。
+ * @param args 传递给监听函数的参数列表。
+ * @returns 若有任意监听者返回真值收口则返回 true，否则返回 false。
+ */
+export async function dispatchFirst<K extends keyof cordis.Events>(
+  ctx: cordis.Context,
+  eventName: K,
+  ...args: Parameters<cordis.Events[K]>
+): Promise<boolean> {
+  const result: unknown = await ctx.serial(eventName, ...args);
+  return result !== undefined && result !== false;
+}
 
 /**
  * 依据 CreateSessionOptions 构建初始 SessionRow（过滤原型污染键并归一初始状态）。

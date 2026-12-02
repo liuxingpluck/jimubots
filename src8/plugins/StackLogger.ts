@@ -5,7 +5,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as cordis from 'cordis';
-import * as contractMod from '../Contract.ts';
 import type { AnsweredRequest, ChatRequest, Session } from '../Sessions.ts';
 import type { ToolDone, ToolGate } from '../Tools.ts';
 import type { ConfigSnapshot, ModuleManifest, SessionMessage, SessionState } from '../Types.ts';
@@ -85,7 +84,7 @@ function renderStackDocument(startedAtIso: string, entries: readonly StackLogEnt
 export class StackLogger extends cordis.Service {
   static readonly inject = ['resources'];  /** 声明前置依赖 resources 服务 */
 
-  /** 模块自声明能力清单：订阅全生命周期事件，对外仅暴露落盘路径查询与手动冲刷。 */
+  /** 模块自声明能力清单：订阅全生命周期事件，对外暴露落盘路径查询、手动冲刷与文本渲染。 */
   static readonly manifest: ModuleManifest = {
     name: 'stack-logger',                                                          /** 模块唯一名称 */
     serviceKey: 'stackLogger',                                                     /** 挂载到 Cordis 上下文的服务键名 */
@@ -123,8 +122,7 @@ export class StackLogger extends cordis.Service {
     super(ctx, 'stackLogger');
     const logsDir = ctx.resources.getRuntimeDir('logs');
     this.logPath = path.join(logsDir, 'src8-stack-latest.md');
-    contractMod.installServiceBoundary(ctx, this, StackLogger.manifest);
-    contractMod.registerModuleManifest(ctx.resources, StackLogger.manifest);
+    ctx.resources.recordModuleManifest(StackLogger.manifest);
 
     this.pushEntry(0, 'app/boot', `dataDir=${ctx.resources.root} config=${ctx.resources.configPath}`);
     ctx.on('app/ready', (argv: string[]) => this.onAppReady(argv));
@@ -179,7 +177,7 @@ export class StackLogger extends cordis.Service {
   }
 
   /**
-   * 响应 app/ready 事件：记录已装配模块清单与事件绑定总数并落盘。
+   * 响应 app/ready 事件：记录全部已装配模块清单数量与启动参数长度并落盘。
    * @param argv 透传的命令行参数切片。
    */
   private onAppReady(argv: string[]): void {
@@ -253,7 +251,7 @@ export class StackLogger extends cordis.Service {
   }
 
   /**
-   * 响应 session/after-model 事件：记录模型回复长度与工具调用次数。
+   * 响应 session/after-model 事件：记录工具调用次数与模型回复单行预览。
    * @param req 关口二已回复对话载荷。
    */
   private onAfterModel(req: AnsweredRequest): void {
@@ -266,7 +264,7 @@ export class StackLogger extends cordis.Service {
   }
 
   /**
-   * 响应 session/before-tool 事件：记录待执行工具名称与拦截状态。
+   * 响应 session/before-tool 事件：记录待执行工具名称与调用 ID。
    * @param gate 关口三工具拦截载荷。
    */
   private onBeforeTool(gate: ToolGate): void {

@@ -4,7 +4,6 @@
  */
 import * as crypto from 'node:crypto';
 import * as cordis from 'cordis';
-import * as contractMod from './Contract.ts';
 import type { ToolDone } from './Tools.ts';
 import type {
   CreateSessionOptions, ModelAnswer, ModuleManifest, SessionMessage,
@@ -169,7 +168,7 @@ export class Session {
     }
 
     //M 阶段二（模型执行）：以 first 语义触发 session/call-model，首个回写并收口的模型服务立即结束。
-    await contractMod.dispatchFirst(this.ctx, 'session/call-model', chatRequest);
+    await sessionUtils.dispatchFirst(this.ctx, 'session/call-model', chatRequest);
     if (chatRequest.stop !== undefined) {
       this.stop(chatRequest.stop);
       return 'halt';
@@ -284,7 +283,6 @@ export class Sessions extends cordis.Service {
   constructor(ctx: cordis.Context, options?: SessionsConfig) {
     super(ctx, 'sessions');
     this.maxCachedSessions = options?.maxCached ?? DEFAULT_MAX_CACHED_SESSIONS;
-    contractMod.installServiceBoundary(ctx, this, Sessions.manifest);
   }
 
   /**

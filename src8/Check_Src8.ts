@@ -8,7 +8,6 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as url from 'node:url';
 import * as cordis from 'cordis';
-import * as contractMod from './Contract.ts';
 import * as mainMod from './Main.ts';
 import * as modelRunnerMod from './plugins/ModelRunner.ts';
 import * as stackLoggerMod from './plugins/StackLogger.ts';
@@ -16,6 +15,7 @@ import * as resourcesMod from './Resources.ts';
 import * as sessionsMod from './Sessions.ts';
 import * as toolsMod from './Tools.ts';
 import type { EventDispatchMode, ModuleManifest, SessionMessage } from './Types.ts';
+import * as sessionUtils from './utils/SessionUtils.ts';
 
 /** 合法的事件投递语义与导出成员类别集合。 */
 const VALID_DISPATCH_MODES = new Set<EventDispatchMode>(['serial', 'first', 'emit']);
@@ -140,24 +140,8 @@ function runStaticScans(
  * @param action 预期触发边界拦截的回调。
  * @param errors 错误收集数组。
  */
-function assertBoundaryThrows(label: string, action: () => void, errors: string[]): void {
-  try {
-    action();
-    errors.push(`[运行时边界失效] ${label} 未触发拦截`);
-  } catch (caught: unknown) {
-    //M 校验捕获到的异常文案必须包含统一边界拦截前缀。
-    let message = String(caught);
-    if (caught instanceof Error) {
-      message = caught.message;
-    }
-    if (!message.includes(contractMod.BOUNDARY_ERROR_PREFIX)) {
-      errors.push(`[运行时边界报错不符] ${label} 抛出：${message}`);
-    }
-  }
-}
-
 /**
- * 执行运行时边界拦截、清单自登记、first 派发短路与 tool_calls 序列化实测。
+ * 执行清单自登记、first 派发短路与 tool_calls 序列化实测（遵守规范 + 静态扫描，零运行时 Proxy 包装）。
  * @param errors 错误收集数组。
  */
 async function checkRuntimeContracts(errors: string[]): Promise<void> {
@@ -173,16 +157,6 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
     if (!modelBindings.some((item) => item.module === 'model-runner' && item.handler === 'handleCallModel')) {
       errors.push('[事件登记缺失] session/call-model 未自动登记 model-runner#handleCallModel');
     }
-    const rObj = app.ctx.resources as unknown as Record<string, unknown>;
-    const tObj = app.ctx.tools as unknown as Record<string, unknown>;
-    const sObj = app.ctx.sessions as unknown as Record<string, unknown>;
-    const mObj = app.ctx.model as unknown as Record<string, unknown>;
-    assertBoundaryThrows('ctx.resources.undeclaredProbe', () => void rObj.undeclaredProbe, errors);
-    assertBoundaryThrows('ctx.tools.toolSpecs', () => void tObj.toolSpecs, errors);
-    assertBoundaryThrows('ctx.sessions.evictExcessIdle', () => void sObj.evictExcessIdle, errors);
-    assertBoundaryThrows('ctx.sessions.sessionRecords', () => void sObj.sessionRecords, errors);
-    assertBoundaryThrows('ctx.model.handleCallModel', () => void mObj.handleCallModel, errors);
-    assertBoundaryThrows('overwrite ctx.resources.root', () => { rObj.root = 'forbidden'; }, errors);
   } finally {
     await app.close();
   }
@@ -192,7 +166,7 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
   let secondCalls = 0;
   probeCtx.on('session/call-model', () => true);
   probeCtx.on('session/call-model', () => { secondCalls += 1; return true; });
-  const handled = await contractMod.dispatchFirst(probeCtx, 'session/call-model', {} as never);
+  const handled = await sessionUtils.dispatchFirst(probeCtx, 'session/call-model', {} as never);
   await probeCtx.fiber.dispose();
   if (!handled || secondCalls !== 0) {
     errors.push(`[first 语义失效] handled=${String(handled)} secondCalls=${String(secondCalls)}`);
@@ -248,7 +222,7 @@ export async function runChecks(): Promise<number> {
   }
   console.log(
     `[Check_Src8] PASS | files=${String(tsFiles.length)} | manifests=${String(manifests.length)}`
-      + ' | boundary=OK | first-dispatch=OK | tool_calls=OK | zero-fake-stubs=OK',
+      + ' | static-exports=OK | first-dispatch=OK | tool_calls=OK | zero-fake-stubs=OK',
   );
   return 0;
 }

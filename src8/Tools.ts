@@ -3,7 +3,6 @@
  * 管工具登记表与执行调度，执行前通过 ctx.serial('session/before-tool') 走关口三拦门。
  */
 import * as cordis from 'cordis';
-import * as contractMod from './Contract.ts';
 import type { Session } from './Sessions.ts';
 import type { ModuleManifest, ToolCall, ToolOutcome, ToolSummary } from './Types.ts';
 import * as sessionUtils from './utils/SessionUtils.ts';
@@ -74,7 +73,6 @@ export class Tools extends cordis.Service {
    */
   constructor(ctx: cordis.Context) {
     super(ctx, 'tools');
-    contractMod.installServiceBoundary(ctx, this, Tools.manifest);
   }
 
   /**

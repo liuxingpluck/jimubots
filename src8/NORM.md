@@ -8,7 +8,7 @@
    - 三类事件投递语义（`EventDispatchMode = 'serial' | 'first' | 'emit'`）：
      - `'serial'`：顺序等待全部监听者处理完毕（如 `session/before-model`、`session/after-model`、`session/before-tool`、`session/after-tool`）；
      - `'first'`：只要任意一个监听者给出有效回复并收口即立即结束，不再继续调用后续监听者（如 `session/call-model`，首个模型服务回写 `request.answer` 并返回 `true` 后即止）；
-     - `'emit'`：纯广播通知，发出后不等待返回（如 `session/new-message`、`session/change`、`config/reloaded`、`ready`）。
+     - `'emit'`：纯广播通知，发出后不等待返回（如 `session/new-message`、`session/change`、`resources/config-reloaded`、`app/ready`）。
    - 模型调用三段式：
      1. `session/before-model`（`serial`：只做改写、注入提示词、裁剪上下文或 `stop` 拦停，**绝不在这里调模型**）
      2. `session/call-model`（`first`：由模型 Service `ModelRunner` 响应，调用上游大模型并把答案回写进事件载荷 `request.answer` 后返回 `true` 立即收口）
@@ -17,14 +17,14 @@
      1. `session/before-tool`（`serial`：前置关口，如可剥离的 `security-gate`；不加载 = 完全放行）
      2. 工具本体 `run()`
      3. `session/after-tool`（`serial`：结果审查与改写）
-   - 不可拦截通知（`emit`）：`session/new-message`、`session/change`、`config/reloaded`、`ready`。
+   - 不可拦截通知（`emit`）：`session/new-message`、`session/change`、`resources/config-reloaded`、`app/ready`（所有事件统一遵循 `<模块名>/<事件名>` 命名，禁止裸事件名）。
 3. **模块全量自声明清单（`static readonly manifest: ModuleManifest`）**：
    - 每个 `Service` 类必须在顶部声明 `static readonly manifest: ModuleManifest`，完整列明 `name`、`serviceKey`、`summary`、`inject`、`emits`（含 `serial`/`first`/`emit`）、`listens` 与 `exports`。
-   - 统一通过 `Contract.registerModuleManifest()` 自动将 `manifest` 登记到 `ctx.resources.moduleManifests` 并由 `manifest.listens` 自动派生 `ctx.resources.eventBindings`（零手工双份登记）。
+   - 构造或装配时直接调用 `ctx.resources.recordModuleManifest(Class.manifest)` 登记清单，并自动将 `manifest.listens` 派生写入 `ctx.resources.eventBindings`（零手工双份登记）。
    - 断点调试时可通过 `ctx.resources.listModuleManifests()` 与 `ctx.resources.listEventBindings(eventName?)` 一次性查清全部模块的发出/监听与对外接口清单。
-4. **硬边界防火墙（`exports` 白名单：运行时 + 静态双门禁）**：
-   - 每个 Service 构造时必须调用 `Contract.installServiceBoundary(ctx, this, Class.manifest)`：外部通过 `ctx.<serviceKey>.<member>` 只能访问 `manifest.exports` 白名单中声明的成员；任何未声明成员的外部读写一律立即抛出 `[src8 边界拦截]` 异常，同时类内部 `this.xxx` 互调零损耗。
-   - 静态 + 运行时总校验门禁为 `src8/Check_Src8.ts`（`node src8/Check_Src8.ts` / `bun src8/Check_Src8.ts`），强制核验：零 `mock` 引用、全量 `manifest` 合法性、运行时边界拦截、静态 `ctx.<serviceKey>.<member>` 白名单覆盖以及静态事件发出与 `manifest.emits` 对账。
+4. **规范驱动 + 静态校验（零运行时 `Proxy` 包装）**：
+   - 各服务实例保持 100% 原始类实例挂载到 Cordis 上下文（不在运行时额外套 `Proxy` 壳，调试清爽直观）；
+   - 统一通过 `src8/Check_Src8.ts`（`node src8/Check_Src8.ts` / `bun src8/Check_Src8.ts`）做静态 + 轻量契约校验：零 `mock` 引用、全量 `manifest` 合法性、静态 `ctx.<serviceKey>.<member>` 白名单覆盖以及静态事件发出与 `manifest.emits` 对账。
 5. **渠道命名规范**：所有外部渠道插件统一 `ch_` 前缀（如 `ch_web_api`、`ch_feishu`、`ch_peer_node`）。
 6. **配置无损兼容**：`Resources` 直接只读加载现有 `config.yaml`，绝不删改未使用的字段（原样保留在 `config.raw`）。
 7. **并发与存储原则**：
@@ -45,7 +45,7 @@
 
 ## 三、关联参考文档索引
 - `src8/tsconfig.json`：独立 TS 工程配置（`node` + `bun` 类型，不污染线上 `src/`）
-- `src8/Contract.ts`：模块自声明清单登记、`exports` 运行时边界防火墙与 `first` 异步派发器
-- `src8/Check_Src8.ts`：静态 + 运行时架构与边界总门禁（支持 `node` 与 `bun` 双运行时直跑）
-- `.vscode/launch.json`：单套 F5 断点调试入口（已 `.gitignore`）
+- `src8/Check_Src8.ts`：静态规范与事件契约自检门禁（支持 `node` 与 `bun` 双运行时直跑）
+- `src8/plugins/StackLogger.ts`：堆栈式缩进日志文档插件（自动输出至 `<dataDir>/logs/src8-stack-latest.md`）
+- `.vscode/launch.json`：单套 F5 断点调试入口（直进 `src8/Cli.ts`，已 `.gitignore`）
 - `docs/协作/claude_opus_132_src8_erp_event_blueprint_20261202.md`：Opus 5.5 对 `src8/` 的 6 处 P0 审查与演进参考

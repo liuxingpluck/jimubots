@@ -2,7 +2,6 @@
  * src8 极简装配主入口（Cordis 4 骨架 + 自声明能力清单登记 + 事件插件装配）。
  */
 import * as cordis from 'cordis';
-import * as contractMod from './Contract.ts';
 import * as modelRunnerPlugin from './plugins/ModelRunner.ts';
 import * as stackLoggerPlugin from './plugins/StackLogger.ts';
 import * as resourcesMod from './Resources.ts';
@@ -39,15 +38,15 @@ export const APP_MANIFEST: ModuleManifest = {
   emits: [
     { event: 'app/ready', mode: 'emit', description: '所有骨架服务与插件装配完毕后广播开工通知' },
   ],                                                                             /** 发出事件清单 */
-  listens: [],                                             /** 监听事件清单 */
-  exports: [],                                             /** 应用入口非 Service，不暴露上下文服务成员 */
+  listens: [],                                                                   /** 监听事件清单 */
+  exports: [],                                                                   /** 应用入口非 Service，不暴露上下文服务成员 */
 };
 
 /** 默认数据目录名（与线上 jimubotsData 保持一致）。 */
 export const DEFAULT_DATA_DIR = 'jimubotsData';
 
 /**
- * 装配 src8 纯净 Cordis 4 骨架（Resources / Tools / Sessions）与 ModelRunner 插件，登记清单并广播 ready。
+ * 装配 src8 纯净 Cordis 4 骨架（Resources / Tools / Sessions）与内置插件（ModelRunner / StackLogger），登记清单并广播 app/ready。
  * @param options 启动目录、配置文件路径与可选扩展插件参数。
  * @returns 已就绪的 JimuApp8 控制句柄。
  */
@@ -62,10 +61,10 @@ export async function createApp8(options: CreateApp8Options = {}): Promise<JimuA
     await ctx.plugin(toolsMod.Tools);            //M 挂载工具登记与前置关口（before-tool）服务
     await ctx.plugin(sessionsMod.Sessions);      //M 挂载会话状态机与模型/工具三段式循环服务
 
-    //M 集中登记已挂载骨架服务的能力清单（Resources 已自登记，此处补齐 Tools / Sessions / Main）。
-    contractMod.registerModuleManifest(ctx.resources, toolsMod.Tools.manifest);
-    contractMod.registerModuleManifest(ctx.resources, sessionsMod.Sessions.manifest);
-    contractMod.registerModuleManifest(ctx.resources, APP_MANIFEST);
+    //M 集中登记已挂载骨架服务的能力清单（Resources 已自登记，此处补齐 Tools / Sessions / App）。
+    ctx.resources.recordModuleManifest(toolsMod.Tools.manifest);
+    ctx.resources.recordModuleManifest(sessionsMod.Sessions.manifest);
+    ctx.resources.recordModuleManifest(APP_MANIFEST);
 
     //M 挂载事件驱动模型运行服务 ModelRunner 并登记在线状态（其清单与事件绑定在构造内自登记）。
     await ctx.plugin(modelRunnerPlugin.ModelRunner);

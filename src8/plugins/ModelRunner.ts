@@ -4,7 +4,6 @@
  * 依据 Resources 中的 providers 配置调用上游 OpenAI 兼容接口并回写 request.answer。
  */
 import * as cordis from 'cordis';
-import * as contractMod from '../Contract.ts';
 import type { ChatRequest } from '../Sessions.ts';
 import type { ModelAnswer, ModuleManifest, ProviderConfig } from '../Types.ts';
 import * as openAiCodec from '../utils/OpenAiCodec.ts';
@@ -92,8 +91,7 @@ export class ModelRunner extends cordis.Service {
    */
   constructor(ctx: cordis.Context) {
     super(ctx, 'model');
-    contractMod.installServiceBoundary(ctx, this, ModelRunner.manifest);
-    contractMod.registerModuleManifest(ctx.resources, ModelRunner.manifest);
+    ctx.resources.recordModuleManifest(ModelRunner.manifest);
     ctx.on('session/call-model', (request: ChatRequest) => this.handleCallModel(request));
   }
 

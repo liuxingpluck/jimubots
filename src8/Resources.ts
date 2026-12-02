@@ -5,7 +5,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as cordis from 'cordis';
-import * as contractMod from './Contract.ts';
 import type {
   BotConfig, ConfigSnapshot, EventBinding, ModuleManifest,
   PluginStatus, ResolvedModelTarget,
@@ -87,12 +86,11 @@ export class Resources extends cordis.Service {
       configPath: this.configPath,      /** 磁盘 config.yaml 路径 */
       configYaml: options.configYaml,   /** 可选内联 YAML 文本 */
     });
-    contractMod.installServiceBoundary(ctx, this, Resources.manifest);
-    contractMod.registerModuleManifest(this, Resources.manifest);
+    this.recordModuleManifest(Resources.manifest);
   }
 
   /**
-   * 从磁盘重新读取 config.yaml 并广播 config/reloaded 事件通知插件刷新。
+   * 从磁盘重新读取 config.yaml 并广播 resources/config-reloaded 事件通知插件刷新。
    * @returns 最新解析的配置快照。
    */
   reloadConfig(): ConfigSnapshot {
@@ -169,6 +167,14 @@ export class Resources extends cordis.Service {
         }
       };
     });
+    //M 自动将 manifest.listens 同步登记到 eventBindings，消除手工重复登记。
+    for (const listenSpec of manifest.listens) {
+      this.recordEventBinding({
+        event: listenSpec.event,      /** 监听的事件名称 */
+        module: manifest.name,        /** 所属模块名称 */
+        handler: listenSpec.handler,  /** 响应方法名称 */
+      });
+    }
     return true;
   }
 
