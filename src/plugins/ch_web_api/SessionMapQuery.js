@@ -88,8 +88,13 @@ export function 查询地图消息统计(input) {
       if (effectiveTools === 0 && Number.isFinite(trCount) && trCount > 0) {
         effectiveTools = trCount;
       }
+      const rawMsgCount = Number(row.msg_count);
+      let messageCount = 0;
+      if (Number.isFinite(rawMsgCount) && rawMsgCount > 0) {
+        messageCount = rawMsgCount;
+      }
       statsMap.set(sid, {
-        messageCount: Number(row.msg_count) || 0,
+        messageCount,
         toolCallCount: effectiveTools,
         firstPrompt: '',
         lastReply: '',

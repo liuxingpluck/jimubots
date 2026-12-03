@@ -21,11 +21,43 @@ const MAX_ARRAY_ITEMS = 60;
 /** 触发落盘的最小序列化 JSON 字节阈值（避免为简单原始值产生大量零碎文件）。 */
 const MIN_PERSIST_JSON_LEN = 96;
 
+/** 单日载荷快照最大文件配额与历史快照保留天数（防止长期运行撑爆磁盘）。 */
+const MAX_DAILY_PAYLOAD_FILES = 2000;
+const PAYLOAD_RETENTION_DAYS = 7;
+
 /** 已创建的当日快照目录缓存，避免热路径反复触发 mkdirSync。 */
 const ensuredDayDirs = new Set();
 
+/** 按日记录的快照写入计数，超过配额自动停写新快照。 */
+/** @type {Map<string, number>} */
+const dailyWriteCount = new Map();
+
 /** 进程内单调递增序号，防止同一毫秒多条日志文件名冲突。 */
 let payloadSeq = 0;
+
+/**
+ * 清理超过保留天数的历史载荷快照目录（每日首次落盘时顺手执行一次，失败静默忽略）。
+ * 建议英文：pruneExpiredPayloadDirs
+ * @param {{ readonly payloadsRoot: string, readonly todayDay: string }} input 快照根目录与当日日期串。
+ */
+function 清理过期快照目录(input) {
+  try {
+    const entries = fs.readdirSync(input.payloadsRoot, { withFileTypes: true });
+    const dayDirs = entries
+      .filter((entry) => entry.isDirectory() && /^\d{8}$/u.test(entry.name) && entry.name <= input.todayDay)
+      .map((entry) => entry.name)
+      .sort();
+    while (dayDirs.length > PAYLOAD_RETENTION_DAYS) {
+      const oldest = dayDirs.shift();
+      if (oldest === undefined) {
+        break;
+      }
+      fs.rmSync(path.join(input.payloadsRoot, oldest), { recursive: true, force: true });
+    }
+  } catch {
+    return;
+  }
+}
 
 /**
  * 将正整数左补零为指定宽度字符串。
@@ -67,6 +99,7 @@ function 脱敏清洗值(input) {
   if (typeof value === 'string') {
     const scrubbed = value
       .replace(/Bearer\s+[A-Za-z0-9._~+/-]+/giu, 'Bearer ***')
+      .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/gu, 'sk-***')
       .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/giu, '$1***@');
     if (scrubbed.length <= MAX_STRING_LEN) return scrubbed;
 
@@ -162,11 +195,20 @@ export function 保存载荷快照(input) {
 
   const now = new Date();
   const { day, stamp } = 生成日期戳(now);
-  const dayDir = path.join(input.logDir, 'payloads', day);
+  const payloadsRoot = path.join(input.logDir, 'payloads');
+  const dayDir = path.join(payloadsRoot, day);
+  let writtenToday = dailyWriteCount.get(dayDir);
+  if (writtenToday === undefined) {
+    writtenToday = 0;
+  }
+  if (writtenToday >= MAX_DAILY_PAYLOAD_FILES) return '';
+
   if (!ensuredDayDirs.has(dayDir)) {
     fs.mkdirSync(dayDir, { recursive: true });
     ensuredDayDirs.add(dayDir);
+    清理过期快照目录({ payloadsRoot, todayDay: day });
   }
+  dailyWriteCount.set(dayDir, writtenToday + 1);
 
   payloadSeq = (payloadSeq + 1) % 10000;
   const seqText = 补零整数({ value: payloadSeq, width: 4 });
