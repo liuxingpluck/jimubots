@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 /** 敏感字段键名匹配正则（落盘前统一脱敏，绝不写入明文密钥）。 */
-const SECRET_KEY_RE = /api[-_]?key|token|secret|password|authorization|cookie/iu;
+const SECRET_KEY_RE = /(?:api|encrypt|private)[-_]?key|token|secret|password|authorization|cookie|credential/iu;
 
 /** 单字符串最大保留长度（超出自动截断，防止单份快照撑爆磁盘）。 */
 const MAX_STRING_LEN = 4000;
@@ -65,9 +65,12 @@ function 脱敏清洗值(input) {
   if (value === undefined) return null;
   if (value === null || typeof value === 'boolean' || typeof value === 'number') return value;
   if (typeof value === 'string') {
-    if (value.length <= MAX_STRING_LEN) return value;
+    const scrubbed = value
+      .replace(/Bearer\s+[A-Za-z0-9._~+/-]+/giu, 'Bearer ***')
+      .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/giu, '$1***@');
+    if (scrubbed.length <= MAX_STRING_LEN) return scrubbed;
 
-    return `${value.slice(0, MAX_STRING_LEN)}...(已截断，共 ${String(value.length)} 字符)`;
+    return `${scrubbed.slice(0, MAX_STRING_LEN)}...(已截断，共 ${String(scrubbed.length)} 字符)`;
   }
   if (typeof value === 'bigint') return String(value);
   if (typeof value === 'function') return '[Function]';

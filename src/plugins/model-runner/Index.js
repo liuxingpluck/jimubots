@@ -91,15 +91,53 @@ function 可中止休眠(input) {
 }
 
 /**
- * 发起单次带超时与会话中止合成信号的 HTTP POST 请求。
+ * 解析并校验供应商级代理地址（支持 http/https，显式拦截 socks5 并给出 Clash HTTP 端口指引）。
+ * 建议英文：resolveProviderProxy
+ * @param {string | undefined} rawProxy 供应商配置的原始代理字段。
+ * @returns {string | undefined} 合法 HTTP(S) 代理地址，直连返回 undefined。
+ */
+function 解析供应商代理(rawProxy) {
+  if (typeof rawProxy !== 'string') return undefined;
+
+  const trimmed = rawProxy.trim();
+  if (trimmed.length === 0) return undefined;
+
+  const lower = trimmed.toLowerCase();
+  if (lower === 'direct' || lower === 'none') return undefined;
+  if (lower.startsWith('socks5://') || lower.startsWith('socks5h://')) {
+    throw new Error('暂不支持 socks5 代理协议，请改用 Clash mixed-port 的 http:// 代理地址');
+  }
+  if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
+    throw new Error('无效的供应商代理协议，仅支持 http:// 或 https://');
+  }
+  return trimmed;
+}
+
+/**
+ * 脱敏上游模型报错摘要（剥离 Bearer 令牌、sk- 密钥与代理 URL 凭据），防止写库或推 SSE 泄漏。
+ * 建议英文：sanitizeUpstreamErrorText
+ * @param {string} rawText 上游接口原始报错正文。
+ * @returns {string} 脱敏且截断至 300 字符的报错文本。
+ */
+function 脱敏上游错误文本(rawText) {
+  const scrubbed = rawText
+    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+/giu, 'Bearer ***')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/gu, 'sk-***')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/giu, '$1***@');
+  return scrubbed.slice(0, 300);
+}
+
+/**
+ * 发起单次带超时、可选供应商代理与会话中止合成信号的 HTTP POST 请求。
  * 建议英文：sendSingleModelRequest
  * @param {{
  *   readonly endpoint: string,
  *   readonly headers: Record<string, string>,
  *   readonly bodyJson: string,
  *   readonly timeoutMs: number,
+ *   readonly proxyUrl?: string,
  *   readonly signal: AbortSignal,
- * }} input 请求目标、头、体、超时与中止信号。
+ * }} input 请求目标、头、体、超时、可选代理与中止信号。
  * @returns {Promise<{
  *   readonly ok: boolean,
  *   readonly status: number,
@@ -110,13 +148,18 @@ function 可中止休眠(input) {
 async function 发起单次上游请求(input) {
   const timeoutSignal = AbortSignal.timeout(input.timeoutMs);
   const mergedSignal = AbortSignal.any([input.signal, timeoutSignal]);
+  /** @type {RequestInit & { proxy?: string }} */
+  const fetchInit = {
+    method: 'POST',               /** HTTP POST 调用 */
+    headers: input.headers,       /** 鉴权与内容头 */
+    body: input.bodyJson,         /** 序列化后的请求体 */
+    signal: mergedSignal,         /** 关联会话中止与单次请求超时合成信号 */
+  };
+  if (input.proxyUrl !== undefined) {
+    fetchInit.proxy = input.proxyUrl;
+  }
   try {
-    const response = await fetch(input.endpoint, {
-      method: 'POST',               /** HTTP POST 调用 */
-      headers: input.headers,       /** 鉴权与内容头 */
-      body: input.bodyJson,         /** 序列化后的请求体 */
-      signal: mergedSignal,         /** 关联会话中止与单次请求超时合成信号 */
-    });
+    const response = await fetch(input.endpoint, fetchInit);
     const responseText = await response.text();
     return {
       ok: response.ok,
@@ -171,6 +214,7 @@ async function 请求兼容模型接口(input) {
     bodyPayload.tools = openAiCodec.buildOpenAiTools(request.tools);
   }
   const timeoutMs = 解析请求超时毫秒(provider);
+  const proxyUrl = 解析供应商代理(provider.proxy);
   const bodyJson = JSON.stringify(bodyPayload);
   for (let attempt = 0; attempt <= MAX_RETRY_COUNT; attempt += 1) {
     const res = await 发起单次上游请求({
@@ -178,6 +222,7 @@ async function 请求兼容模型接口(input) {
       headers,
       bodyJson,
       timeoutMs,
+      proxyUrl,
       signal: request.signal,
     });
     if (res.ok) {
@@ -188,9 +233,9 @@ async function 请求兼容模型接口(input) {
     const canRetry = RETRYABLE_HTTP_STATUSES.has(res.status)
       && attempt < MAX_RETRY_COUNT
       && !request.signal.aborted;
-    // 仅对 429/502/503/504 且会话未中止时做退避重试；其余非 2xx 立即抛错。
+    // 仅对 429/502/503/504 且会话未中止时做退避重试；其余非 2xx 脱敏后立即抛错。
     if (!canRetry) {
-      throw new Error(`上游模型接口报错（HTTP ${String(res.status)}）：${res.text.slice(0, 300)}`);
+      throw new Error(`上游模型接口报错（HTTP ${String(res.status)}）：${脱敏上游错误文本(res.text)}`);
     }
     const delayMs = 计算重试等待毫秒({ retryAfterHeader: res.retryAfter, attempt });
     await 可中止休眠({ delayMs, signal: request.signal });

@@ -175,10 +175,13 @@ export function parseOpenAiResponse(rawJson) {
       try {
         /** @type {unknown} */
         const decoded = JSON.parse(fn.arguments);
-        parsedArgs = recordUtils.转为普通对象(decoded);
-      } catch {
-        // 上游模型返回非法 JSON 工具参数时兜底回落为空对象，交给工具参数校验层给出清晰提示。
-        parsedArgs = {};
+        if (!recordUtils.是否普通对象(decoded)) {
+          throw new Error(`模型返回的工具调用 ${toolName} 参数不是 JSON 对象`);
+        }
+        parsedArgs = decoded;
+      } catch (parseError) {
+        const msg = recordUtils.getErrorMessage(parseError);
+        throw new Error(`模型返回的工具调用 ${toolName} 参数 JSON 解析失败（可能被截断）：${msg}`, { cause: parseError });
       }
     }
     let callId = `call_${String(toolCalls.length + 1)}`;

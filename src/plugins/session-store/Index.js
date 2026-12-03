@@ -91,6 +91,20 @@ export class SessionStore extends cordis.Service {
       key: 'db',
       reason: '初始化：获取共享 Drizzle ORM 实例进行强类型会话落盘与查询',
     });
+    // 启动时收敛上次进程异常退出残留的 running 状态，防止前端刷新后永久等待不会到达的 done 帧。
+    this.bus.callFn({
+      from: 'session-store',
+      plugin: 'store',
+      fn: 'runSql',
+      args: [
+        {
+          sql: "UPDATE sessions SET state = 'stopped', "
+            + "reply = CASE WHEN reply = '' THEN '上次服务重启前未完成' ELSE reply END "
+            + "WHERE state = 'running'",
+        },
+      ],
+      reason: '初始化：收敛历史遗留 running 会话为 stopped 防止前端永久挂起',
+    });
 
     this.bus.on({
       module: 'session-store',
