@@ -64,6 +64,22 @@ export interface BotProfile {
   readonly workspace: string;    /** 默认绑定工作区名称 */
 }
 
+/** GET /api/models 返回的可用脱敏模型条目。 */
+export interface ModelOptionItem {
+  readonly id: string;          /** 完整模型标识（provider/model） */
+  readonly provider: string;    /** 所属供应商唯一 ID */
+  readonly model: string;       /** 上游纯模型名称 */
+  readonly api: string;         /** 上游协议类型 */
+}
+
+/** GET /api/tools 返回的已注册工具清单条目。 */
+export interface ToolCatalogEntry {
+  readonly name: string;                       /** 工具唯一名称 */
+  readonly description: string;                /** 工具功能说明 */
+  readonly sessionKinds: readonly string[];    /** 允许调用该工具的会话类型列表 */
+  readonly owner: string;                      /** 工具归属注册模块 */
+}
+
 /** 模型请求执行的单次工具调用载荷。 */
 export interface ToolCallItem {
   readonly id: string;                            /** 工具调用唯一标识 */
@@ -114,6 +130,7 @@ export interface SendMessageAsyncResult {
   readonly sessionId: string;                /** 所属 20 位会话编号 */
   readonly botId: string;                    /** 实际受理机器人 ID */
   readonly botName: string;                  /** 实际受理机器人名称 */
+  readonly model?: string;                   /** 实际绑定的模型标识 */
   readonly forkFromSessionId?: string;       /** 可选分叉来源会话编号 */
   readonly status: SessionState | 'merged';  /** 初始执行状态或已并入状态 */
   readonly messageId?: string;               /** 服务端分配的消息编号 */
@@ -165,6 +182,7 @@ export interface RunningTurnMeta {
   readonly sessionId: string;         /** 20 位会话编号 */
   readonly botId: string;             /** 所属机器人 ID */
   readonly botName: string;           /** 所属机器人名称 */
+  readonly model?: string;            /** 本轮实际运行的模型标识 */
   readonly state: SessionState;       /** 最新实时运行状态 */
   readonly steps: number;             /** 累计推理步数 */
   readonly liveReplyPreview: string;  /** SSE 流最新回复预览 */

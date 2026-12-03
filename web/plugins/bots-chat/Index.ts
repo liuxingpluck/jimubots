@@ -34,10 +34,14 @@ export const BOTS_CHAT_MANIFEST: types.WebPluginManifest = {
       }
       return { ok: true };
     },
-    /** 刷新机器人清单与当前会话列表。 */
+    /** 刷新机器人清单、可用模型、工具清单与当前会话列表。 */
     refreshAll: async () => {
       const botStore = botStoreMod.useBotStore.getState();
-      await botStore.loadHealth({ silent: true });
+      await Promise.all([
+        botStore.loadHealth({ silent: true }),
+        botStore.loadModels({ silent: true }),
+        botStore.loadTools({ silent: true }),
+      ]);
       const activeBotId = await botStore.loadBots({ silent: true });
       if (activeBotId.length > 0) {
         await chatStoreMod.useChatStore.getState().loadSessions({ botId: activeBotId, silent: true });
@@ -75,7 +79,11 @@ export function registerBotsChatPlugin(input: { readonly bus: webBusMod.WebBus }
     handler: () => {
       void (async () => {
         const botStore = botStoreMod.useBotStore.getState();
-        await botStore.loadHealth();
+        await Promise.all([
+          botStore.loadHealth(),
+          botStore.loadModels({ silent: true }),
+          botStore.loadTools({ silent: true }),
+        ]);
         const activeBotId = await botStore.loadBots();
         if (activeBotId.length > 0) {
           await chatStoreMod.useChatStore.getState().loadSessions({ botId: activeBotId });

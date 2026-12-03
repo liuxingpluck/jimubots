@@ -45,6 +45,7 @@ export function 查询同机器人运行中会话(input) {
 export function 构造列出运行中会话工具(deps) {
   return {
     name: 'listRunningSessions',
+    owner: 'bots',
     description: '列出与当前会话属于同一机器人、且仍在运行的其他会话（不含当前会话），'
       + '返回每个会话的 20 位 ID、开始时刻、已运行秒数与用户首句。',
     parameters: { type: 'object', properties: {}, required: [] },
@@ -79,6 +80,7 @@ function 执行列出运行中会话(params) {
 export function 构造停止会话工具(deps) {
   return {
     name: 'stopSession',
+    owner: 'bots',
     description: '停止同一机器人下指定的运行中会话（例如用户已纠正或取消的前序任务）。'
       + '只能停止同机器人的其他会话，不能停止当前会话自身；目标已结束或不存在时返回说明，不会报错。',
     parameters: {

@@ -26,6 +26,7 @@ import * as botsProbes from './utils/CheckBotsProbes.js';
 import * as p0Probes from './utils/CheckP0Probes.js';
 import * as p1Probes from './utils/CheckP1Probes.js';
 import * as checkProbes from './utils/CheckRuntimeProbes.js';
+import * as toolsProbes from './utils/CheckToolsProbes.js';
 
 /** 合法的事件投递语义集合。 */
 const VALID_DISPATCH_MODES = new Set<EventDispatchMode>(['serial', 'first', 'emit']);
@@ -371,6 +372,7 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
   p0Probes.检查单调编号与配置脱敏({ errors });
   await p1Probes.检查超长会话恢复与停机刷盘({ errors });
   await p1Probes.检查模型重试与步数停机({ errors });
+  await toolsProbes.检查内建工具与开发路由({ errors, getFastify: resolveWebApiFastify });
 
   // 验证多步工具历史序列化必须保留 assistant.tool_calls。
   const pingCall = { id: 'tc_1', name: 'ping', arguments: { host: 'local' } };

@@ -7,8 +7,10 @@
 import * as cordis from 'cordis';
 import * as fastifyMod from 'fastify';
 import * as apiRoutes from './ApiRoutes.js';
+import * as catalogRoutes from './CatalogRoutes.js';
 import * as chatArchive from './ChatArchive.js';
 import * as chatHelpers from './ChatHelpers.js';
+import * as devRoutes from './DevRoutes.js';
 import * as httpTrace from './HttpTrace.js';
 import * as sessionMapRoute from './SessionMapRoute.js';
 import * as sessionRoutes from './SessionRoutes.js';
@@ -32,7 +34,7 @@ CREATE TABLE IF NOT EXISTS web_preferences (
 
 /** Cordis HTTP 渠道服务（遵循 ch_ 前缀规范）。 */
 export class WebApiChannel extends cordis.Service {
-  static inject = ['resources', 'sessions', 'sessionStore', 'store', 'bots'];  /** 依赖骨架、存储与机器人服务 */
+  static inject = ['resources', 'tools', 'sessions', 'sessionStore', 'store', 'bots'];  /** 依赖骨架、存储与机器人服务 */
 
   /**
    * 模块自声明能力清单：暴露绑定主机、端口、基址与启动监听方法。
@@ -42,7 +44,7 @@ export class WebApiChannel extends cordis.Service {
     name: 'ch_web_api',                                                        /** 模块唯一名称 */
     serviceKey: 'webApi',                                                      /** 挂载到 Cordis 的服务键名 */
     summary: '提供纯粹 HTTP+JSON/SSE 对话后端并托管 dist/web/ 前端界面',       /** 模块核心职责 */
-    inject: ['resources', 'sessions', 'sessionStore', 'store', 'bots'],        /** 前置服务依赖 */
+    inject: ['resources', 'tools', 'sessions', 'sessionStore', 'store', 'bots'], /** 前置服务依赖 */
     emits: [],                                                                 /** 本渠道不主动发业务事件 */
     listens: [
       { event: 'session/new-message', handler: 'archiveWebChat', description: 'Web 渠道消息按天追加写入可读归档' },
@@ -124,6 +126,13 @@ export class WebApiChannel extends cordis.Service {
       bus: this.bus,
       getPort: () => this.port,
       appVersion: this.appVersion,
+    });
+    catalogRoutes.注册目录查询路由({
+      app: this.app,
+      bus: this.bus,
+    });
+    devRoutes.注册开发调试路由({
+      app: this.app,
     });
     sessionMapRoute.注册会话地图路由({
       app: this.app,

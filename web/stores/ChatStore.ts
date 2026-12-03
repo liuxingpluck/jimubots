@@ -43,6 +43,7 @@ export interface ChatStoreState {
   readonly sendMessage: (input: {
     readonly botId: string;
     readonly botName: string;
+    readonly model?: string;
     readonly text: string;
     readonly forkFromSessionId?: string;
   }) => Promise<string | undefined>;                                        /** 非阻塞发送消息并挂载独立并发 SSE */
@@ -147,6 +148,7 @@ export const useChatStore = zustand.create<ChatStoreState>(
               sessionId: cleanId,
               botId: detail.botId,
               botName: detail.botName,
+              model: detail.model,
               state: detail.state,
               steps: detail.steps,
               liveReplyPreview: detail.reply,
@@ -217,9 +219,31 @@ export const useChatStore = zustand.create<ChatStoreState>(
 
       /** 非阻塞并发提交对话消息，正在运行中再次发送或分叉时生成全新独立 20 位 ID 会话并发推进。 */
       async sendMessage(input): Promise<string | undefined> {
+        let activeModel = '';
+        if (input.model !== undefined && input.model.trim().length > 0) {
+          activeModel = input.model.trim();
+        }
+        if (activeModel.length === 0) {
+          const botState = botStoreMod.useBotStore.getState();
+          const savedOverride = botState.selectedModelByBot[input.botId];
+          if (typeof savedOverride === 'string' && savedOverride.trim().length > 0) {
+            activeModel = savedOverride.trim();
+          }
+          if (activeModel.length === 0) {
+            const matchedBot = botState.bots.find((item) => item.id === input.botId);
+            if (matchedBot !== undefined && matchedBot.model.trim().length > 0) {
+              activeModel = matchedBot.model.trim();
+            }
+          }
+        }
+        let optionalModel: string | undefined;
+        if (activeModel.length > 0) {
+          optionalModel = activeModel;
+        }
         return dispatchHelper.dispatchConcurrentMessage({
           botId: input.botId,
           botName: input.botName,
+          model: optionalModel,
           text: input.text,
           forkFromSessionId: input.forkFromSessionId,
           getSelectedBotId: () => botStoreMod.useBotStore.getState().selectedBotId,

@@ -100,6 +100,44 @@ export async function fetchBots(input?: { readonly silent?: boolean }): Promise<
 }
 
 /**
+ * 拉取全部可用脱敏模型列表（GET ./api/models）。
+ * @param input 可选静默日志开关。
+ * @returns 可用模型条目数组。
+ */
+export async function fetchModels(input?: {
+  readonly silent?: boolean;
+}): Promise<readonly types.ModelOptionItem[]> {
+  const res = await httpBase.requestJson<{ readonly models?: readonly types.ModelOptionItem[] }>({
+    path: './api/models',
+    reason: '获取全部可用供应商模型列表',
+    silent: isSilentFlag(input),
+  });
+  const rawList: unknown = res.models;
+  if (res.models === undefined || !Array.isArray(rawList)) return [];
+
+  return res.models;
+}
+
+/**
+ * 拉取全部已注册工具目录清单（GET ./api/tools）。
+ * @param input 可选静默日志开关。
+ * @returns 工具元数据条目数组。
+ */
+export async function fetchTools(input?: {
+  readonly silent?: boolean;
+}): Promise<readonly types.ToolCatalogEntry[]> {
+  const res = await httpBase.requestJson<{ readonly tools?: readonly types.ToolCatalogEntry[] }>({
+    path: './api/tools',
+    reason: '获取全部已注册工具清单',
+    silent: isSilentFlag(input),
+  });
+  const rawList: unknown = res.tools;
+  if (res.tools === undefined || !Array.isArray(rawList)) return [];
+
+  return res.tools;
+}
+
+/**
  * 分机器人拉取最近历史会话列表（GET ./api/sessions）。
  * @param input 可选机器人 ID、返回条数上限与静默开关。
  * @returns 20 位时间序倒序排列的会话摘要数组。
@@ -205,16 +243,20 @@ export async function fetchSessionDetail(input: {
 
 /**
  * 异步提交一条对话消息（POST ./api/message/async）。
- * @param input 目标机器人、可选续聊/分叉会话编号与文本正文。
+ * @param input 目标机器人、可选覆盖模型、可选续聊/分叉会话编号与文本正文。
  * @returns 异步受理结果（含 20 位会话编号）。
  */
 export function sendMessageAsync(input: {
   readonly botId: string;
+  readonly model?: string;
   readonly sessionId?: string;
   readonly forkFromSessionId?: string;
   readonly text: string;
 }): Promise<types.SendMessageAsyncResult> {
   const body: Record<string, string> = { bot: input.botId, text: input.text };
+  if (input.model !== undefined && input.model.trim().length > 0) {
+    body.model = input.model.trim();
+  }
   if (input.forkFromSessionId !== undefined && input.forkFromSessionId.trim().length > 0) {
     body.forkFromSessionId = input.forkFromSessionId.trim();
   }
@@ -327,4 +369,20 @@ export async function fetchLogPayload(input: {
     silent: true,
   });
   return res.data;
+}
+
+/**
+ * 通知本地后端在 VSCode 中打开轨迹记录对应的相对源码位置（仅允许本机回环请求）。
+ * @param input 相对 src/ 的源码位置字符串（如 plugins/ch_web_api/ChatHelpers.js:218）。
+ * @returns 已打开确认结果。
+ */
+export function openInVscode(input: {
+  readonly location: string;
+}): Promise<{ readonly ok: boolean; readonly opened: string }> {
+  return httpBase.requestJson<{ readonly ok: boolean; readonly opened: string }>({
+    path: './api/dev/open-in-vscode',
+    method: 'POST',
+    body: { location: input.location },
+    reason: '在本机 VSCode 中打开轨迹代码位置',
+  });
 }

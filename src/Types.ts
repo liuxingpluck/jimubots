@@ -16,6 +16,14 @@ export interface ToolSummary {
   readonly requiredParams?: readonly string[];      /** 必填参数名列表 */
 }
 
+/** 对外展示的已注册工具目录元数据摘要（不含执行回调）。 */
+export interface ToolCatalogItem {
+  readonly name: string;                         /** 工具唯一名称 */
+  readonly description: string;                  /** 工具功能说明 */
+  readonly sessionKinds: readonly string[];      /** 允许调用该工具的会话类型列表 */
+  readonly owner: string;                        /** 归属注册模块名称（如 tools / bots） */
+}
+
 /** 模型单步请求执行的一次工具调用载荷。 */
 export interface ToolCall {
   readonly id: string;                            /** 模型生成的工具调用 ID */
@@ -219,6 +227,7 @@ export interface ToolSpec {
   readonly parameters?: Record<string, unknown>;          /** 工具入参 JSON Schema */
   readonly requiredParams?: readonly string[];            /** 必填参数名称列表 */
   readonly sessionKinds: readonly string[];               /** 允许调用该工具的会话类型列表 */
+  readonly owner?: string;                                /** 工具归属注册模块名称（默认 unknown） */
   run(input: ToolRunInput): Promise<string> | string;     /** 工具执行回调函数 */
 }
 
@@ -412,6 +421,7 @@ export interface ToolExecuteInput {
 export interface ToolsApi {
   register(toolSpec: ToolSpec): void;                        /** 登记工具定义 */
   listForKind(sessionKind: string): ToolSummary[];           /** 按会话类型列出工具摘要 */
+  listAll(): ToolCatalogItem[];                              /** 列出全部已注册工具目录元数据 */
   execute(input: ToolExecuteInput): Promise<ToolOutcome>;    /** 经关口三审查后安全执行工具调用 */
 }
 

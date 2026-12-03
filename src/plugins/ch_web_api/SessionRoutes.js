@@ -478,6 +478,7 @@ export function 注册会话与对话路由(deps) {
       sessionId: session.row.id,
       botId: session.读取扩展数据('botId'),
       botName: session.读取扩展数据('botName'),
+      model: session.row.model,
       forkFromSessionId,
       status: 'running',
       messageId: recordUtils.generateId20(),

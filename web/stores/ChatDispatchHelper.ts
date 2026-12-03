@@ -23,6 +23,7 @@ export function bumpViewEpoch(): void {
 export interface DispatchMessageInput {
   readonly botId: string;
   readonly botName: string;
+  readonly model?: string;
   readonly text: string;
   readonly forkFromSessionId?: string;
   readonly getSelectedBotId: () => string;
@@ -133,6 +134,7 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
     }
     const accepted = await apiClient.sendMessageAsync({
       botId: input.botId,
+      model: input.model,
       sessionId: optionalSessionId,
       forkFromSessionId: forkOpt,
       text: cleanText,
@@ -190,10 +192,18 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
       effectiveBaseLen = 0;
     }
 
+    let runModel = '';
+    if (typeof accepted.model === 'string' && accepted.model.trim().length > 0) {
+      runModel = accepted.model.trim();
+    }
+    if (runModel.length === 0 && input.model !== undefined && input.model.trim().length > 0) {
+      runModel = input.model.trim();
+    }
     const runMeta: types.RunningTurnMeta = {
       sessionId: sid,
       botId: runBotId,
       botName: runBotName,
+      model: runModel,
       state: runState,
       steps: 0,
       liveReplyPreview: '',

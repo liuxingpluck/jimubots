@@ -1,0 +1,227 @@
+// @ts-check
+/**
+ * 积木 AI 内建工具集统一装配模块（归属 tools 骨架服务）：
+ * 1. list_dir / read_file / search_files（对 front 与 work 开放只读工作区能力）；
+ * 2. write_file / edit_file / delete_file（仅对 work 开放工作区改写能力）；
+ * 3. create_work_session（仅对 front 开放，派生继承上下文且带 forkFromSessionId 的 20 位 work 并发会话）。
+ */
+import * as fileToolOps from './FileToolOps.js';
+
+/** 前台与工作会话共享的只读可见类型集合。 */
+const READONLY_SESSION_KINDS = ['front', 'work'];
+
+/** 仅完整工作会话可见的写入/编辑/删除类型集合。 */
+const WORK_ONLY_SESSION_KINDS = ['work'];
+
+/** 仅前台会话可见的派发工作会话类型集合。 */
+const FRONT_ONLY_SESSION_KINDS = ['front'];
+
+/** 子工作会话摘要最大保留字符数。 */
+const MAX_WORK_SUMMARY_CHARS = 1500;
+
+/**
+ * 从当前会话读取字符串类型扩展元数据（缺省或非字符串返回兜底值）。
+ * @param {{
+ *   readonly session: import('../Types.ts').SessionInstance,
+ *   readonly key: string,
+ *   readonly fallback: string,
+ * }} input 会话实例、字段键名与默认回退值。
+ * @returns {string} 提取的非空字符串或兜底值。
+ */
+function 读取扩展文本(input) {
+  const raw = input.session.读取扩展数据(input.key);
+  if (typeof raw === 'string' && raw.trim().length > 0) {
+    return raw.trim();
+  }
+  return input.fallback;
+}
+
+/**
+ * 前台会话一键创建并执行 kind='work' 的 20 位并发子会话（继承机器人/工作区/模型/隔离域并记录分叉血缘）。
+ * @param {{
+ *   readonly bus: import('../Bus.ts').Bus,
+ *   readonly input: import('../Types.ts').ToolRunInput,
+ * }} params 总线门面与当前工具执行入参。
+ * @returns {Promise<string>} 子工作会话 20 位 ID、状态与执行结果摘要。
+ */
+async function 执行创建工作会话(params) {
+  const current = params.input.session;
+  const rawTask = params.input.args.task;
+  if (typeof rawTask !== 'string' || rawTask.trim().length === 0) {
+    throw new Error('参数 task 不能为空');
+  }
+  const taskText = rawTask.trim();
+  if (params.input.signal.aborted) {
+    throw new Error('父会话已停止，取消派生工作会话');
+  }
+
+  const botId = 读取扩展文本({ session: current, key: 'botId', fallback: 'default' });
+  const botName = 读取扩展文本({ session: current, key: 'botName', fallback: botId });
+  const workspace = 读取扩展文本({ session: current, key: 'workspace', fallback: 'default' });
+  const channel = 读取扩展文本({ session: current, key: 'channel', fallback: 'app' });
+  const scopeKey = 读取扩展文本({ session: current, key: 'scopeKey', fallback: '' });
+
+  /** @type {Record<string, unknown>} */
+  const workMeta = {
+    botId,
+    botName,
+    workspace,
+    channel,
+    forkFromSessionId: current.row.id,
+  };
+  if (scopeKey.length > 0) {
+    workMeta.scopeKey = scopeKey;
+  }
+
+  const childSession = params.bus.callFn({
+    from: 'tools',
+    plugin: 'sessions',
+    fn: 'create',
+    args: [{ kind: 'work', model: current.row.model, meta: workMeta }],
+    reason: '前台会话派生完整 work 20 位并发工作会话并写入 forkFromSessionId 分叉血缘',
+  });
+
+  const onParentAbort = () => {
+    if (childSession.row.state === 'running') {
+      childSession.stop('父会话已停止');
+    }
+  };
+  params.input.signal.addEventListener('abort', onParentAbort, { once: true });
+  try {
+    childSession.send(taskText);
+    const finalRow = await childSession.run();
+    let summary = finalRow.reply.trim();
+    if (summary.length === 0) {
+      summary = '（无文本摘要）';
+    }
+    if (summary.length > MAX_WORK_SUMMARY_CHARS) {
+      summary = `${summary.slice(0, MAX_WORK_SUMMARY_CHARS)}…`;
+    }
+    return [
+      '工作子会话执行完成：',
+      `sessionId: ${finalRow.id}`,
+      `kind: ${finalRow.kind}`,
+      `state: ${finalRow.state}`,
+      `steps: ${String(finalRow.steps)}`,
+      `forkFromSessionId: ${current.row.id}`,
+      `summary: ${summary}`,
+    ].join('\n');
+  } finally {
+    params.input.signal.removeEventListener('abort', onParentAbort);
+  }
+}
+
+/**
+ * 构造全部 7 个内建工具定义（全部归属 owner='tools'）。
+ * @param {{ readonly bus: import('../Bus.ts').Bus }} deps 总线门面依赖。
+ * @returns {import('../Types.ts').ToolSpec[]} 内建工具定义列表。
+ */
+export function 构造内建工具清单(deps) {
+  const bus = deps.bus;
+  return [
+    {
+      name: 'list_dir',
+      owner: 'tools',
+      description: '列出当前会话绑定工作区内指定目录（默认根目录）的直接子目录与文件。',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string', description: '可选：相对工作区根目录的目录路径（默认 .）' } },
+        required: [],
+      },
+      sessionKinds: READONLY_SESSION_KINDS,
+      run: (input) => fileToolOps.执行列出目录({ bus, session: input.session, args: input.args }),
+    },
+    {
+      name: 'read_file',
+      owner: 'tools',
+      description: '读取工作区内纯文本文件内容（≤1MB，支持可选 startLine/endLine 行号切片）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '相对工作区根目录的文件路径' },
+          startLine: { type: 'integer', description: '可选：起始行号（1 基）' },
+          endLine: { type: 'integer', description: '可选：结束行号（1 基）' },
+        },
+        required: ['path'],
+      },
+      requiredParams: ['path'],
+      sessionKinds: READONLY_SESSION_KINDS,
+      run: (input) => fileToolOps.执行读取文件({ bus, session: input.session, args: input.args }),
+    },
+    {
+      name: 'search_files',
+      owner: 'tools',
+      description: '在工作区内按字面量精确检索文本内容（最多返回 200 条命中，跳过敏感与二进制文件）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '要检索的纯文本关键词' },
+          path: { type: 'string', description: '可选：限定的相对子目录或文件路径（默认 .）' },
+        },
+        required: ['query'],
+      },
+      requiredParams: ['query'],
+      sessionKinds: READONLY_SESSION_KINDS,
+      run: (input) => fileToolOps.执行搜索文件({ bus, session: input.session, args: input.args }),
+    },
+    {
+      name: 'write_file',
+      owner: 'tools',
+      description: '原子写入或创建工作区纯文本文件（≤1MB，仅限 work 会话使用）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '相对工作区根目录的目标文件路径' },
+          content: { type: 'string', description: '完整文件内容文本' },
+        },
+        required: ['path', 'content'],
+      },
+      requiredParams: ['path', 'content'],
+      sessionKinds: WORK_ONLY_SESSION_KINDS,
+      run: (input) => fileToolOps.执行写入文件({ bus, session: input.session, args: input.args }),
+    },
+    {
+      name: 'edit_file',
+      owner: 'tools',
+      description: '对工作区纯文本文件执行唯一匹配片段的精确替换（仅限 work 会话使用）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '相对工作区根目录的目标文件路径' },
+          oldText: { type: 'string', description: '文件中必须唯一存在的原文本片段' },
+          newText: { type: 'string', description: '替换后的新文本内容' },
+        },
+        required: ['path', 'oldText', 'newText'],
+      },
+      requiredParams: ['path', 'oldText', 'newText'],
+      sessionKinds: WORK_ONLY_SESSION_KINDS,
+      run: (input) => fileToolOps.执行编辑文件({ bus, session: input.session, args: input.args }),
+    },
+    {
+      name: 'delete_file',
+      owner: 'tools',
+      description: '删除工作区内的普通文件，拒绝删除根目录、目录或符号链接（仅限 work 会话使用）。',
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string', description: '相对工作区根目录的文件路径' } },
+        required: ['path'],
+      },
+      requiredParams: ['path'],
+      sessionKinds: WORK_ONLY_SESSION_KINDS,
+      run: (input) => fileToolOps.执行删除文件({ bus, session: input.session, args: input.args }),
+    },
+    {
+      name: 'create_work_session',
+      owner: 'tools',
+      description: '从当前前台会话一键创建并执行一个完整 work 并发工作会话（继承工作区与模型并记录分叉血缘）。',
+      parameters: {
+        type: 'object',
+        properties: { task: { type: 'string', description: '交由 work 子会话执行的完整任务说明' } },
+        required: ['task'],
+      },
+      requiredParams: ['task'],
+      sessionKinds: FRONT_ONLY_SESSION_KINDS,
+      run: (input) => 执行创建工作会话({ bus, input }),
+    },
+  ];
+}

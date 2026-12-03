@@ -7,22 +7,32 @@ import * as apiClient from '../core/ApiClient.ts';
 import * as storeMiddleware from '../core/StoreMiddleware.ts';
 import type * as types from '../core/Types.ts';
 import * as webBusMod from '../core/WebBus.ts';
+import * as catalogHelper from './BotCatalogHelper.ts';
 
 /** localStorage 记录上次选中机器人 ID 的键名。 */
 const SELECTED_BOT_KEY = 'jimubots.web.selectedBot';
 
 /** 机器人与健康状态切片结构定义。 */
 export interface BotStoreState {
-  readonly health: types.HealthInfo | undefined;                            /** 最近一次服务健康摘要 */
-  readonly online: boolean;                                                 /** 后端接口是否在线 */
-  readonly bots: readonly types.BotProfile[];                               /** 当前可用机器人列表 */
-  readonly selectedBotId: string;                                           /** 当前选中的机器人 ID */
-  readonly loadingHealth: boolean;                                          /** 是否正在探活健康状态 */
-  readonly loadingBots: boolean;                                            /** 是否正在拉取机器人清单 */
-  readonly errorMessage: string;                                            /** 最近错误提示文本 */
+  readonly health: types.HealthInfo | undefined;                                 /** 最近一次服务健康摘要 */
+  readonly online: boolean;                                                      /** 后端接口是否在线 */
+  readonly bots: readonly types.BotProfile[];                                    /** 当前可用机器人列表 */
+  readonly models: readonly types.ModelOptionItem[];                             /** 全部可用脱敏模型清单 */
+  readonly tools: readonly types.ToolCatalogEntry[];                             /** 全部已注册工具目录清单 */
+  readonly selectedBotId: string;                                                /** 当前选中的机器人 ID */
+  readonly selectedModelByBot: Readonly<Record<string, string>>;                 /** 按机器人保存的当前选定模型 */
+  readonly loadingHealth: boolean;                                               /** 是否正在探活健康状态 */
+  readonly loadingBots: boolean;                                                 /** 是否正在拉取机器人清单 */
+  readonly errorMessage: string;                                                 /** 最近错误提示文本 */
   readonly loadHealth: (input?: { readonly silent?: boolean }) => Promise<void>; /** 拉取服务健康摘要 */
   readonly loadBots: (input?: { readonly silent?: boolean }) => Promise<string>; /** 拉取机器人清单并返回当前选中 ID */
-  readonly selectBot: (input: { readonly botId: string }) => void;          /** 切换当前选中的机器人 */
+  readonly loadModels: (input?: { readonly silent?: boolean }) => Promise<void>; /** 拉取全部可用模型列表 */
+  readonly loadTools: (input?: { readonly silent?: boolean }) => Promise<void>;  /** 拉取全部已注册工具清单 */
+  readonly selectBot: (input: { readonly botId: string }) => void;               /** 切换当前选中的机器人 */
+  readonly selectBotModel: (input: {
+    readonly botId: string;
+    readonly model: string;
+  }) => void;                                                                    /** 按机器人切换并保存选定模型 */
 }
 
 /**
@@ -65,7 +75,10 @@ export const useBotStore = zustand.create<BotStoreState>(
       health: undefined,
       online: false,
       bots: [],
+      models: [],
+      tools: [],
       selectedBotId: readSavedBotId(),
+      selectedModelByBot: catalogHelper.readSavedModelByBot(),
       loadingHealth: false,
       loadingBots: false,
       errorMessage: '',
@@ -173,6 +186,61 @@ export const useBotStore = zustand.create<BotStoreState>(
           event: 'bot/selected',
           payload: { botId: cleanId },
           reason: '通知会话与聊天区域刷新为新机器人上下文',
+        });
+      },
+
+      /** 拉取全部可用供应商模型列表。 */
+      async loadModels(input): Promise<void> {
+        let silent = false;
+        if (input !== undefined && input.silent === true) {
+          silent = true;
+        }
+        try {
+          const models = await apiClient.fetchModels({ silent });
+          storeMiddleware.runWithStateMeta({
+            storeName: 'BotStore',
+            action: 'loadModels',
+            reason: `同步可用模型清单（${String(models.length)} 项）`,
+            fn: () => set({ models }),
+          });
+        } catch {
+          return;
+        }
+      },
+
+      /** 拉取全部已注册工具目录清单。 */
+      async loadTools(input): Promise<void> {
+        let silent = false;
+        if (input !== undefined && input.silent === true) {
+          silent = true;
+        }
+        try {
+          const tools = await apiClient.fetchTools({ silent });
+          storeMiddleware.runWithStateMeta({
+            storeName: 'BotStore',
+            action: 'loadTools',
+            reason: `同步已注册工具清单（${String(tools.length)} 项）`,
+            fn: () => set({ tools }),
+          });
+        } catch {
+          return;
+        }
+      },
+
+      /** 按机器人保存并切换当前选定模型。 */
+      selectBotModel(input): void {
+        const cleanBotId = input.botId.trim();
+        const cleanModel = input.model.trim();
+        if (cleanBotId.length === 0 || cleanModel.length === 0) return;
+        if (get().selectedModelByBot[cleanBotId] === cleanModel) return;
+
+        const nextMap = { ...get().selectedModelByBot, [cleanBotId]: cleanModel };
+        catalogHelper.persistSavedModelByBot({ map: nextMap });
+        storeMiddleware.runWithStateMeta({
+          storeName: 'BotStore',
+          action: 'selectBotModel',
+          reason: `切换机器人 ${cleanBotId} 选定模型为 ${cleanModel}`,
+          fn: () => set({ selectedModelByBot: nextMap }),
         });
       },
     }),

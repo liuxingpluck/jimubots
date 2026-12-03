@@ -270,6 +270,34 @@
   }
 }
 
+.jb-trace-loc-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.jb-trace-loc-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--jb-cyan-border);
+  background: var(--jb-cyan-soft);
+  color: var(--jb-cyan);
+  font-family: tokens.$jb-mono-font;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+
+  &:hover {
+    border-color: var(--jb-accent-border);
+    background: var(--jb-accent-soft);
+    color: var(--jb-accent-bright);
+  }
+}
+
 .jb-trace-tag {
   margin-inline-end: 0 !important;
   font-family: tokens.$jb-mono-font;

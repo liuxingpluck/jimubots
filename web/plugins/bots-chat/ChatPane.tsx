@@ -52,7 +52,11 @@ export function ChatPane(): react.JSX.Element {
   const virtuosoRef = react.useRef<virtuoso.VirtuosoHandle | null>(null);
 
   const bots = botStoreMod.useBotStore((state) => state.bots);
+  const models = botStoreMod.useBotStore((state) => state.models);
+  const tools = botStoreMod.useBotStore((state) => state.tools);
   const selectedBotId = botStoreMod.useBotStore((state) => state.selectedBotId);
+  const selectedModelByBot = botStoreMod.useBotStore((state) => state.selectedModelByBot);
+  const selectBotModel = botStoreMod.useBotStore((state) => state.selectBotModel);
   const activeSessionId = chatStoreMod.useChatStore((state) => state.activeSessionId);
   const timelineEntries = chatStoreMod.useChatStore((state) => state.timelineEntries);
   const runningTurns = chatStoreMod.useChatStore((state) => state.runningTurns);
@@ -74,12 +78,18 @@ export function ChatPane(): react.JSX.Element {
   }, [bots, selectedBotId]);
 
   let botName = '默认助手';
-  let botModel = '未配置模型';
+  let defaultBotModel = '';
   let botWorkspace = 'default';
   if (selectedBot !== undefined) {
     botName = selectedBot.name;
-    botModel = selectedBot.model;
+    defaultBotModel = selectedBot.model;
     botWorkspace = selectedBot.workspace;
+  }
+
+  let activeModel = defaultBotModel;
+  const savedBotModel = selectedModelByBot[selectedBotId];
+  if (typeof savedBotModel === 'string' && savedBotModel.trim().length > 0) {
+    activeModel = savedBotModel.trim();
   }
 
   const runningCount = Object.keys(runningTurns).length;
@@ -102,7 +112,12 @@ export function ChatPane(): react.JSX.Element {
     if (overrideText === undefined) {
       setDraft('');
     }
-    const createdId = await sendMessage({ botId: selectedBotId, botName, text: finalPayloadText });
+    const createdId = await sendMessage({
+      botId: selectedBotId,
+      botName,
+      model: activeModel,
+      text: finalPayloadText,
+    });
     if (workspaceView === 'map') {
       if (createdId !== undefined && createdId.length > 0) {
         mapStoreMod.useMapStore.getState().selectNode({ sessionId: createdId });
@@ -134,12 +149,17 @@ export function ChatPane(): react.JSX.Element {
   return (
     <main className="jb-chat-stage" aria-label="主对话区域">
       <contextBar.ChatContextBar
+        botId={selectedBotId}
         botName={botName}
-        botModel={botModel}
         botWorkspace={botWorkspace}
+        selectedModel={activeModel}
+        defaultBotModel={defaultBotModel}
+        models={models}
+        tools={tools}
         activeSessionId={activeSessionId}
         runningCount={runningCount}
         workspaceView={workspaceView}
+        onChangeModel={(args) => selectBotModel({ botId: selectedBotId, model: args.model })}
         onChangeView={setWorkspaceView}
         onOpenLog={(args) => void openSessionLog(args)}
         onCopySessionId={(args) => {

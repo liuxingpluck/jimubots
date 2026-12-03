@@ -14,6 +14,8 @@ const SILENT_EXACT_GET_PATHS = new Set([
   '/api/health',
   '/api/auth/me',
   '/api/bots',
+  '/api/models',
+  '/api/tools',
   '/api/sessions',
   '/api/sessions/map',
   '/favicon.ico',
@@ -32,6 +34,7 @@ const ROUTE_REASON_TABLE = [
   { method: 'GET', prefix: '/api/auth/preferences', reason: '前端加载界面与引导偏好' },
   { method: 'GET', prefix: '/api/settings', reason: '前端打开系统设置页' },
   { method: 'POST', prefix: '/api/settings', reason: '前端保存系统设置' },
+  { method: 'POST', prefix: '/api/dev/open-in-vscode', reason: '本机在 VSCode 打开轨迹源码位置' },
 ];
 
 /**

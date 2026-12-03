@@ -1,12 +1,14 @@
 /**
  * 积木 AI 右侧单会话完整执行轨迹抽屉组件：
- * 默认使用 Ant Design Timeline + 缩进调用堆栈树渲染执行步骤，支持点击展开入参/出参/代码位置及切换原始文本。
+ * 默认使用 Ant Design Timeline + 缩进调用堆栈树渲染执行步骤，支持展示当前会话模型、点击位置跳转 VSCode 及切原始文本。
  */
 import * as antdIcons from '@ant-design/icons';
 import * as antd from 'antd';
 import * as react from 'react';
 import * as apiClient from '../../core/ApiClient.ts';
+import type * as types from '../../core/Types.ts';
 import * as chatStoreMod from '../../stores/ChatStore.ts';
+import * as stepCards from './TraceStepCards.tsx';
 import * as traceParser from './TraceTimelineParser.ts';
 
 /** 抽屉开启且会话尚在运行时的轨迹自动刷新间隔（1.5 秒）。 */
@@ -16,118 +18,31 @@ const LIVE_LOG_POLL_MS = 1500;
 const MAX_PAYLOAD_PREVIEW_CHARS = 65_536;
 
 /**
- * 依据步骤标签返回 Ant Design Timeline 圆点与徽章颜色。
- * @param input 步骤标签与错误标志。
- * @returns 色彩标识文本。
+ * 从当前已加载详情、会话摘要列表或运行中元信息解析目标会话实际使用的模型标识。
+ * @param input 会话编号、详情快照、摘要列表与运行中回合表。
+ * @returns 模型标识字符串（未知返回空串）。
  */
-function resolveTagColor(input: { readonly tag: string; readonly isError: boolean }): string {
-  if (input.isError) return 'red';
-  if (input.tag === 'HTTP') return 'blue';
-  if (input.tag === 'EMIT') return 'green';
-  if (input.tag === 'HANDLE') return 'purple';
-  if (input.tag === 'CALL' || input.tag === 'READ') return 'cyan';
+function resolveSessionModel(input: {
+  readonly sessionId: string;
+  readonly activeDetail: types.SessionDetail | undefined;
+  readonly sessions: readonly types.SessionSummary[];
+  readonly runningTurns: Readonly<Record<string, types.RunningTurnMeta>>;
+}): string {
+  if (input.sessionId.length === 0) return '';
 
-  return 'default';
-}
+  if (input.activeDetail !== undefined && input.activeDetail.id === input.sessionId) {
+    if (input.activeDetail.model.trim().length > 0) return input.activeDetail.model.trim();
+  }
 
-/**
- * 渲染单个缩进子步骤卡片（[HANDLE] 监听回调）。
- * @param input 子步骤节点、是否展开与切换展开回调。
- * @returns 缩进子步骤 JSX 元素。
- */
-function TraceChildCard(input: {
-  readonly node: traceParser.TraceStepNode;   /** 子步骤结构化节点 */
-  readonly expanded: boolean;                 /** 当前是否展开详情 */
-  readonly onToggle: () => void;              /** 切换展开状态回调 */
-}): react.JSX.Element {
-  const node = input.node;
-  const hasDetail = node.detail.length > 0 || node.location.length > 0;
-  return (
-    <div className="jb-trace-child">
-      <div className="jb-trace-card jb-trace-card--child" onClick={input.onToggle}>
-        <div className="jb-trace-card__head">
-          <antd.Tag color={resolveTagColor({ tag: node.tag, isError: node.isError })} className="jb-trace-tag">
-            {node.tag}
-          </antd.Tag>
-          <span className="jb-trace-card__target">{node.target}</span>
-          {node.durationMs.length > 0 && <span className="jb-trace-card__dur">{node.durationMs}</span>}
-        </div>
-        {node.reason.length > 0 && <div className="jb-trace-card__reason">{node.reason}</div>}
-        {input.expanded && hasDetail && (
-          <div className="jb-trace-card__detail">
-            {node.location.length > 0 && <div>位置：{node.location}</div>}
-            {node.detail.length > 0 && <div>数据：{node.detail}</div>}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/**
- * 渲染单个顶层时间轨迹节点及其缩进子调用列表。
- * @param input 顶层节点、展开状态表与切换展开回调。
- * @returns 时间轨迹单步 JSX 元素。
- */
-function TraceRootCard(input: {
-  readonly node: traceParser.TraceStepNode;              /** 顶层轨迹节点 */
-  readonly expandedIds: Readonly<Record<string, true>>;  /** 已展开详情的节点表 */
-  readonly onToggle: (id: string) => void;               /** 切换指定节点展开状态 */
-  readonly onInspectPayload: (ref: traceParser.TracePayloadRef) => void; /** 点击查看完整脱敏 JSON */
-}): react.JSX.Element {
-  const node = input.node;
-  const isExpanded = input.expandedIds[node.id] === true;
-  const hasDetail = node.detail.length > 0 || node.location.length > 0 || node.payloadRef !== undefined;
-  return (
-    <div className="jb-trace-node">
-      <div className="jb-trace-card" onClick={() => input.onToggle(node.id)}>
-        <div className="jb-trace-card__head">
-          <antd.Tag color={resolveTagColor({ tag: node.tag, isError: node.isError })} className="jb-trace-tag">
-            {node.tag}
-          </antd.Tag>
-          <span className="jb-trace-card__target">{node.target}</span>
-          {node.durationMs.length > 0 && <span className="jb-trace-card__dur">{node.durationMs}</span>}
-          {node.time.length > 0 && <span className="jb-trace-card__time">{node.time}</span>}
-        </div>
-        {node.reason.length > 0 && <div className="jb-trace-card__reason">{node.reason}</div>}
-        {isExpanded && hasDetail && (
-          <div className="jb-trace-card__detail">
-            {node.location.length > 0 && <div>位置：{node.location}</div>}
-            {node.detail.length > 0 && <div>数据：{node.detail}</div>}
-            {node.payloadRef !== undefined && (
-              <div style={{ marginTop: 4 }}>
-                <antd.Button
-                  size="small"
-                  type="link"
-                  style={{ padding: 0, height: 'auto', fontSize: 12 }}
-                  onClick={(evt) => {
-                    evt.stopPropagation();
-                    if (node.payloadRef !== undefined) {
-                      input.onInspectPayload(node.payloadRef);
-                    }
-                  }}
-                >
-                  查看完整 JSON（{node.payloadRef.file}）
-                </antd.Button>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-      {node.children.length > 0 && (
-        <div className="jb-trace-children">
-          {node.children.map((child) => (
-            <TraceChildCard
-              key={child.id}
-              node={child}
-              expanded={input.expandedIds[child.id] === true}
-              onToggle={() => input.onToggle(child.id)}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  );
+  const matchedSummary = input.sessions.find((item) => item.id === input.sessionId);
+  if (matchedSummary !== undefined && matchedSummary.model.trim().length > 0) {
+    return matchedSummary.model.trim();
+  }
+  const activeRun = input.runningTurns[input.sessionId];
+  if (activeRun !== undefined && typeof activeRun.model === 'string' && activeRun.model.trim().length > 0) {
+    return activeRun.model.trim();
+  }
+  return '';
 }
 
 /**
@@ -148,11 +63,16 @@ export function SessionLogDrawer(): react.JSX.Element {
   const logLines = chatStoreMod.useChatStore((state) => state.logLines);
   const loadingLog = chatStoreMod.useChatStore((state) => state.loadingLog);
   const logError = chatStoreMod.useChatStore((state) => state.logError);
+  const activeDetail = chatStoreMod.useChatStore((state) => state.activeDetail);
+  const sessions = chatStoreMod.useChatStore((state) => state.sessions);
   const runningTurns = chatStoreMod.useChatStore((state) => state.runningTurns);
   const refreshSessionLog = chatStoreMod.useChatStore((state) => state.refreshSessionLog);
   const closeSessionLog = chatStoreMod.useChatStore((state) => state.closeSessionLog);
 
   const isTargetRunning = sessionId.length > 0 && runningTurns[sessionId] !== undefined;
+  const sessionModel = react.useMemo(() => {
+    return resolveSessionModel({ sessionId, activeDetail, sessions, runningTurns });
+  }, [sessionId, activeDetail, sessions, runningTurns]);
   const traceNodes = react.useMemo(() => traceParser.parseTraceTimeline({ lines: logLines }), [logLines]);
 
   react.useEffect(() => {
@@ -197,20 +117,36 @@ export function SessionLogDrawer(): react.JSX.Element {
     );
   }, [antdMsg]);
 
+  const handleOpenLocation = react.useCallback((location: string) => {
+    void apiClient.openInVscode({ location }).then(
+      (res) => {
+        void antdMsg.success(`已在 VSCode 打开 ${res.opened}`);
+      },
+      (err: unknown) => {
+        let errText = String(err);
+        if (err instanceof Error) {
+          errText = err.message;
+        }
+        void antdMsg.error(`打开 VSCode 失败：${errText}`);
+      },
+    );
+  }, [antdMsg]);
+
   const timelineItems = react.useMemo(() => {
     return traceNodes.map((node) => ({
       key: node.id,
-      color: resolveTagColor({ tag: node.tag, isError: node.isError }),
+      color: stepCards.resolveTagColor({ tag: node.tag, isError: node.isError }),
       content: (
-        <TraceRootCard
+        <stepCards.TraceRootCard
           node={node}
           expandedIds={expandedIds}
           onToggle={toggleNode}
           onInspectPayload={inspectPayload}
+          onOpenLocation={handleOpenLocation}
         />
       ),
     }));
-  }, [traceNodes, expandedIds, toggleNode, inspectPayload]);
+  }, [traceNodes, expandedIds, toggleNode, inspectPayload, handleOpenLocation]);
 
   let modalTitle = '载荷快照';
   let modalText = '';
@@ -271,8 +207,9 @@ export function SessionLogDrawer(): react.JSX.Element {
       <div className="jb-session-log">
         <div className="jb-session-log__meta">
           <span className="jb-mono-chip">会话：{sessionId}</span>
+          {sessionModel.length > 0 && <span className="jb-mono-chip">模型：{sessionModel}</span>}
           <span className="jb-mono-chip">步骤：{String(traceNodes.length)}</span>
-          <span className="jb-trace-tip">点击任意节点可展开变量与代码行号</span>
+          <span className="jb-trace-tip">点击节点可展开位置并一键跳转 VSCode</span>
         </div>
 
         {logError.length > 0 && (

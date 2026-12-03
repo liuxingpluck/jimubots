@@ -62,7 +62,11 @@ function AppShell(): react.JSX.Element {
       if (!verified) return;
 
       const botStore = botStoreMod.useBotStore.getState();
-      await botStore.loadHealth({ silent: true });
+      await Promise.all([
+        botStore.loadHealth({ silent: true }),
+        botStore.loadModels({ silent: true }),
+        botStore.loadTools({ silent: true }),
+      ]);
       const activeBotId = await botStore.loadBots({ silent: true });
       if (activeBotId.length > 0) {
         await chatStoreMod.useChatStore.getState().loadSessions({ botId: activeBotId, silent: true });
@@ -120,7 +124,11 @@ function AppShell(): react.JSX.Element {
       const ok = await uiStoreMod.useUiStore.getState().checkAuthAndLoadPrefs();
       if (ok) {
         const botStore = botStoreMod.useBotStore.getState();
-        await botStore.loadHealth({ silent: true });
+        await Promise.all([
+          botStore.loadHealth({ silent: true }),
+          botStore.loadModels({ silent: true }),
+          botStore.loadTools({ silent: true }),
+        ]);
         const botId = await botStore.loadBots({ silent: true });
         if (botId.length > 0) {
           await chatStoreMod.useChatStore.getState().loadSessions({ botId, silent: true });

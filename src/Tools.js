@@ -4,6 +4,7 @@
  * 管工具登记表与执行调度，执行前通过 bus.emit('session/before-tool') 走关口三拦门。
  */
 import * as cordis from 'cordis';
+import * as builtinTools from './utils/BuiltinTools.js';
 import * as sessionUtils from './utils/SessionUtils.js';
 
 /** Cordis 工具注册与执行服务。 */
@@ -24,6 +25,7 @@ export class Tools extends cordis.Service {
     exports: [
       { name: 'register', kind: 'method', description: '登记工具定义并随调用方插件卸载自动注销' },
       { name: 'listForKind', kind: 'method', description: '按会话类型过滤并列出可见工具摘要' },
+      { name: 'listAll', kind: 'method', description: '列出全部已注册工具目录元数据（含归属模块与会话范围）' },
       { name: 'execute', kind: 'method', description: '经关口三审查后安全执行单个工具调用' },
     ],                                                                            /** 对外服务成员白名单 */
   };
@@ -39,6 +41,11 @@ export class Tools extends cordis.Service {
     this.bus = config.bus;
     /** @private @readonly @type {Map<string, import('./Types.ts').ToolSpec>} */
     this.toolSpecs = new Map();
+
+    // 初始化时自动装配 7 个内建工作区与工作子会话工具。
+    for (const spec of builtinTools.构造内建工具清单({ bus: this.bus })) {
+      this.register(spec);
+    }
   }
 
   /**
@@ -80,6 +87,28 @@ export class Tools extends cordis.Service {
       });
     }
     return summaries;
+  }
+
+  /**
+   * 列出全部已注册工具的目录元数据（含归属模块与允许会话类型，不含执行回调）。
+   * @returns {import('./Types.ts').ToolCatalogItem[]} 全量工具目录条目数组。
+   */
+  listAll() {
+    /** @type {import('./Types.ts').ToolCatalogItem[]} */
+    const items = [];
+    for (const spec of this.toolSpecs.values()) {
+      let ownerName = 'unknown';
+      if (typeof spec.owner === 'string' && spec.owner.trim().length > 0) {
+        ownerName = spec.owner.trim();
+      }
+      items.push({
+        name: spec.name,                      /** 工具唯一名称 */
+        description: spec.description,        /** 工具功能说明 */
+        sessionKinds: [...spec.sessionKinds], /** 允许调用的会话类型 */
+        owner: ownerName,                     /** 工具归属模块名称 */
+      });
+    }
+    return items;
   }
 
   /**
