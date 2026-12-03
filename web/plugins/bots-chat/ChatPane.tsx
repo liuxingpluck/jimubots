@@ -11,6 +11,9 @@ import * as virtuoso from 'react-virtuoso';
 import type * as types from '../../core/Types.ts';
 import * as botStoreMod from '../../stores/BotStore.ts';
 import * as chatStoreMod from '../../stores/ChatStore.ts';
+import * as mapStoreMod from '../session-map/MapStore.ts';
+import * as sessionMapPane from '../session-map/SessionMapPane.tsx';
+import * as contextBar from './ChatContextBar.tsx';
 import * as welcomeCard from './ChatWelcomeCard.tsx';
 import * as messageBubble from './MessageBubble.tsx';
 import * as quoteHelper from './ReplyQuoteHelper.tsx';
@@ -62,6 +65,10 @@ export function ChatPane(): react.JSX.Element {
   const stopSessionById = chatStoreMod.useChatStore((state) => state.stopSessionById);
   const openSessionLog = chatStoreMod.useChatStore((state) => state.openSessionLog);
 
+  const workspaceView = mapStoreMod.useMapStore((state) => state.workspaceView);
+  const setWorkspaceView = mapStoreMod.useMapStore((state) => state.setWorkspaceView);
+  const loadMapSnapshot = mapStoreMod.useMapStore((state) => state.loadMapSnapshot);
+
   const selectedBot = react.useMemo(() => {
     return bots.find((item) => item.id === selectedBotId);
   }, [bots, selectedBotId]);
@@ -95,7 +102,13 @@ export function ChatPane(): react.JSX.Element {
     if (overrideText === undefined) {
       setDraft('');
     }
-    await sendMessage({ botId: selectedBotId, botName, text: finalPayloadText });
+    const createdId = await sendMessage({ botId: selectedBotId, botName, text: finalPayloadText });
+    if (workspaceView === 'map') {
+      if (createdId !== undefined && createdId.length > 0) {
+        mapStoreMod.useMapStore.getState().selectNode({ sessionId: createdId });
+      }
+      void loadMapSnapshot({ botId: selectedBotId, silent: true });
+    }
     window.requestAnimationFrame(() => {
       if (virtuosoRef.current !== null) {
         virtuosoRef.current.scrollToIndex({ index: 'LAST', align: 'end', behavior: 'smooth' });
@@ -118,66 +131,28 @@ export function ChatPane(): react.JSX.Element {
     }
   };
 
-  let stateTagColor = 'default';
-  let stateTagText = '准备就绪';
-  if (runningCount > 0) {
-    stateTagColor = 'processing';
-    stateTagText = `并发运行中 · ${String(runningCount)} 路`;
-  }
-  if (runningCount === 0 && activeSessionId.length > 0) {
-    stateTagColor = 'success';
-    stateTagText = '已就绪';
-  }
-
   return (
     <main className="jb-chat-stage" aria-label="主对话区域">
-      <header className="jb-context-bar">
-        <div className="jb-context-bar__bot">
-          <antdIcons.RobotOutlined style={{ color: 'var(--jb-accent)', fontSize: 16 }} />
-          <span className="jb-context-bar__bot-name">{botName}</span>
-          <span className="jb-mono-chip">{botModel}</span>
-          <span className="jb-mono-chip">{botWorkspace}</span>
-        </div>
+      <contextBar.ChatContextBar
+        botName={botName}
+        botModel={botModel}
+        botWorkspace={botWorkspace}
+        activeSessionId={activeSessionId}
+        runningCount={runningCount}
+        workspaceView={workspaceView}
+        onChangeView={setWorkspaceView}
+        onOpenLog={(args) => void openSessionLog(args)}
+        onCopySessionId={(args) => {
+          void navigator.clipboard.writeText(args.sessionId).then(() => {
+            void antdMsg.success('已复制会话 ID');
+          });
+        }}
+      />
 
-        <div className="jb-context-bar__meta">
-          {activeSessionId.length > 0 && (
-            <antd.Tooltip title="点击查看当前主会话执行轨迹日志">
-              <button
-                type="button"
-                className="jb-mono-chip jb-mono-chip--btn"
-                onClick={() => void openSessionLog({ sessionId: activeSessionId })}
-              >
-                <antdIcons.ProfileOutlined />
-                <span>{activeSessionId}</span>
-              </button>
-            </antd.Tooltip>
-          )}
-          {activeSessionId.length > 0 && (
-            <antd.Tooltip title="复制 20 位会话 ID">
-              <button
-                type="button"
-                className="jb-mono-chip jb-mono-chip--btn"
-                aria-label="复制当前会话 ID"
-                onClick={() => {
-                  void navigator.clipboard.writeText(activeSessionId).then(() => {
-                    void antdMsg.success('已复制会话 ID');
-                  });
-                }}
-              >
-                <antdIcons.CopyOutlined />
-              </button>
-            </antd.Tooltip>
-          )}
-          {activeSessionId.length === 0 && (
-            <span className="jb-mono-chip">新会话（首句生成 20 位 ID）</span>
-          )}
-          <antd.Tag color={stateTagColor} style={{ marginInlineEnd: 0 }}>
-            {stateTagText}
-          </antd.Tag>
-        </div>
-      </header>
+      {workspaceView === 'map' && <sessionMapPane.SessionMapPane />}
 
-      <div className="jb-messages-shell" aria-label="虚拟滚动消息区">
+      {workspaceView === 'chat' && (
+        <div className="jb-messages-shell" aria-label="虚拟滚动消息区">
         {loadingDetail && (
           <div className="jb-messages-loading-pill" role="status">
             <antd.Spin size="small" />
@@ -240,7 +215,8 @@ export function ChatPane(): react.JSX.Element {
             <span>回到底部</span>
           </button>
         )}
-      </div>
+        </div>
+      )}
 
       {errorMessage.length > 0 && (
         <div className="jb-error-banner">

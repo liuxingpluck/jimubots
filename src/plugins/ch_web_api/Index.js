@@ -10,6 +10,7 @@ import * as apiRoutes from './ApiRoutes.js';
 import * as chatArchive from './ChatArchive.js';
 import * as chatHelpers from './ChatHelpers.js';
 import * as httpTrace from './HttpTrace.js';
+import * as sessionMapRoute from './SessionMapRoute.js';
 import * as sessionRoutes from './SessionRoutes.js';
 import * as sseHubMod from './SseHub.js';
 import * as staticServe from './StaticServe.js';
@@ -123,6 +124,10 @@ export class WebApiChannel extends cordis.Service {
       bus: this.bus,
       getPort: () => this.port,
       appVersion: this.appVersion,
+    });
+    sessionMapRoute.注册会话地图路由({
+      app: this.app,
+      bus: this.bus,
     });
     sessionRoutes.注册会话与对话路由({
       app: this.app,

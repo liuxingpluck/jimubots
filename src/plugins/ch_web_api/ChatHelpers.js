@@ -154,15 +154,126 @@ export function checkHttpAuth(input) {
   return { verified: suppliedToken === expectedToken, isLocal };
 }
 
+/** 20 位数字会话编号校验正则。 */
+const SESSION_ID20_RE = /^\d{20}$/u;
+
+/**
+ * 核验请求鉴权状态，未授权时抛带 401 状态码的错误。
+ * @param {{ readonly bus: import('../../Bus.ts').Bus, readonly req: import('fastify').FastifyRequest }} input 总线与请求对象。
+ * @returns {void} 无返回值，鉴权失败时直接抛出 401 异常。
+ */
+export function assertSessionRequestAuthorized(input) {
+  const config = input.bus.readVal({
+    from: 'ch_web_api',
+    plugin: 'resources',
+    key: 'config',
+    reason: '读取配置快照校验请求鉴权边界',
+  });
+  const auth = checkHttpAuth({ req: input.req, config });
+  if (!auth.verified) {
+    const err = /** @type {Error & { statusCode?: number }} */ (new Error('未授权的远端请求'));
+    err.statusCode = 401;
+    throw err;
+  }
+}
+
+/**
+ * 将文本压缩为单行并在超出字符上限时截断。
+ * 建议英文：clipSingleLine
+ * @param {{ readonly text: string, readonly maxChars: number }} input 原始文本与最大字符数。
+ * @returns {string} 裁剪后的单行文本。
+ */
+function 裁剪单行摘要(input) {
+  const single = input.text.replace(/\s+/gu, ' ').trim();
+  if (single.length <= input.maxChars) return single;
+
+  return `${single.slice(0, input.maxChars)}…`;
+}
+
+/**
+ * 只读提取分叉源会话摘要上下文，供新并发会话继承但不修改原会话历史。
+ * 建议英文：buildForkContextAnchor
+ * @param {{
+ *   readonly bus: import('../../Bus.ts').Bus,
+ *   readonly forkFromSessionId: string,
+ * }} input 总线门面与分叉来源会话编号。
+ * @returns {Promise<{ readonly contextText: string, readonly botId: string }>} 上下文锚点与原机器人编号。
+ */
+async function 构建分叉上下文锚点(input) {
+  const forkId = input.forkFromSessionId;
+  const memSession = input.bus.callFn({
+    from: 'ch_web_api',
+    plugin: 'sessions',
+    fn: 'get',
+    args: [forkId],
+    reason: '只读获取分叉源内存会话上下文',
+  });
+  /** @type {readonly import('../../Types.ts').SessionMessage[]} */
+  let messages = [];
+  let sourceReply = '';
+  let sourceBotId = '';
+  if (memSession !== undefined) {
+    messages = memSession.messages;
+    sourceReply = memSession.row.reply;
+    const rawBot = memSession.读取扩展数据('botId');
+    if (typeof rawBot === 'string' && rawBot.trim().length > 0) {
+      sourceBotId = rawBot.trim();
+    }
+  }
+  if (messages.length === 0) {
+    const stored = await input.bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'sessionStore',
+      fn: 'getSessionDetail',
+      args: [{ sessionId: forkId }],
+      reason: '从持久化存储只读读取分叉源会话摘要上下文',
+    });
+    if (stored !== undefined) {
+      messages = stored.transcript;
+      if (sourceReply.length === 0) {
+        sourceReply = stored.reply;
+      }
+      if (sourceBotId.length === 0 && stored.botId.trim().length > 0) {
+        sourceBotId = stored.botId.trim();
+      }
+    }
+  }
+
+  let lastUserText = '';
+  let lastAssistantText = '';
+  for (const msg of messages) {
+    if (msg.role === 'user' && msg.text.trim().length > 0) {
+      lastUserText = msg.text;
+    }
+    if (msg.role === 'assistant' && msg.text.trim().length > 0) {
+      lastAssistantText = msg.text;
+    }
+  }
+  if (lastAssistantText.length === 0 && sourceReply.trim().length > 0) {
+    lastAssistantText = sourceReply;
+  }
+
+  /** @type {string[]} */
+  const lines = [`【分叉继承上下文】本会话从历史会话 ${forkId} 分叉创建，仅继承关键摘要且不修改原会话：`];
+  if (lastUserText.length > 0) {
+    lines.push(`- 原提问：${裁剪单行摘要({ text: lastUserText, maxChars: 220 })}`);
+  }
+  if (lastAssistantText.length > 0) {
+    lines.push(`- 原回复：${裁剪单行摘要({ text: lastAssistantText, maxChars: 420 })}`);
+  }
+  return { contextText: lines.join('\n'), botId: sourceBotId };
+}
+
 /**
  * 解析目标机器人、模型并创建或从 SQLite 恢复内存 Session 实例。
  * 建议英文：prepareChatSession
  * @param {{
  *   readonly bus: import('../../Bus.ts').Bus,
  *   readonly sessionId?: string,
+ *   readonly forkFromSessionId?: string,
  *   readonly botId?: string,
  *   readonly model?: string,
- * }} params 总线门面及可选会话/机器人/模型参数。
+ * }} params 总线门面及可选会话/分叉源/机器人/模型参数。
  * @returns {Promise<{
  *   readonly session: import('../../Types.ts').SessionInstance,
  *   readonly botId: string,
@@ -172,9 +283,22 @@ export function checkHttpAuth(input) {
  */
 export async function 准备对话会话(params) {
   const bus = params.bus;
+  let cleanForkId = '';
+  if (params.forkFromSessionId !== undefined && SESSION_ID20_RE.test(params.forkFromSessionId.trim())) {
+    cleanForkId = params.forkFromSessionId.trim();
+  }
+  // 存在合法分叉来源时强制创建全新 20 位并发会话，绝不修改或续写原会话历史。
   let cleanSessionId = '';
-  if (params.sessionId !== undefined) {
+  if (cleanForkId.length === 0 && params.sessionId !== undefined) {
     cleanSessionId = params.sessionId.trim();
+  }
+
+  let forkContextText = '';
+  let forkBotId = '';
+  if (cleanForkId.length > 0) {
+    const anchor = await 构建分叉上下文锚点({ bus, forkFromSessionId: cleanForkId });
+    forkContextText = anchor.contextText;
+    forkBotId = anchor.botId;
   }
 
   /** @type {import('../../Types.ts').StoredSessionDetail | undefined} */
@@ -192,6 +316,9 @@ export async function 准备对话会话(params) {
   let lookupBotKey = params.botId;
   if (lookupBotKey === undefined && storedDetail !== undefined && storedDetail.botId.length > 0) {
     lookupBotKey = storedDetail.botId;
+  }
+  if (lookupBotKey === undefined && forkBotId.length > 0) {
+    lookupBotKey = forkBotId;
   }
   const selectedBot = bus.callFn({
     from: 'ch_web_api',
@@ -238,10 +365,17 @@ export async function 准备对话会话(params) {
     throw new Error('未指定模型且机器人配置缺少 model 字段');
   }
 
+  /** @type {Record<string, unknown>} */
+  const baseMeta = { botId, botName, workspace, channel: 'http' };
+  if (cleanForkId.length > 0) {
+    baseMeta.forkFromSessionId = cleanForkId;
+    baseMeta.forkContext = forkContextText;
+  }
+
   /** @type {import('../../Types.ts').CreateSessionOptions} */
   let createOpts = {
     model: activeModel,
-    meta: { botId, botName, workspace, channel: 'http' },
+    meta: baseMeta,
   };
   if (cleanSessionId.length > 0) {
     /** @type {import('../../Types.ts').SessionSeed | undefined} */
@@ -258,7 +392,7 @@ export async function 准备对话会话(params) {
     createOpts = {
       id: cleanSessionId,
       model: activeModel,
-      meta: { botId, botName, workspace, channel: 'http' },
+      meta: baseMeta,
       seed: seedData,
     };
   }
@@ -274,6 +408,10 @@ export async function 准备对话会话(params) {
   session.写入扩展数据({ key: 'botName', value: botName });
   session.写入扩展数据({ key: 'workspace', value: workspace });
   session.写入扩展数据({ key: 'channel', value: 'http' });
+  if (cleanForkId.length > 0) {
+    session.写入扩展数据({ key: 'forkFromSessionId', value: cleanForkId });
+    session.写入扩展数据({ key: 'forkContext', value: forkContextText });
+  }
 
   return { session, botId, botName, workspace };
 }

@@ -44,7 +44,8 @@ export interface ChatStoreState {
     readonly botId: string;
     readonly botName: string;
     readonly text: string;
-  }) => Promise<void>;                                                      /** 非阻塞发送消息并挂载独立并发 SSE */
+    readonly forkFromSessionId?: string;
+  }) => Promise<string | undefined>;                                        /** 非阻塞发送消息并挂载独立并发 SSE */
   readonly stopSessionById: (input: {
     readonly sessionId: string;
   }) => Promise<void>;                                                      /** 独立手动停止指定 20 位运行中会话 */
@@ -214,12 +215,13 @@ export const useChatStore = zustand.create<ChatStoreState>(
         });
       },
 
-      /** 非阻塞并发提交对话消息，正在运行中再次发送直接生成全新独立 20 位 ID 会话并发推进。 */
-      async sendMessage(input): Promise<void> {
-        await dispatchHelper.dispatchConcurrentMessage({
+      /** 非阻塞并发提交对话消息，正在运行中再次发送或分叉时生成全新独立 20 位 ID 会话并发推进。 */
+      async sendMessage(input): Promise<string | undefined> {
+        return dispatchHelper.dispatchConcurrentMessage({
           botId: input.botId,
           botName: input.botName,
           text: input.text,
+          forkFromSessionId: input.forkFromSessionId,
           getSelectedBotId: () => botStoreMod.useBotStore.getState().selectedBotId,
           getSnapshot: () => get(),
           setPatch: (updater) => set(updater),

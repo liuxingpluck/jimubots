@@ -474,10 +474,17 @@ async function 检查HTTP渠道接口(input) {
       errors.push('[前端日志格式违例] web-YYYYMMDD.log 未包含竖线内容或超出 500 字符单行上限');
     }
   }
+  const mapSilentRes = await fastify.inject({ method: 'GET', url: '/api/sessions/map?botId=demo-bot' });
+  if (mapSilentRes.statusCode !== 200) {
+    errors.push(`[地图静默探针] GET /api/sessions/map 预期 200，实际=${String(mapSilentRes.statusCode)}`);
+  }
   if (fs.existsSync(input.app.bus.logFilePath)) {
     const busMasterText = fs.readFileSync(input.app.bus.logFilePath, 'utf8');
     if (busMasterText.includes('/api/client-logs') || busMasterText.includes('自检验证前端竖线日志落盘')) {
       errors.push('[前端日志静默失效] POST /api/client-logs 不应写入主日志 jimu-YYYYMMDD.log');
+    }
+    if (busMasterText.includes('/api/sessions/map')) {
+      errors.push('[地图轮询静默失效] GET /api/sessions/map 不应写入主日志 jimu-YYYYMMDD.log');
     }
     if (targetSid.length > 0 && busMasterText.includes(`/api/sessions/${targetSid}/log`)) {
       errors.push('[会话日志静默失效] GET /api/sessions/:id/log 不应写入主日志 jimu-YYYYMMDD.log');

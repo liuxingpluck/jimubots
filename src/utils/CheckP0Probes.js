@@ -370,3 +370,188 @@ export function 检查单调编号与配置脱敏(input) {
     errors.push(`[URL 误伤] 非凭据 @ 路径被错误修改：${maskedText}`);
   }
 }
+
+/**
+ * 检查会话地图快照接口、并发波次分组与 forkFromSessionId 分叉血缘持久化。
+ * 建议英文：checkSessionMapAndForkLineage
+ * @param {{
+ *   readonly errors: string[],
+ *   readonly getFastify: (ctx: unknown) => import('fastify').FastifyInstance,
+ * }} input 错误收集数组与取 Fastify 回调。
+ * @returns {Promise<void>} 校验完成承诺。
+ */
+export async function 检查会话地图与分叉血缘(input) {
+  const errors = input.errors;
+  const probe = await botsProbes.创建探针应用({ prefix: 'jimu-p0-map-', withWeb: true });
+  /** @type {Map<string, string[]>} */
+  const capturedSystem = new Map();
+  try {
+    probe.app.bus.on({
+      module: 'check-probe',
+      event: 'session/before-model',
+      handlerName: 'answerSessionMapProbe',
+      reason: '自检：确定性应答以验证会话地图与分叉继承上下文',
+      handler: (request) => {
+        capturedSystem.set(request.session.row.id, [...request.system]);
+        const hasToolRes = request.messages.some((msg) => msg.role === 'toolResult');
+        const userMsg = request.messages.find((msg) => msg.role === 'user');
+        let userText = '';
+        if (userMsg !== undefined) {
+          userText = userMsg.text;
+        }
+        if (!hasToolRes && userText.startsWith('母会话')) {
+          request.answer = {
+            text: '',
+            toolCalls: [{ id: 'tc_map_1', name: 'listRunningSessions', arguments: {} }],
+          };
+          return;
+        }
+        if (userText.startsWith('分叉')) {
+          request.answer = { text: '分叉会话回复：已沿用方案B深化', toolCalls: [] };
+          return;
+        }
+        request.answer = { text: '母会话回复：已分析方案A与方案B', toolCalls: [] };
+      },
+    });
+
+    const fastify = input.getFastify(probe.app.ctx);
+    const remoteReject = await fastify.inject({
+      method: 'GET',
+      url: '/api/sessions/map',
+      remoteAddress: '10.20.30.40',
+    });
+    if (remoteReject.statusCode !== 401) {
+      errors.push(`[地图鉴权漏洞] 远端无令牌访问 /api/sessions/map 预期 401，实际=${String(remoteReject.statusCode)}`);
+    }
+
+    const resA = await fastify.inject({
+      method: 'POST',
+      url: '/api/message/async',
+      payload: { text: '母会话：请对比方案A与方案B', bot: 'demo-bot' },
+    });
+    const bodyA = recordUtils.转为普通对象(JSON.parse(resA.body));
+    const rootId = recordUtils.readStringField({ record: bodyA, keys: ['sessionId'] });
+    if (resA.statusCode !== 202 || !/^\d{20}$/u.test(rootId)) {
+      errors.push(`[地图探针] 母会话提交失败：${resA.body}`);
+      return;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    const resB = await fastify.inject({
+      method: 'POST',
+      url: '/api/message/async',
+      payload: { text: '并发兄弟会话：同步检查性能指标', bot: 'demo-bot' },
+    });
+    const bodyB = recordUtils.转为普通对象(JSON.parse(resB.body));
+    const siblingId = recordUtils.readStringField({ record: bodyB, keys: ['sessionId'] });
+
+    const bothDone = await botsProbes.等待条件({
+      timeoutMs: 3000,
+      check: () => {
+        const sa = botsProbes.读取会话({ app: probe.app, sessionId: rootId });
+        const sb = botsProbes.读取会话({ app: probe.app, sessionId: siblingId });
+        return sa !== undefined && sa.row.state === 'done' && sb !== undefined && sb.row.state === 'done';
+      },
+    });
+    if (!bothDone) {
+      errors.push('[地图探针] 并发会话未在 3 秒内完成');
+      return;
+    }
+
+    const rootBeforeFork = botsProbes.读取会话({ app: probe.app, sessionId: rootId });
+    let rootMsgCountBefore = 0;
+    if (rootBeforeFork !== undefined) {
+      rootMsgCountBefore = rootBeforeFork.messages.length;
+    }
+
+    const badForkRes = await fastify.inject({
+      method: 'POST',
+      url: '/api/message/async',
+      payload: { text: '无效分叉测试', bot: 'demo-bot', forkFromSessionId: 'bad-id' },
+    });
+    if (badForkRes.statusCode !== 400) {
+      errors.push(`[分叉校验失效] 非法 forkFromSessionId 预期 400，实际=${String(badForkRes.statusCode)}`);
+    }
+
+    const forkRes = await fastify.inject({
+      method: 'POST',
+      url: '/api/message/async',
+      payload: { text: '分叉追问：展开方案B实施步骤', bot: 'demo-bot', forkFromSessionId: rootId },
+    });
+    const forkBody = recordUtils.转为普通对象(JSON.parse(forkRes.body));
+    const forkId = recordUtils.readStringField({ record: forkBody, keys: ['sessionId'] });
+    if (forkRes.statusCode !== 202 || !/^\d{20}$/u.test(forkId) || forkId === rootId) {
+      errors.push(`[分叉提交失败] 预期生成全新 20 位会话，实际：${forkRes.body}`);
+      return;
+    }
+
+    const forkDone = await botsProbes.等待条件({
+      timeoutMs: 3000,
+      check: () => {
+        const sf = botsProbes.读取会话({ app: probe.app, sessionId: forkId });
+        return sf !== undefined && sf.row.state === 'done';
+      },
+    });
+    if (!forkDone) {
+      errors.push('[分叉探针] 分叉会话未在 3 秒内完成');
+      return;
+    }
+
+    if (rootBeforeFork !== undefined && rootBeforeFork.messages.length !== rootMsgCountBefore) {
+      errors.push('[分叉隔离违例] 分叉操作不应修改原会话消息历史');
+    }
+    const forkSystem = capturedSystem.get(forkId);
+    const hasInheritedAnchor = forkSystem !== undefined
+      && forkSystem.some((part) => part.includes(rootId) && part.includes('已分析方案A与方案B'));
+    if (!hasInheritedAnchor) {
+      errors.push('[分叉继承失效] 分叉新会话系统提示词未继承原会话上下文锚点');
+    }
+
+    const mapRes = await fastify.inject({ method: 'GET', url: '/api/sessions/map?botId=demo-bot&limit=120' });
+    if (mapRes.statusCode !== 200) {
+      errors.push(`[地图接口失败] GET /api/sessions/map 状态码=${String(mapRes.statusCode)}`);
+      return;
+    }
+    const mapJson = recordUtils.转为普通对象(JSON.parse(mapRes.body));
+    const rawNodes = mapJson.nodes;
+    const rawEdges = mapJson.edges;
+    if (!Array.isArray(rawNodes) || !Array.isArray(rawEdges)) {
+      errors.push(`[地图响应格式错误] nodes/edges 非数组：${mapRes.body}`);
+      return;
+    }
+
+    const typedNodes = /** @type {readonly unknown[]} */ (rawNodes);
+    const typedEdges = /** @type {readonly unknown[]} */ (rawEdges);
+    const rootNode = typedNodes.find((item) => recordUtils.转为普通对象(item).id === rootId);
+    const siblingNode = typedNodes.find((item) => recordUtils.转为普通对象(item).id === siblingId);
+    const forkNode = typedNodes.find((item) => recordUtils.转为普通对象(item).id === forkId);
+    if (rootNode === undefined || siblingNode === undefined || forkNode === undefined) {
+      errors.push(`[地图节点缺失] 预期包含 ${rootId} / ${siblingId} / ${forkId}`);
+      return;
+    }
+
+    const rootObj = recordUtils.转为普通对象(rootNode);
+    const siblingObj = recordUtils.转为普通对象(siblingNode);
+    const forkObj = recordUtils.转为普通对象(forkNode);
+    if (rootObj.concurrentGroup !== siblingObj.concurrentGroup) {
+      const pair = `${String(rootObj.concurrentGroup)} vs ${String(siblingObj.concurrentGroup)}`;
+      errors.push(`[并发波次分组失效] 间隔 1.1s 的会话应同波次：${pair}`);
+    }
+    if (Number(rootObj.toolCallCount) < 1 || String(rootObj.promptPreview).length === 0) {
+      errors.push(`[地图节点摘要缺失] rootNode=${JSON.stringify(rootObj)}`);
+    }
+    if (forkObj.forkFromSessionId !== rootId) {
+      errors.push(`[分叉元数据缺失] forkFromSessionId 预期 ${rootId}，实际=${String(forkObj.forkFromSessionId)}`);
+    }
+
+    const hasForkEdge = typedEdges.some((item) => {
+      const edge = recordUtils.转为普通对象(item);
+      return edge.kind === 'fork' && edge.source === rootId && edge.target === forkId;
+    });
+    if (!hasForkEdge) {
+      errors.push(`[分叉连线缺失] edges 未包含 ${rootId} -> ${forkId} 的 fork 边`);
+    }
+  } finally {
+    await botsProbes.释放探针应用(probe);
+  }
+}

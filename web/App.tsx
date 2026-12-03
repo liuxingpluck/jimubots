@@ -13,6 +13,7 @@ import * as botsChatView from './plugins/bots-chat/BotsChatView.tsx';
 import * as botsChatPlugin from './plugins/bots-chat/Index.ts';
 import * as guidePlugin from './plugins/guide/Index.ts';
 import * as guideModal from './plugins/guide/InteractiveGuideModal.tsx';
+import * as sessionMapPlugin from './plugins/session-map/Index.ts';
 import * as settingsPlugin from './plugins/settings/Index.ts';
 import * as settingsDrawer from './plugins/settings/SettingsDrawer.tsx';
 import * as botStoreMod from './stores/BotStore.ts';
@@ -44,6 +45,7 @@ function AppShell(): react.JSX.Element {
   react.useEffect(() => {
     const cleanups: Array<() => void> = [];
     cleanups.push(botsChatPlugin.registerBotsChatPlugin({ bus: webBusMod.webBus }));
+    cleanups.push(sessionMapPlugin.registerSessionMapPlugin({ bus: webBusMod.webBus }));
     cleanups.push(settingsPlugin.registerSettingsPlugin({ bus: webBusMod.webBus }));
     cleanups.push(guidePlugin.registerGuidePlugin({ bus: webBusMod.webBus }));
 

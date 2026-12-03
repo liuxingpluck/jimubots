@@ -24,6 +24,7 @@ export interface DispatchMessageInput {
   readonly botId: string;
   readonly botName: string;
   readonly text: string;
+  readonly forkFromSessionId?: string;
   readonly getSelectedBotId: () => string;
   readonly getSnapshot: () => {
     readonly activeSessionId: string;
@@ -57,13 +58,18 @@ export interface DispatchMessageInput {
 }
 
 /**
- * 非阻塞派发一条用户消息：若当前已有运行中会话或空白会话，自动生成独立 20 位会话并发直跑。
- * @param input 机器人、正文及 Store 读写回调对象。
- * @returns 派发与异步挂载完成承诺。
+ * 非阻塞派发一条用户消息：若当前已有运行中会话、分叉会话或空白会话，自动生成独立 20 位会话并发直跑。
+ * @param input 机器人、正文、可选分叉来源及 Store 读写回调对象。
+ * @returns 受理的新 20 位会话编号（被合并或失败返回 undefined）。
  */
-export async function dispatchConcurrentMessage(input: DispatchMessageInput): Promise<void> {
+export async function dispatchConcurrentMessage(input: DispatchMessageInput): Promise<string | undefined> {
   const cleanText = input.text.trim();
-  if (cleanText.length === 0 || input.botId.trim().length === 0) return;
+  if (cleanText.length === 0 || input.botId.trim().length === 0) return undefined;
+
+  let cleanForkId = '';
+  if (input.forkFromSessionId !== undefined && input.forkFromSessionId.trim().length > 0) {
+    cleanForkId = input.forkFromSessionId.trim();
+  }
 
   const startEpoch = activeViewEpoch;
   const nowMs = Date.now();
@@ -83,7 +89,8 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
   let targetSessionId = '';
   let optionalSessionId: string | undefined;
   let baseTranscriptLen = 0;
-  if (before.activeSessionId.length > 0 && canResume && !hasConcurrentRunning && activeDetail !== undefined) {
+  const allowResume = cleanForkId.length === 0 && before.activeSessionId.length > 0;
+  if (allowResume && canResume && !hasConcurrentRunning && activeDetail !== undefined) {
     targetSessionId = before.activeSessionId;
     optionalSessionId = before.activeSessionId;
     baseTranscriptLen = activeDetail.transcript.length;
@@ -120,9 +127,14 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
   });
 
   try {
+    let forkOpt: string | undefined;
+    if (cleanForkId.length > 0) {
+      forkOpt = cleanForkId;
+    }
     const accepted = await apiClient.sendMessageAsync({
       botId: input.botId,
       sessionId: optionalSessionId,
+      forkFromSessionId: forkOpt,
       text: cleanText,
     });
     const sid = accepted.sessionId;
@@ -139,7 +151,7 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
       if (input.getSelectedBotId() === input.botId) {
         await input.reloadSessions({ botId: input.botId, silent: true });
       }
-      return;
+      return sid;
     }
 
     if (accepted.merged === true) {
@@ -158,7 +170,7 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
             }),
           })),
       });
-      return;
+      return sid;
     }
 
     let runBotId = input.botId;
@@ -225,6 +237,7 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
     if (input.getSelectedBotId() === input.botId) {
       await input.reloadSessions({ botId: input.botId, silent: true });
     }
+    return sid;
   } catch (err: unknown) {
     const stillInView = input.getSnapshot().timelineEntries.some((item) => item.id === runEntryId);
     if (!stillInView) {
@@ -236,7 +249,7 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
           fn: () => input.setPatch((prev) => ({ pendingDispatches: Math.max(0, prev.pendingDispatches - 1) })),
         });
       }
-      return;
+      return undefined;
     }
 
     const errText = `发送失败：${timelineHelper.readErrorText({ err })}`;
@@ -256,6 +269,7 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
           }),
         })),
     });
+    return undefined;
   }
 }
 

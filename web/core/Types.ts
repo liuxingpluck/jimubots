@@ -7,7 +7,7 @@
 export type ThemeMode = 'dark-tech' | 'light';
 
 /** 已挂载的前端业务插件标识联合类型。 */
-export type PluginId = 'bots-chat' | 'settings' | 'guide';
+export type PluginId = 'bots-chat' | 'settings' | 'guide' | 'session-map';
 
 /** 会话生命周期运行状态（与后端 SessionState 严格对齐）。 */
 export type SessionState = 'idle' | 'running' | 'done' | 'stopped' | 'failed';
@@ -114,6 +114,7 @@ export interface SendMessageAsyncResult {
   readonly sessionId: string;                /** 所属 20 位会话编号 */
   readonly botId: string;                    /** 实际受理机器人 ID */
   readonly botName: string;                  /** 实际受理机器人名称 */
+  readonly forkFromSessionId?: string;       /** 可选分叉来源会话编号 */
   readonly status: SessionState | 'merged';  /** 初始执行状态或已并入状态 */
   readonly messageId?: string;               /** 服务端分配的消息编号 */
 }

@@ -12,6 +12,7 @@ import * as chatHelpers from './ChatHelpers.js';
  * @property {import('../../Bus.ts').Bus} bus 总线门面。
  * @property {string} text 本条消息正文（派发时为合并后正文）。
  * @property {string | undefined} sessionId 可选：希望续聊的会话 ID。
+ * @property {string | undefined} [forkFromSessionId] 可选：分叉来源 20 位会话 ID。
  * @property {string | undefined} botId 可选：机器人 ID 或名称。
  * @property {string | undefined} model 可选：覆盖模型标识。
  */
@@ -23,6 +24,9 @@ import * as chatHelpers from './ChatHelpers.js';
  * @returns {{ readonly sessionId: string | undefined, readonly botId: string | undefined }} 实际续聊 ID 与机器人。
  */
 function 解析续聊目标(input) {
+  if (input.forkFromSessionId !== undefined && input.forkFromSessionId.length > 0) {
+    return { sessionId: undefined, botId: input.botId };
+  }
   if (input.sessionId === undefined) return { sessionId: undefined, botId: input.botId };
 
   const liveSession = input.bus.callFn({
@@ -55,6 +59,7 @@ async function 开跑合并会话(input) {
   const prepared = await chatHelpers.准备对话会话({
     bus: input.bus,
     sessionId: target.sessionId,
+    forkFromSessionId: input.forkFromSessionId,
     botId: target.botId,
     model: input.model,
   });
@@ -78,6 +83,10 @@ export function 提交连发对话(input) {
   if (input.sessionId !== undefined) {
     sessionKey = input.sessionId;
   }
+  let forkKey = '';
+  if (input.forkFromSessionId !== undefined && input.forkFromSessionId.length > 0) {
+    forkKey = `:fork:${input.forkFromSessionId}`;
+  }
   /**
    * 窗口收口回调：用合并后正文开跑会话。
    * @param {string} mergedText 合并后的消息正文。
@@ -88,7 +97,7 @@ export function 提交连发对话(input) {
     from: 'ch_web_api',
     plugin: 'bots',
     fn: '合并连发消息',
-    args: [{ key: `http:${botKey}:${sessionKey}`, text: input.text, dispatch }],
+    args: [{ key: `http:${botKey}:${sessionKey}${forkKey}`, text: input.text, dispatch }],
     reason: '1 秒窗口内同机器人连发碎片合并为一句，只开跑一个会话',
   });
 }

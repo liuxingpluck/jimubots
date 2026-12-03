@@ -1,0 +1,288 @@
+/**
+ * 积木 AI 真二维会话地图画布容器、发光连线、HUD 控制条与检查面板样式（纯语义 Sass）：
+ * 完整适配 dark-tech（默认）与 light 双主题 CSS 变量。
+ */
+@use './tokens.scss' as tokens;
+
+.jb-smap-stage {
+  --jb-smap-inspector-w: min(410px, 42vw);
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--jb-bg-stage);
+}
+
+.jb-smap-viewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+  background-color: var(--jb-bg-stage);
+  background-image: radial-gradient(circle, rgba(124, 152, 209, 0.24) 1.15px, transparent 1.15px);
+}
+
+[data-theme='light'] .jb-smap-viewport {
+  background-color: #f6f8fc;
+  background-image: radial-gradient(circle, rgba(15, 23, 42, 0.14) 1.15px, transparent 1.15px);
+}
+
+.jb-smap-stage.is-panning .jb-smap-viewport {
+  cursor: grabbing;
+}
+
+.jb-smap-world {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  transform-origin: 0 0;
+}
+
+.jb-smap-stage.is-panning .jb-smap-world {
+  will-change: transform;
+}
+
+.jb-smap-edges {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.jb-smap-edge {
+  fill: none;
+  transition: stroke 0.18s ease, stroke-width 0.18s ease, opacity 0.18s ease;
+
+  &--seq {
+    stroke: rgba(148, 163, 184, 0.34);
+    stroke-width: 1.5;
+    stroke-dasharray: 5 5;
+  }
+
+  &--fork {
+    stroke: var(--jb-cyan);
+    stroke-width: 2.2;
+    filter: drop-shadow(0 0 6px rgba(45, 212, 191, 0.42));
+  }
+
+  &.is-highlighted {
+    stroke: #8b5cf6;
+    stroke-width: 3;
+    filter: drop-shadow(0 0 10px rgba(139, 92, 246, 0.65));
+  }
+}
+
+[data-theme='light'] .jb-smap-edge {
+  &--seq {
+    stroke: rgba(71, 84, 103, 0.3);
+  }
+
+  &--fork {
+    filter: drop-shadow(0 0 4px rgba(15, 118, 110, 0.25));
+  }
+}
+
+.jb-smap-arrow-head {
+  fill: var(--jb-cyan);
+
+  &.is-highlighted {
+    fill: #8b5cf6;
+  }
+}
+
+.jb-smap-hud {
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-glass-bg);
+  backdrop-filter: blur(var(--jb-glass-blur));
+  -webkit-backdrop-filter: blur(var(--jb-glass-blur));
+  box-shadow: var(--jb-shadow-panel);
+
+  &__search {
+    width: 196px;
+  }
+}
+
+.jb-smap-live-badge {
+  position: absolute;
+  bottom: 14px;
+  left: 14px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-glass-bg);
+  backdrop-filter: blur(var(--jb-glass-blur));
+  -webkit-backdrop-filter: blur(var(--jb-glass-blur));
+  font-size: 12px;
+  color: var(--jb-text-secondary);
+
+  &__run {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--jb-cyan);
+    font-weight: 600;
+  }
+
+  &__lod {
+    color: var(--jb-accent-bright);
+    font-weight: 600;
+  }
+
+  &__err {
+    color: var(--jb-err);
+  }
+}
+
+.jb-smap-zoom-bar {
+  position: absolute;
+  bottom: 14px;
+  right: 14px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 7px;
+  border-radius: 10px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-glass-bg);
+  backdrop-filter: blur(var(--jb-glass-blur));
+  -webkit-backdrop-filter: blur(var(--jb-glass-blur));
+  box-shadow: var(--jb-shadow-panel);
+  transition: right 0.18s ease;
+
+  &__val {
+    min-width: 44px;
+    text-align: center;
+    font-family: tokens.$jb-mono-font;
+    font-size: 12px;
+    color: var(--jb-text-primary);
+  }
+}
+
+.jb-smap-stage.has-inspector .jb-smap-zoom-bar {
+  right: calc(var(--jb-smap-inspector-w) + 14px);
+}
+
+.jb-smap-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 32px;
+  text-align: center;
+  pointer-events: none;
+
+  &__icon {
+    font-size: 34px;
+    color: var(--jb-cyan);
+    opacity: 0.85;
+  }
+
+  strong {
+    font-size: 15px;
+    color: var(--jb-text-primary);
+  }
+
+  p {
+    margin: 0;
+    max-width: 420px;
+    font-size: 12.5px;
+    line-height: 1.6;
+    color: var(--jb-text-muted);
+  }
+
+  .ant-btn {
+    pointer-events: auto;
+  }
+}
+
+.jb-smap-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+
+  &--running {
+    background: var(--jb-cyan-soft);
+    color: var(--jb-cyan);
+    border: 1px solid var(--jb-cyan-border);
+  }
+
+  &--done {
+    background: var(--jb-ok-soft);
+    color: var(--jb-ok);
+  }
+
+  &--stopped {
+    background: var(--jb-warn-soft);
+    color: var(--jb-warn);
+  }
+
+  &--failed {
+    background: var(--jb-err-soft);
+    color: var(--jb-err);
+  }
+
+  &--idle {
+    background: var(--jb-bg-surface);
+    color: var(--jb-text-muted);
+  }
+
+  &__pulse {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--jb-cyan);
+    animation: jb-smap-pulse 1.5s ease-in-out infinite;
+  }
+}
+
+@keyframes jb-smap-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(45, 212, 191, 0.65);
+  }
+
+  50% {
+    opacity: 0.6;
+    box-shadow: 0 0 0 5px rgba(45, 212, 191, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jb-smap-badge__pulse {
+    animation: none;
+  }
+}

@@ -367,6 +367,7 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
   await p0Probes.检查聊天归档({ errors });
   await p0Probes.检查工具链补全与串行不短路({ errors });
   await p0Probes.检查本机来源校验({ errors, getFastify: resolveWebApiFastify });
+  await p0Probes.检查会话地图与分叉血缘({ errors, getFastify: resolveWebApiFastify });
   p0Probes.检查单调编号与配置脱敏({ errors });
   await p1Probes.检查超长会话恢复与停机刷盘({ errors });
   await p1Probes.检查模型重试与步数停机({ errors });

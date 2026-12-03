@@ -2,6 +2,7 @@
  * 积木 AI 前端统一业务接口客户端：
  * 完整封装 ch_web_api 全部健康、鉴权、偏好、机器人、会话、对话与配置接口（全单对象传参）。
  */
+import type * as mapTypes from '../plugins/session-map/MapTypes.ts';
 import * as httpBase from './HttpBase.ts';
 import type * as types from './Types.ts';
 
@@ -132,6 +133,59 @@ export async function fetchSessions(input?: {
 }
 
 /**
+ * 拉取指定机器人的会话地图快照（GET ./api/sessions/map）。
+ * @param input 可选机器人 ID、节点数上限与静默开关。
+ * @returns 会话地图节点与连线快照。
+ */
+export async function fetchSessionMap(input?: {
+  readonly botId?: string;
+  readonly limit?: number;
+  readonly silent?: boolean;
+}): Promise<mapTypes.SessionMapSnapshot> {
+  const params = new URLSearchParams();
+  if (input !== undefined && input.botId !== undefined && input.botId.trim().length > 0) {
+    params.set('botId', input.botId.trim());
+  }
+  if (input !== undefined && input.limit !== undefined && input.limit > 0) {
+    params.set('limit', String(input.limit));
+  }
+  let path = './api/sessions/map';
+  const queryStr = params.toString();
+  if (queryStr.length > 0) {
+    path = `./api/sessions/map?${queryStr}`;
+  }
+  const res = await httpBase.requestJson<Partial<mapTypes.SessionMapSnapshot>>({
+    path,
+    reason: '拉取会话地图节点与分叉血缘图谱快照',
+    silent: isSilentFlag(input),
+  });
+  let nodes: readonly mapTypes.SessionMapNode[] = [];
+  if (Array.isArray(res.nodes)) {
+    nodes = res.nodes;
+  }
+  let edges: readonly mapTypes.SessionMapEdge[] = [];
+  if (Array.isArray(res.edges)) {
+    edges = res.edges;
+  }
+  let botId = 'all';
+  if (typeof res.botId === 'string' && res.botId.length > 0) {
+    botId = res.botId;
+  }
+  let generatedAt = Date.now();
+  if (typeof res.generatedAt === 'number' && Number.isFinite(res.generatedAt)) {
+    generatedAt = res.generatedAt;
+  }
+  return {
+    ok: res.ok === true,
+    botId,
+    count: nodes.length,
+    nodes,
+    edges,
+    generatedAt,
+  };
+}
+
+/**
  * 拉取单个会话详情与完整历史消息轨迹（GET ./api/sessions/:id）。
  * @param input 目标 20 位会话编号与可选静默开关。
  * @returns 完整会话详情对象。
@@ -151,16 +205,20 @@ export async function fetchSessionDetail(input: {
 
 /**
  * 异步提交一条对话消息（POST ./api/message/async）。
- * @param input 目标机器人、可选续聊会话编号与文本正文。
+ * @param input 目标机器人、可选续聊/分叉会话编号与文本正文。
  * @returns 异步受理结果（含 20 位会话编号）。
  */
 export function sendMessageAsync(input: {
   readonly botId: string;
   readonly sessionId?: string;
+  readonly forkFromSessionId?: string;
   readonly text: string;
 }): Promise<types.SendMessageAsyncResult> {
   const body: Record<string, string> = { bot: input.botId, text: input.text };
-  if (input.sessionId !== undefined && input.sessionId.trim().length > 0) {
+  if (input.forkFromSessionId !== undefined && input.forkFromSessionId.trim().length > 0) {
+    body.forkFromSessionId = input.forkFromSessionId.trim();
+  }
+  if (body.forkFromSessionId === undefined && input.sessionId !== undefined && input.sessionId.trim().length > 0) {
     body.sessionId = input.sessionId.trim();
   }
   return httpBase.requestJson<types.SendMessageAsyncResult>({

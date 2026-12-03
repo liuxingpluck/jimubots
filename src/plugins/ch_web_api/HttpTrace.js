@@ -15,6 +15,7 @@ const SILENT_EXACT_GET_PATHS = new Set([
   '/api/auth/me',
   '/api/bots',
   '/api/sessions',
+  '/api/sessions/map',
   '/favicon.ico',
 ]);
 

@@ -14,6 +14,9 @@ const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]{4,64}$/u;
 /** 单会话日志接口最大读取尾部字节数（512KB，防止超大日志导致 OOM）。 */
 const MAX_SESSION_LOG_BYTES = 512 * 1024;
 
+/** 分叉来源 20 位会话编号严格校验正则。 */
+const FORK_SESSION_ID_RE = /^\d{20}$/u;
+
 /**
  * 仅读取日志文件尾部指定字节窗口并按行切分，防止超大日志文件占满内存。
  * 建议英文：readLogFileTailLines
@@ -80,25 +83,6 @@ function readOptionalBotId(body) {
 }
 
 /**
- * 核验请求鉴权状态，未授权时抛带 401 状态码的错误。
- * @param {{ readonly bus: import('../../Bus.ts').Bus, readonly req: import('fastify').FastifyRequest }} input 总线与请求对象。
- */
-function assertSessionRequestAuthorized(input) {
-  const config = input.bus.readVal({
-    from: 'ch_web_api',
-    plugin: 'resources',
-    key: 'config',
-    reason: '读取配置快照校验请求鉴权边界',
-  });
-  const auth = chatHelpers.checkHttpAuth({ req: input.req, config });
-  if (!auth.verified) {
-    const err = /** @type {Error & { statusCode?: number }} */ (new Error('未授权的远端请求'));
-    err.statusCode = 401;
-    throw err;
-  }
-}
-
-/**
  * 构建内存会话兜底快照响应对象（用于刚创建尚未完成首次落库时的瞬间读取）。
  * @param {import('../../Types.ts').SessionInstance} memSession 内存会话实例。
  * @returns {Record<string, unknown>} 兼容前端 StoredSessionRecord 的字典。
@@ -158,7 +142,7 @@ export function 注册会话与对话路由(deps) {
   const bus = deps.bus;
 
   app.get('/api/sessions', async (req) => {
-    assertSessionRequestAuthorized({ bus, req });
+    chatHelpers.assertSessionRequestAuthorized({ bus, req });
     const queryObj = recordUtils.转为普通对象(req.query);
     const botId = readOptionalString({ body: queryObj, key: 'botId' });
     let limit = 100;
@@ -178,7 +162,7 @@ export function 注册会话与对话路由(deps) {
   });
 
   app.get('/api/sessions/:id', async (req, reply) => {
-    assertSessionRequestAuthorized({ bus, req });
+    chatHelpers.assertSessionRequestAuthorized({ bus, req });
     const paramsObj = recordUtils.转为普通对象(req.params);
     const sessionId = recordUtils.readStringField({ record: paramsObj, keys: ['id'] });
     if (sessionId.length === 0) {
@@ -224,7 +208,7 @@ export function 注册会话与对话路由(deps) {
   });
 
   app.get('/api/sessions/:id/messages', async (req, reply) => {
-    assertSessionRequestAuthorized({ bus, req });
+    chatHelpers.assertSessionRequestAuthorized({ bus, req });
     const paramsObj = recordUtils.转为普通对象(req.params);
     const sessionId = recordUtils.readStringField({ record: paramsObj, keys: ['id'] });
     if (sessionId.length === 0) {
@@ -243,7 +227,7 @@ export function 注册会话与对话路由(deps) {
   });
 
   app.get('/api/sessions/:id/log', async (req, reply) => {
-    assertSessionRequestAuthorized({ bus, req });
+    chatHelpers.assertSessionRequestAuthorized({ bus, req });
     const paramsObj = recordUtils.转为普通对象(req.params);
     const sessionId = recordUtils.readStringField({ record: paramsObj, keys: ['id'] });
     if (!SAFE_SESSION_ID_RE.test(sessionId)) {
@@ -276,7 +260,7 @@ export function 注册会话与对话路由(deps) {
   });
 
   app.get('/api/sessions/:id/events', async (req, reply) => {
-    assertSessionRequestAuthorized({ bus, req });
+    chatHelpers.assertSessionRequestAuthorized({ bus, req });
     const paramsObj = recordUtils.转为普通对象(req.params);
     const sessionId = recordUtils.readStringField({ record: paramsObj, keys: ['id'] });
     if (sessionId.length === 0) {
@@ -352,7 +336,7 @@ export function 注册会话与对话路由(deps) {
   });
 
   app.post('/api/sessions/:id/stop', async (req, reply) => {
-    assertSessionRequestAuthorized({ bus, req });
+    chatHelpers.assertSessionRequestAuthorized({ bus, req });
     const paramsObj = recordUtils.转为普通对象(req.params);
     const sessionId = recordUtils.readStringField({ record: paramsObj, keys: ['id'] });
     const memSession = bus.callFn({
@@ -375,7 +359,7 @@ export function 注册会话与对话路由(deps) {
   });
 
   app.post('/api/chat', async (req, reply) => {
-    assertSessionRequestAuthorized({ bus, req });
+    chatHelpers.assertSessionRequestAuthorized({ bus, req });
     const body = recordUtils.转为普通对象(req.body);
     const messageText = recordUtils.readStringField({ record: body, keys: ['message', 'text'] });
     if (messageText.length === 0) {
@@ -408,7 +392,7 @@ export function 注册会话与对话路由(deps) {
   });
 
   app.post('/api/message', async (req, reply) => {
-    assertSessionRequestAuthorized({ bus, req });
+    chatHelpers.assertSessionRequestAuthorized({ bus, req });
     const body = recordUtils.转为普通对象(req.body);
     const messageText = recordUtils.readStringField({ record: body, keys: ['text', 'message'] });
     if (messageText.length === 0) {
@@ -449,7 +433,7 @@ export function 注册会话与对话路由(deps) {
   });
 
   app.post('/api/message/async', async (req, reply) => {
-    assertSessionRequestAuthorized({ bus, req });
+    chatHelpers.assertSessionRequestAuthorized({ bus, req });
     const body = recordUtils.转为普通对象(req.body);
     const messageText = recordUtils.readStringField({ record: body, keys: ['text', 'message'] });
     if (messageText.length === 0) {
@@ -457,10 +441,23 @@ export function 注册会话与对话路由(deps) {
       return;
     }
 
+    const rawForkId = readOptionalString({ body, key: 'forkFromSessionId' });
+    /** @type {string | undefined} */
+    let cleanForkId;
+    if (rawForkId !== undefined) {
+      const trimmedForkId = rawForkId.trim();
+      if (!FORK_SESSION_ID_RE.test(trimmedForkId)) {
+        await reply.code(400).send({ ok: false, error: '无效的 forkFromSessionId，必须为 20 位数字' });
+        return;
+      }
+      cleanForkId = trimmedForkId;
+    }
+
     const outcome = await chatSubmit.提交连发对话({
       bus,
       text: messageText,
       sessionId: readOptionalString({ body, key: 'sessionId' }),
+      forkFromSessionId: cleanForkId,
       botId: readOptionalBotId(body),
       model: readOptionalString({ body, key: 'model' }),
     });
@@ -469,12 +466,19 @@ export function 注册会话与对话路由(deps) {
       return;
     }
     const session = outcome.turn.session;
+    const rawStoredFork = session.读取扩展数据('forkFromSessionId');
+    /** @type {string | undefined} */
+    let forkFromSessionId;
+    if (typeof rawStoredFork === 'string' && rawStoredFork.length > 0) {
+      forkFromSessionId = rawStoredFork;
+    }
     await reply.code(202).send({
       ok: true,
       accepted: true,
       sessionId: session.row.id,
       botId: session.读取扩展数据('botId'),
       botName: session.读取扩展数据('botName'),
+      forkFromSessionId,
       status: 'running',
       messageId: recordUtils.generateId20(),
       merged: false,
