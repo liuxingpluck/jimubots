@@ -49,7 +49,7 @@ async function 检查工具清单与隔离(input) {
 }
 
 /**
- * 实测 WorkspaceGuard 拦截越界/盘符/敏感文件/NTFS ADS，并跑通工作区六大文件操作闭环。
+ * 实测 WorkspaceGuard 拦截越界/盘符/敏感文件/可执行配置目录，并跑通工作区六大文件操作与并发写锁闭环。
  * @param {{ readonly app: import('../Bus.ts').JimuApp, readonly errors: string[] }} input 应用句柄与错误收集数组。
  */
 async function 检查守卫与文件闭环(input) {
@@ -67,6 +67,9 @@ async function 检查守卫与文件闭环(input) {
   const evilPaths = [
     '../secret.txt', 'sub/../../escape.txt', driveSampleA, driveSampleB, '.env', '.env.local',
     'config.yaml', 'sub/private.key', 'cert.pem', 'note.txt::$DATA', 'trail.', 'CON.txt', 'CONFI~1.YAM',
+    '.git/hooks/pre-commit', '.git/config', '.vscode/tasks.json', '.idea/workspace.xml',
+    '.husky/pre-commit', '.npmrc', '.pypirc', '.netrc', 'id_rsa', 'sub/id_ed25519.pub',
+    'cert.pfx', 'store.p12', 'key.JKS',
   ];
   for (const evil of evilPaths) {
     let blocked = false;
@@ -78,14 +81,22 @@ async function 检查守卫与文件闭环(input) {
 
   /**
    * 辅助调用单个工具。
-   * @param {{ readonly name: string, readonly args: Record<string, unknown> }} callInput 工具名与入参。
+   * @param {{
+   *   readonly name: string,
+   *   readonly args: Record<string, unknown>,
+   *   readonly callSignal?: AbortSignal,
+   * }} callInput 工具名、入参与可选中止信号。
    * @returns {Promise<import('../Types.ts').ToolOutcome>} 工具执行结果。
    */
   const runTool = (callInput) => {
     const call = { id: `tc_${callInput.name}`, name: callInput.name, arguments: callInput.args };
+    let runSignal = signal;
+    if (callInput.callSignal !== undefined) {
+      runSignal = callInput.callSignal;
+    }
     return input.app.bus.callFn({
       from: 'check', plugin: 'tools', fn: 'execute',
-      args: [{ call, session: workSess, signal }],
+      args: [{ call, session: workSess, signal: runSignal }],
       reason: `自检：执行 ${callInput.name} 工具闭环测试`,
     });
   };
@@ -102,10 +113,53 @@ async function 检查守卫与文件闭环(input) {
   if (rRes.isError || !rRes.text.includes('2: beta') || rRes.text.includes('alpha')) errors.push('[read_file 行切片失败]');
   if (eRes.isError || sRes.isError || !sRes.text.includes('BETA_OK')) errors.push('[edit_file/search_files 失败]');
   if (dRes.isError || !rAfter.isError) errors.push('[delete_file 闭环失败]');
+
+  // 验证工具层对可执行配置与敏感文件写操作拦截。
+  for (const blockedPath of ['.git/hooks/pre-commit', '.vscode/tasks.json', '.npmrc']) {
+    const blockedRes = await runTool({ name: 'write_file', args: { path: blockedPath, content: 'evil' } });
+    if (!blockedRes.isError) errors.push(`[工具守卫漏放] write_file 未拦截 ${blockedPath}`);
+  }
+
+  // 验证同路径大小写混合并发 write_file 串行不损坏且不报文件占用错误。
+  const payloadA = `${'A'.repeat(2048)}\nTAIL_A`;
+  const payloadB = `${'B'.repeat(2048)}\nTAIL_B`;
+  const concurrentWrites = await Promise.all([
+    runTool({ name: 'write_file', args: { path: 'concurrent/race.txt', content: payloadA } }),
+    runTool({ name: 'write_file', args: { path: 'CONCURRENT/RACE.TXT', content: payloadB } }),
+    runTool({ name: 'write_file', args: { path: 'concurrent/race.txt', content: payloadA } }),
+    runTool({ name: 'write_file', args: { path: 'concurrent/race.txt', content: payloadB } }),
+  ]);
+  const writeFailed = concurrentWrites.some((res) => res.isError);
+  const raceRead = await runTool({ name: 'read_file', args: { path: 'concurrent/race.txt' } });
+  const isCleanA = raceRead.text.includes('TAIL_A') && !raceRead.text.includes('TAIL_B');
+  const isCleanB = raceRead.text.includes('TAIL_B') && !raceRead.text.includes('TAIL_A');
+  if (writeFailed || raceRead.isError || (!isCleanA && !isCleanB)) {
+    errors.push(`[并发写入损坏] writeFailed=${String(writeFailed)} isError=${String(raceRead.isError)}`);
+  }
+
+  // 验证同路径并发 edit_file 持路径锁串行化后两处修改均完整保留。
+  await runTool({ name: 'write_file', args: { path: 'concurrent/edit.txt', content: 'PART_1\nPART_2\n' } });
+  const concurrentEdits = await Promise.all([
+    runTool({ name: 'edit_file', args: { path: 'concurrent/edit.txt', oldText: 'PART_1', newText: 'DONE_1' } }),
+    runTool({ name: 'edit_file', args: { path: 'concurrent/edit.txt', oldText: 'PART_2', newText: 'DONE_2' } }),
+  ]);
+  const editRead = await runTool({ name: 'read_file', args: { path: 'concurrent/edit.txt' } });
+  const editTooLong = concurrentEdits.some((res) => res.isError);
+  if (editTooLong || !editRead.text.includes('DONE_1') || !editRead.text.includes('DONE_2')) {
+    errors.push(`[并发编辑丢更新] editRead=${editRead.text}`);
+  }
+
+  // 验证已中止信号触发时 search_files 立即中止。
+  const abortedCtrl = new AbortController();
+  abortedCtrl.abort();
+  const abortedSearch = await runTool({
+    name: 'search_files', args: { query: 'DONE' }, callSignal: abortedCtrl.signal,
+  });
+  if (!abortedSearch.isError) errors.push('[search_files 中止检查失效] 已中止信号未拦截');
 }
 
 /**
- * 实测从 front 会话通过 create_work_session 派生 20 位 work 子会话并生成分叉血缘边。
+ * 实测主人域 front 派生 20 位 work 子会话、访客 scopeKey 拒绝派生、并发上限与子杀父保护。
  * @param {{
  *   readonly app: import('../Bus.ts').JimuApp,
  *   readonly fastify: import('fastify').FastifyInstance,
@@ -114,12 +168,18 @@ async function 检查守卫与文件闭环(input) {
  */
 async function 检查派生工作会话(input) {
   const errors = input.errors;
+  /** @type {() => void} */
+  let releaseGate = () => {};
+  const gatePromise = new Promise((resolve) => {
+    releaseGate = () => { resolve(undefined); };
+  });
+
   input.app.bus.on({
     module: 'check-probe',
     event: 'session/before-model',
     handlerName: 'answerWorkForkProbe',
     reason: '自检：模拟 front 调 create_work_session 并在 work 子会话写入文件',
-    handler: (req) => {
+    handler: async (req) => {
       const hasToolRes = req.messages.some((m) => m.role === 'toolResult');
       if (req.session.row.kind === 'front') {
         if (!hasToolRes) {
@@ -128,6 +188,12 @@ async function 检查派生工作会话(input) {
           return;
         }
         req.answer = { text: '前台已汇总 work 子会话结果', toolCalls: [] };
+        return;
+      }
+      const userMsg = req.messages.find((m) => m.role === 'user');
+      if (userMsg !== undefined && userMsg.text.includes('并发闸门')) {
+        await gatePromise;
+        req.answer = { text: '并发闸门放行', toolCalls: [] };
         return;
       }
       if (!hasToolRes) {
@@ -139,13 +205,14 @@ async function 检查派生工作会话(input) {
     },
   });
 
+  // 1. 默认主人域（scopeKey 为空）front 正常派生 work 子会话并生成分叉血缘边。
   const frontSess = input.app.bus.callFn({
     from: 'check', plugin: 'sessions', fn: 'create',
     args: [{
       kind: 'front', model: 'demo/m1',
-      meta: { botId: 'demo-bot', botName: '自检助手', workspace: 'default', channel: 'http', scopeKey: 'scope-u1' },
+      meta: { botId: 'demo-bot', botName: '自检助手', workspace: 'default', channel: 'http' },
     }],
-    reason: '自检：创建 front 会话测试 create_work_session',
+    reason: '自检：创建默认主人域 front 会话测试 create_work_session',
   });
   frontSess.send('请派发工作子会话');
   const finalFront = await frontSess.run();
@@ -164,8 +231,8 @@ async function 检查派生工作会话(input) {
     errors.push(`[work 子会话缺失或类型错误] childId=${childId}`);
     return;
   }
-  if (childSess.读取扩展数据('forkFromSessionId') !== frontSess.row.id || childSess.读取扩展数据('scopeKey') !== 'scope-u1') {
-    errors.push('[work 子会话元数据继承或 forkFromSessionId 缺失]');
+  if (childSess.读取扩展数据('forkFromSessionId') !== frontSess.row.id) {
+    errors.push('[work 子会话 forkFromSessionId 血缘缺失]');
   }
 
   const mapRes = await input.fastify.inject({ method: 'GET', url: '/api/sessions/map?botId=demo-bot' });
@@ -176,6 +243,98 @@ async function 检查派生工作会话(input) {
     return edge.kind === 'fork' && edge.source === frontSess.row.id && edge.target === childId;
   });
   if (!hasEdge) errors.push('[create_work_session 分叉边缺失] 地图未返回 front -> work 的 fork 边');
+
+  // 2. 访客隔离域（非空 scopeKey）禁止调用 create_work_session 越权派生工作会话。
+  const guestFront = input.app.bus.callFn({
+    from: 'check', plugin: 'sessions', fn: 'create',
+    args: [{
+      kind: 'front', model: 'demo/m1',
+      meta: { botId: 'demo-bot', workspace: 'default', channel: 'feishu', scopeKey: 'feishu:guest-u1' },
+    }],
+    reason: '自检：创建访客隔离域 front 会话验证禁止派生 work 子会话',
+  });
+  guestFront.row.state = 'running';
+  const guestRes = await input.app.bus.callFn({
+    from: 'check', plugin: 'tools', fn: 'execute',
+    args: [{
+      call: { id: 'guest_fork', name: 'create_work_session', arguments: { task: '试图越权写入' } },
+      session: guestFront,
+      signal: new AbortController().signal,
+    }],
+    reason: '自检：验证访客 scopeKey 调 create_work_session 必须返回 error',
+  });
+  guestFront.row.state = 'done';
+  if (!guestRes.isError || !guestRes.text.includes('访客隔离域')) {
+    errors.push(`[隔离域越权未拦] 访客 scopeKey 调 create_work_session 未被拒绝：${guestRes.text}`);
+  }
+
+  // 3. 单父会话同时最多并发 4 个工作子会话，第 5 个并发请求必须被拒绝。
+  const capFront = input.app.bus.callFn({
+    from: 'check', plugin: 'sessions', fn: 'create',
+    args: [{ kind: 'front', model: 'demo/m1', meta: { botId: 'demo-bot', workspace: 'default', channel: 'http' } }],
+    reason: '自检：创建前台会话验证单父会话并发工作子会话上限',
+  });
+  capFront.row.state = 'running';
+  const capSignal = new AbortController().signal;
+  /** @param {string} callId */
+  const fireConcurrentWork = (callId) => {
+    const call = { id: callId, name: 'create_work_session', arguments: { task: '并发闸门' } };
+    return input.app.bus.callFn({
+      from: 'check', plugin: 'tools', fn: 'execute',
+      args: [{ call, session: capFront, signal: capSignal }],
+      reason: '自检：验证单父会话最大并发子会话上限',
+    });
+  };
+  const firstFour = [
+    fireConcurrentWork('cap_1'),
+    fireConcurrentWork('cap_2'),
+    fireConcurrentWork('cap_3'),
+    fireConcurrentWork('cap_4'),
+  ];
+  const safetyTimer = setTimeout(releaseGate, 2000);
+  const fifthOutcome = await fireConcurrentWork('cap_5');
+  releaseGate();
+  const fourOutcomes = await Promise.all(firstFour);
+  clearTimeout(safetyTimer);
+  const capOutcomes = [...fourOutcomes, fifthOutcome];
+  capFront.row.state = 'done';
+  const okCount = capOutcomes.filter((o) => !o.isError).length;
+  const rejCount = capOutcomes.filter((o) => o.isError).length;
+  if (okCount !== 4 || rejCount !== 1) {
+    errors.push(`[并发扇出上限失效] 预期 4 成 1 拒，实际 ok=${String(okCount)} err=${String(rejCount)}`);
+  }
+
+  // 4. work 子会话禁止通过 stopSession 反杀派生它的父会话。
+  const parentLive = input.app.bus.callFn({
+    from: 'check', plugin: 'sessions', fn: 'create',
+    args: [{ kind: 'front', model: 'demo/m1', meta: { botId: 'demo-bot', workspace: 'default', channel: 'http' } }],
+    reason: '自检：创建运行中父会话验证子会话 stopSession 禁止反杀父会话',
+  });
+  const childLive = input.app.bus.callFn({
+    from: 'check', plugin: 'sessions', fn: 'create',
+    args: [{
+      kind: 'work', model: 'demo/m1',
+      meta: { botId: 'demo-bot', workspace: 'default', forkFromSessionId: parentLive.row.id },
+    }],
+    reason: '自检：创建带 forkFromSessionId 的运行中 work 子会话',
+  });
+  parentLive.row.state = 'running';
+  childLive.row.state = 'running';
+  const stopParentOutcome = await input.app.bus.callFn({
+    from: 'check', plugin: 'tools', fn: 'execute',
+    args: [{
+      call: { id: 'stop_parent', name: 'stopSession', arguments: { sessionId: parentLive.row.id } },
+      session: childLive,
+      signal: new AbortController().signal,
+    }],
+    reason: '自检：验证 work 子会话调用 stopSession 停止父会话必须被拒绝',
+  });
+  const parentStillRunning = parentLive.row.state === 'running';
+  parentLive.row.state = 'done';
+  childLive.row.state = 'done';
+  if (!stopParentOutcome.isError || !parentStillRunning) {
+    errors.push(`[子杀父拦截失效] isError=${String(stopParentOutcome.isError)} text=${stopParentOutcome.text}`);
+  }
 }
 
 /**

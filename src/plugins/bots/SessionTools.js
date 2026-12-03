@@ -113,18 +113,29 @@ function 执行停止会话(params) {
   if (typeof args.sessionId === 'string') {
     targetId = args.sessionId.trim();
   }
-  // 空 ID 与停止自身属于调用错误：抛错后由工具层收敛为 isError 结果回给模型。
+  // 空 ID、停止自身与子会话反杀父会话属于越权调用错误：抛错后由工具层收敛为 isError 结果回给模型。
   if (targetId.length === 0) {
     throw new Error('sessionId 不能为空');
   }
   if (targetId === current.row.id) {
     throw new Error('不能停止当前会话自身');
   }
+  const rawParentId = current.读取扩展数据('forkFromSessionId');
+  let parentId = '';
+  if (typeof rawParentId === 'string') {
+    parentId = rawParentId.trim();
+  }
+  if (parentId.length > 0 && targetId === parentId) {
+    throw new Error('不能停止派生当前会话的父会话');
+  }
 
   // 只在同机器人运行中会话里找目标：不存在、已结束或属于其他机器人时统一幂等返回，不泄漏他人会话信息。
   const others = 查询同机器人运行中会话({ bus: params.bus, session: current });
   const target = others.find((item) => item.row.id === targetId);
   if (target === undefined) return `未停止：同机器人下没有运行中的会话 ${targetId}（可能已结束或不存在）`;
+  if (current.row.kind === 'work' && target.row.kind === 'front') {
+    throw new Error('工作子会话不能停止前台会话');
+  }
 
   let reason = DEFAULT_STOP_REASON;
   if (typeof args.reason === 'string' && args.reason.trim().length > 0) {

@@ -3,7 +3,7 @@
  * 积木 AI 工作区路径安全守卫：
  * 1. 仅从 session.读取扩展数据('workspace') 与 resources.getRuntimeDir('workspaces') 解析工作区根目录；
  * 2. 拦截 ..、盘符、UNC、设备路径前缀、NUL、NTFS ADS、尾点/尾空格、保留设备名、8.3 短名、符号链接逃逸；
- * 3. 通过 realpathSync.native 复核实际磁盘路径仍在工作区内部，并拒绝读写敏感配置文件。
+ * 3. 通过 realpathSync.native 复核实际磁盘路径仍在工作区内部，并严禁读写/删除可执行配置目录与敏感密钥文件。
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -42,18 +42,57 @@ export function 安全读取链接状态(input) {
   }
 }
 
+/** 禁止读写、删除与检索的宿主机可执行配置目录名及敏感精确文件名（小写）。 */
+const 敏感精确名集合 = new Set([
+  '.git',
+  '.vscode',
+  '.idea',
+  '.husky',
+  '.hg',
+  '.svn',
+  '.devcontainer',
+  '.ssh',
+  '.aws',
+  '.kube',
+  '.docker',
+  '.gnupg',
+  '.git-credentials',
+  '.gitmodules',
+  '.gitattributes',
+  '.npmrc',
+  '.yarnrc',
+  '.yarnrc.yml',
+  '.pypirc',
+  '.netrc',
+  '_netrc',
+  '.pgpass',
+  'credentials.json',
+  'secrets.json',
+  'service-account.json',
+]);
+
+/** 禁止读写、删除与检索的敏感文件名前缀（小写）。 */
+const 敏感前缀列表 = ['.env', 'config.yaml', 'config.yml', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'];
+
+/** 禁止读写、删除与检索的敏感文件扩展名后缀（小写）。 */
+const 敏感后缀列表 = ['.pem', '.key', '.pfx', '.p12', '.jks', '.keystore', '.ppk', '.kdbx'];
+
 /**
- * 判断文件名是否属于拒绝读写或检索的敏感配置与密钥文件。
+ * 判断路径段或文件名是否命中可执行配置目录或敏感凭据/密钥规则（大小写不敏感）。
  * 建议英文：isSensitiveFileName
- * @param {{ readonly fileName: string }} input 单段文件名。
- * @returns {boolean} 命中敏感文件名规则返回 true。
+ * @param {{ readonly fileName: string }} input 单段目录或文件名。
+ * @returns {boolean} 命中敏感或受保护配置规则返回 true。
  */
 export function 是否敏感文件名(input) {
   const lower = input.fileName.toLowerCase();
-  if (lower.startsWith('.env')) return true;
-  if (lower === 'config.yaml' || lower === 'config.yml') return true;
-  if (lower.endsWith('.pem') || lower.endsWith('.key')) return true;
+  if (敏感精确名集合.has(lower)) return true;
 
+  for (const prefix of 敏感前缀列表) {
+    if (lower.startsWith(prefix)) return true;
+  }
+  for (const suffix of 敏感后缀列表) {
+    if (lower.endsWith(suffix)) return true;
+  }
   return false;
 }
 

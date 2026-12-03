@@ -6,9 +6,16 @@
 import * as zustand from 'zustand';
 import * as apiClient from '../../core/ApiClient.ts';
 import * as storeMiddleware from '../../core/StoreMiddleware.ts';
+import * as botStoreMod from '../../stores/BotStore.ts';
 import * as mapSpatial from './MapSpatialIndex.ts';
 import * as storeHelper from './MapStoreHelper.ts';
 import type * as mapTypes from './MapTypes.ts';
+
+/** 当前递增的会话地图请求序号（用于丢弃晚到的乱序旧响应）。 */
+let mapRequestSeq = 0;
+
+/** 按机器人编号统计在途地图拉取请求数（用于静默轮询在途去重）。 */
+const inFlightCountByBot = new Map<string, number>();
 
 export const mergeSnapshotWithLiveTurns = storeHelper.mergeSnapshotWithLiveTurns;
 export const mergeManualAndDragPositions = storeHelper.mergeManualAndDragPositions;
@@ -78,12 +85,25 @@ export const useMapStore = zustand.create<MapStoreState>(
         });
       },
 
-      /** 按机器人拉取轻量会话地图快照（支持静默后台轮询）。 */
+      /** 按机器人拉取轻量会话地图快照（支持在途去重、后台跳过与切机器人过期响应丢弃校验）。 */
       async loadMapSnapshot(input): Promise<void> {
         const cleanBotId = input.botId.trim();
         if (cleanBotId.length === 0) return;
 
         const silent = input.silent === true;
+        if (silent && typeof document !== 'undefined' && document.hidden) return;
+
+        const existingCount = inFlightCountByBot.get(cleanBotId);
+        if (silent && existingCount !== undefined && existingCount > 0) return;
+
+        mapRequestSeq += 1;
+        const mySeq = mapRequestSeq;
+        let nextCount = 1;
+        if (existingCount !== undefined) {
+          nextCount = existingCount + 1;
+        }
+        inFlightCountByBot.set(cleanBotId, nextCount);
+
         if (!silent) {
           storeMiddleware.runWithStateMeta({
             storeName: 'MapStore',
@@ -94,6 +114,13 @@ export const useMapStore = zustand.create<MapStoreState>(
         }
         try {
           const data = await apiClient.fetchSessionMap({ botId: cleanBotId, limit: 120, silent });
+          if (mySeq !== mapRequestSeq) return;
+
+          const activeBotId = botStoreMod.useBotStore.getState().selectedBotId;
+          if (activeBotId.length > 0 && activeBotId !== cleanBotId) {
+            set({ loadingMap: false });
+            return;
+          }
           if (silent) {
             set({ snapshot: data, loadingMap: false, mapError: '' });
             return;
@@ -105,11 +132,26 @@ export const useMapStore = zustand.create<MapStoreState>(
             fn: () => set({ snapshot: data, loadingMap: false, mapError: '' }),
           });
         } catch (err: unknown) {
+          if (mySeq !== mapRequestSeq) return;
+
+          const activeBotId = botStoreMod.useBotStore.getState().selectedBotId;
+          if (activeBotId.length > 0 && activeBotId !== cleanBotId) {
+            set({ loadingMap: false });
+            return;
+          }
           let errMsg = String(err);
           if (err instanceof Error) {
             errMsg = err.message;
           }
           set({ loadingMap: false, mapError: errMsg });
+        } finally {
+          const latestCount = inFlightCountByBot.get(cleanBotId);
+          if (latestCount !== undefined && latestCount > 1) {
+            inFlightCountByBot.set(cleanBotId, latestCount - 1);
+          }
+          if (latestCount === undefined || latestCount <= 1) {
+            inFlightCountByBot.delete(cleanBotId);
+          }
         }
       },
 

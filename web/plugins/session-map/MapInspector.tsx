@@ -44,24 +44,26 @@ export function MapInspector(props: MapInspectorProps): react.JSX.Element | null
   const sendMessage = chatStoreMod.useChatStore((state) => state.sendMessage);
 
   const node = props.node;
-  let targetId = '';
-  let targetUpdated = 0;
-  let targetState: types.SessionState = 'idle';
+  let selectedId = '';
+  let selectedState: types.SessionState = 'idle';
+  let selectedMessageCount = 0;
+  let selectedSteps = 0;
   if (node !== undefined) {
-    targetId = node.id;
-    targetUpdated = node.updatedAt;
-    targetState = node.state;
+    selectedId = node.id;
+    selectedState = node.state;
+    selectedMessageCount = node.messageCount;
+    selectedSteps = node.steps;
   }
 
   react.useEffect(() => {
-    if (targetId.length === 0) {
+    if (selectedId.length === 0) {
       setDetail(undefined);
       return undefined;
     }
 
     let cancelled = false;
     setLoadingDetail(true);
-    void apiClient.fetchSessionDetail({ sessionId: targetId, silent: true }).then(
+    void apiClient.fetchSessionDetail({ sessionId: selectedId, silent: true }).then(
       (loaded) => {
         if (!cancelled) {
           setDetail(loaded);
@@ -77,7 +79,7 @@ export function MapInspector(props: MapInspectorProps): react.JSX.Element | null
     return () => {
       cancelled = true;
     };
-  }, [targetId, targetUpdated, targetState]);
+  }, [selectedId, selectedState, selectedMessageCount, selectedSteps]);
 
   react.useEffect(() => {
     if (props.focusForkTick > 0 && forkInputRef.current !== null) {

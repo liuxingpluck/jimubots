@@ -3,7 +3,7 @@
  * 积木 AI 内建工具集统一装配模块（归属 tools 骨架服务）：
  * 1. list_dir / read_file / search_files（对 front 与 work 开放只读工作区能力）；
  * 2. write_file / edit_file / delete_file（仅对 work 开放工作区改写能力）；
- * 3. create_work_session（仅对 front 开放，派生继承上下文且带 forkFromSessionId 的 20 位 work 并发会话）。
+ * 3. create_work_session（仅对默认主人域 front 开放，派生带超时与并发上限管控的 20 位 work 并发子会话）。
  */
 import * as fileToolOps from './FileToolOps.js';
 
@@ -18,6 +18,27 @@ const FRONT_ONLY_SESSION_KINDS = ['front'];
 
 /** 子工作会话摘要最大保留字符数。 */
 const MAX_WORK_SUMMARY_CHARS = 1500;
+
+/** 单个派生工作子会话墙钟超时上限（5 分钟）。 */
+const MAX_WORK_SESSION_MS = 5 * 60_000;
+
+/** 单个父会话同时活跃的派生工作子会话上限。 */
+const MAX_CONCURRENT_WORK_PER_PARENT = 4;
+
+/** 进程全局同时活跃的派生工作子会话上限。 */
+const MAX_GLOBAL_ACTIVE_WORK_SESSIONS = 8;
+
+/** 工作子会话默认最大推理步数上限。 */
+const WORK_SESSION_MAX_STEPS = 24;
+
+/**
+ * 按父会话 ID 统计当前并发运行中的工作子会话数。
+ * @type {Map<string, number>}
+ */
+const 父会话并发工作数表 = new Map();
+
+/** 进程全局当前活跃的派生工作子会话数。 */
+let 全局活跃工作会话数 = 0;
 
 /**
  * 从当前会话读取字符串类型扩展元数据（缺省或非字符串返回兜底值）。
@@ -37,7 +58,52 @@ function 读取扩展文本(input) {
 }
 
 /**
- * 前台会话一键创建并执行 kind='work' 的 20 位并发子会话（继承机器人/工作区/模型/隔离域并记录分叉血缘）。
+ * 释放单次派生工作会话占用的父会话与全局并发名额。
+ * 建议英文：releaseWorkConcurrencySlot
+ * @param {{ readonly parentId: string }} input 父会话 20 位编号。
+ */
+function 释放并发名额(input) {
+  if (全局活跃工作会话数 > 0) {
+    全局活跃工作会话数 -= 1;
+  }
+  const curCount = 父会话并发工作数表.get(input.parentId);
+  if (curCount === undefined || curCount <= 1) {
+    父会话并发工作数表.delete(input.parentId);
+    return;
+  }
+  父会话并发工作数表.set(input.parentId, curCount - 1);
+}
+
+/**
+ * 格式化派生工作子会话执行结束后的摘要文本。
+ * 建议英文：formatWorkSummary
+ * @param {{
+ *   readonly finalRow: import('../Types.ts').SessionRow,
+ *   readonly parentId: string,
+ * }} input 子会话最终状态行与父会话编号。
+ * @returns {string} 结构化摘要文本。
+ */
+function 格式化子会话摘要(input) {
+  let summary = input.finalRow.reply.trim();
+  if (summary.length === 0) {
+    summary = '（无文本摘要）';
+  }
+  if (summary.length > MAX_WORK_SUMMARY_CHARS) {
+    summary = `${summary.slice(0, MAX_WORK_SUMMARY_CHARS)}…`;
+  }
+  return [
+    '工作子会话执行完成：',
+    `sessionId: ${input.finalRow.id}`,
+    `kind: ${input.finalRow.kind}`,
+    `state: ${input.finalRow.state}`,
+    `steps: ${String(input.finalRow.steps)}`,
+    `forkFromSessionId: ${input.parentId}`,
+    `summary: ${summary}`,
+  ].join('\n');
+}
+
+/**
+ * 校验当前会话是否满足主人域、前台类型与并发扇出约束并创建执行 kind='work' 子会话。
  * @param {{
  *   readonly bus: import('../Bus.ts').Bus,
  *   readonly input: import('../Types.ts').ToolRunInput,
@@ -46,6 +112,17 @@ function 读取扩展文本(input) {
  */
 async function 执行创建工作会话(params) {
   const current = params.input.session;
+  if (current.row.kind !== 'front') {
+    throw new Error('仅前台会话可派生工作会话');
+  }
+  const rawScope = current.读取扩展数据('scopeKey');
+  if (typeof rawScope === 'string' && rawScope.length > 0) {
+    throw new Error('访客隔离域无权派生可写工作会话，请联系主人处理');
+  }
+  if (rawScope !== undefined && rawScope !== null && typeof rawScope !== 'string') {
+    throw new Error('会话隔离域字段类型非法，禁止派生工作会话');
+  }
+
   const rawTask = params.input.args.task;
   if (typeof rawTask !== 'string' || rawTask.trim().length === 0) {
     throw new Error('参数 task 不能为空');
@@ -55,11 +132,22 @@ async function 执行创建工作会话(params) {
     throw new Error('父会话已停止，取消派生工作会话');
   }
 
+  const parentId = current.row.id;
+  let parentActive = 父会话并发工作数表.get(parentId);
+  if (parentActive === undefined) {
+    parentActive = 0;
+  }
+  if (parentActive >= MAX_CONCURRENT_WORK_PER_PARENT) {
+    throw new Error(`当前会话并发工作子会话数已达上限（${String(MAX_CONCURRENT_WORK_PER_PARENT)}）`);
+  }
+  if (全局活跃工作会话数 >= MAX_GLOBAL_ACTIVE_WORK_SESSIONS) {
+    throw new Error(`全局活跃工作子会话数已达上限（${String(MAX_GLOBAL_ACTIVE_WORK_SESSIONS)}），请稍后重试`);
+  }
+
   const botId = 读取扩展文本({ session: current, key: 'botId', fallback: 'default' });
   const botName = 读取扩展文本({ session: current, key: 'botName', fallback: botId });
   const workspace = 读取扩展文本({ session: current, key: 'workspace', fallback: 'default' });
   const channel = 读取扩展文本({ session: current, key: 'channel', fallback: 'app' });
-  const scopeKey = 读取扩展文本({ session: current, key: 'scopeKey', fallback: '' });
 
   /** @type {Record<string, unknown>} */
   const workMeta = {
@@ -67,47 +155,45 @@ async function 执行创建工作会话(params) {
     botName,
     workspace,
     channel,
-    forkFromSessionId: current.row.id,
+    forkFromSessionId: parentId,
+    maxSteps: WORK_SESSION_MAX_STEPS,
   };
-  if (scopeKey.length > 0) {
-    workMeta.scopeKey = scopeKey;
-  }
 
-  const childSession = params.bus.callFn({
-    from: 'tools',
-    plugin: 'sessions',
-    fn: 'create',
-    args: [{ kind: 'work', model: current.row.model, meta: workMeta }],
-    reason: '前台会话派生完整 work 20 位并发工作会话并写入 forkFromSessionId 分叉血缘',
-  });
-
-  const onParentAbort = () => {
-    if (childSession.row.state === 'running') {
-      childSession.stop('父会话已停止');
-    }
-  };
-  params.input.signal.addEventListener('abort', onParentAbort, { once: true });
+  父会话并发工作数表.set(parentId, parentActive + 1);
+  全局活跃工作会话数 += 1;
   try {
-    childSession.send(taskText);
-    const finalRow = await childSession.run();
-    let summary = finalRow.reply.trim();
-    if (summary.length === 0) {
-      summary = '（无文本摘要）';
+    const childSession = params.bus.callFn({
+      from: 'tools',
+      plugin: 'sessions',
+      fn: 'create',
+      args: [{ kind: 'work', model: current.row.model, meta: workMeta }],
+      reason: '前台会话派生完整 work 20 位并发工作会话并写入 forkFromSessionId 分叉血缘',
+    });
+
+    const timeoutController = new AbortController();
+    const timeoutTimer = setTimeout(() => {
+      timeoutController.abort();
+    }, MAX_WORK_SESSION_MS);
+    const mergedSignal = AbortSignal.any([params.input.signal, timeoutController.signal]);
+    const onMergedAbort = () => {
+      if (childSession.row.state !== 'running') return;
+      if (params.input.signal.aborted) {
+        childSession.stop('父会话已停止');
+        return;
+      }
+      childSession.stop('工作子会话执行超时自动停止（>5 分钟）');
+    };
+    mergedSignal.addEventListener('abort', onMergedAbort, { once: true });
+    try {
+      childSession.send(taskText);
+      const finalRow = await childSession.run();
+      return 格式化子会话摘要({ finalRow, parentId });
+    } finally {
+      clearTimeout(timeoutTimer);
+      mergedSignal.removeEventListener('abort', onMergedAbort);
     }
-    if (summary.length > MAX_WORK_SUMMARY_CHARS) {
-      summary = `${summary.slice(0, MAX_WORK_SUMMARY_CHARS)}…`;
-    }
-    return [
-      '工作子会话执行完成：',
-      `sessionId: ${finalRow.id}`,
-      `kind: ${finalRow.kind}`,
-      `state: ${finalRow.state}`,
-      `steps: ${String(finalRow.steps)}`,
-      `forkFromSessionId: ${current.row.id}`,
-      `summary: ${summary}`,
-    ].join('\n');
   } finally {
-    params.input.signal.removeEventListener('abort', onParentAbort);
+    释放并发名额({ parentId });
   }
 }
 
@@ -129,7 +215,7 @@ export function 构造内建工具清单(deps) {
         required: [],
       },
       sessionKinds: READONLY_SESSION_KINDS,
-      run: (input) => fileToolOps.执行列出目录({ bus, session: input.session, args: input.args }),
+      run: (input) => fileToolOps.执行列出目录({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {
       name: 'read_file',
@@ -146,7 +232,7 @@ export function 构造内建工具清单(deps) {
       },
       requiredParams: ['path'],
       sessionKinds: READONLY_SESSION_KINDS,
-      run: (input) => fileToolOps.执行读取文件({ bus, session: input.session, args: input.args }),
+      run: (input) => fileToolOps.执行读取文件({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {
       name: 'search_files',
@@ -162,7 +248,7 @@ export function 构造内建工具清单(deps) {
       },
       requiredParams: ['query'],
       sessionKinds: READONLY_SESSION_KINDS,
-      run: (input) => fileToolOps.执行搜索文件({ bus, session: input.session, args: input.args }),
+      run: (input) => fileToolOps.执行搜索文件({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {
       name: 'write_file',
@@ -178,7 +264,7 @@ export function 构造内建工具清单(deps) {
       },
       requiredParams: ['path', 'content'],
       sessionKinds: WORK_ONLY_SESSION_KINDS,
-      run: (input) => fileToolOps.执行写入文件({ bus, session: input.session, args: input.args }),
+      run: (input) => fileToolOps.执行写入文件({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {
       name: 'edit_file',
@@ -195,7 +281,7 @@ export function 构造内建工具清单(deps) {
       },
       requiredParams: ['path', 'oldText', 'newText'],
       sessionKinds: WORK_ONLY_SESSION_KINDS,
-      run: (input) => fileToolOps.执行编辑文件({ bus, session: input.session, args: input.args }),
+      run: (input) => fileToolOps.执行编辑文件({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {
       name: 'delete_file',
@@ -208,7 +294,7 @@ export function 构造内建工具清单(deps) {
       },
       requiredParams: ['path'],
       sessionKinds: WORK_ONLY_SESSION_KINDS,
-      run: (input) => fileToolOps.执行删除文件({ bus, session: input.session, args: input.args }),
+      run: (input) => fileToolOps.执行删除文件({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {
       name: 'create_work_session',
