@@ -6,6 +6,10 @@
  */
 import * as sqliteCore from 'drizzle-orm/sqlite-core';
 import * as recordUtils from '../../utils/RecordUtils.js';
+import * as sessionMapDb from '../../utils/SessionMapDb.js';
+
+/** 一次性幂等回填老库 sessions.workspace_id 的单批上限。 */
+const LEGACY_WS_BACKFILL_BATCH = 500;
 
 /** 工作区登记表 Drizzle Schema（主键为安全短标识 ^[A-Za-z0-9_-]{1,48}$）。 */
 export const workspacesTable = sqliteCore.sqliteTable('workspaces', {
@@ -38,7 +42,58 @@ export const WORKSPACES_INDEXES_SQL = [
 ];
 
 /**
- * 注册 workspaces 表并在老库上幂等补齐 sessions.workspace_id 列与索引。
+ * 一次性幂等回填老库 sessions.workspace_id 列（按 meta_json.workspaceId/workspace -> workspace -> 'default'）。
+ * @param {{ readonly bus: import('../../Bus.ts').Bus }} input 总线门面实例。
+ */
+function backfillLegacySessionWorkspaceIds(input) {
+  let cursorRowid = 0;
+  for (;;) {
+    const legacyRows = input.bus.callFn({
+      from: 'workspaces',
+      plugin: 'store',
+      fn: 'queryAll',
+      args: [
+        {
+          sql: [
+            'SELECT rowid AS rid, id, workspace, workspace_id, meta_json',
+            'FROM sessions',
+            "WHERE workspace_id = '' AND rowid > ?",
+            'ORDER BY rowid ASC LIMIT ?',
+          ].join(' '),
+          params: [cursorRowid, LEGACY_WS_BACKFILL_BATCH],
+        },
+      ],
+      reason: '一次性幂等回填老库 sessions.workspace_id 工作区关联字段',
+    });
+    if (legacyRows.length === 0) break;
+
+    for (const row of legacyRows) {
+      const rid = Number(row.rid);
+      if (Number.isFinite(rid) && rid > cursorRowid) {
+        cursorRowid = rid;
+      }
+      const sessionId = recordUtils.readStringField({ record: row, keys: ['id'] });
+      if (sessionId.length === 0) {
+        continue;
+      }
+      let resolvedWs = sessionMapDb.resolveSessionRowWorkspaceId(row);
+      if (resolvedWs.length === 0) {
+        resolvedWs = 'default';
+      }
+      input.bus.callFn({
+        from: 'workspaces',
+        plugin: 'store',
+        fn: 'runSql',
+        args: [{ sql: 'UPDATE sessions SET workspace_id = ? WHERE id = ?', params: [resolvedWs, sessionId] }],
+        reason: '回填历史会话的 workspace_id 列以便走 idx_sessions_workspace_id 索引',
+      });
+    }
+    if (legacyRows.length < LEGACY_WS_BACKFILL_BATCH) break;
+  }
+}
+
+/**
+ * 注册 workspaces 表并在老库上幂等补齐 sessions.workspace_id 列、唯一索引与历史行回填。
  * @param {{ readonly bus: import('../../Bus.ts').Bus }} input 总线门面实例。
  */
 export function ensureWorkspacesSchema(input) {
@@ -56,6 +111,23 @@ export function ensureWorkspacesSchema(input) {
     ],
     reason: '初始化：注册 workspaces 工作区登记表',
   });
+
+  const dupCaseRows = input.bus.callFn({
+    from: 'workspaces',
+    plugin: 'store',
+    fn: 'queryAll',
+    args: [{ sql: 'SELECT LOWER(id) AS low_id FROM workspaces GROUP BY LOWER(id) HAVING COUNT(*) > 1 LIMIT 1;' }],
+    reason: '检查 workspaces 是否存在大小写重名再建唯一索引',
+  });
+  if (dupCaseRows.length === 0) {
+    input.bus.callFn({
+      from: 'workspaces',
+      plugin: 'store',
+      fn: 'runSql',
+      args: [{ sql: 'CREATE UNIQUE INDEX IF NOT EXISTS idx_workspaces_id_nocase ON workspaces (LOWER(id));' }],
+      reason: '确保工作区 ID 大小写不敏感唯一性以防 Windows 同目录别名冲突',
+    });
+  }
 
   const colRows = input.bus.callFn({
     from: 'workspaces',
@@ -83,6 +155,7 @@ export function ensureWorkspacesSchema(input) {
     args: [{ sql: 'CREATE INDEX IF NOT EXISTS idx_sessions_workspace_id ON sessions (workspace_id, id DESC);' }],
     reason: '确保 sessions 表具备 workspace_id 倒序查询索引',
   });
+  backfillLegacySessionWorkspaceIds({ bus: input.bus });
 }
 
 /**
@@ -91,21 +164,7 @@ export function ensureWorkspacesSchema(input) {
  * @returns {string} 生效工作区编号（未知返回空串）。
  */
 export function resolveRowWorkspaceId(row) {
-  const directId = recordUtils.readStringField({ record: row, keys: ['workspace_id', 'workspaceId'] });
-  if (directId.length > 0) return directId;
-
-  if (typeof row.meta_json === 'string' && row.meta_json.trim().length > 0) {
-    try {
-      /** @type {unknown} */
-      const decoded = JSON.parse(row.meta_json);
-      const metaObj = recordUtils.toPlainObject(decoded);
-      const metaWs = recordUtils.readStringField({ record: metaObj, keys: ['workspaceId', 'workspace'] });
-      if (metaWs.length > 0) return metaWs;
-    } catch {
-      // 忽略损坏的 meta_json，继续回落至 workspace 列
-    }
-  }
-  return recordUtils.readStringField({ record: row, keys: ['workspace'] });
+  return sessionMapDb.resolveSessionRowWorkspaceId(row);
 }
 
 /**

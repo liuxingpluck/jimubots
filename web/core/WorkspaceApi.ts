@@ -83,9 +83,13 @@ export async function fetchWorkspaceFiles(input: {
   if (typeof res.path === 'string' && res.path.length > 0) {
     currentPath = res.path;
   }
+  let resolvedWsId = input.workspaceId.trim();
+  if (typeof res.workspaceId === 'string' && res.workspaceId.trim().length > 0) {
+    resolvedWsId = res.workspaceId.trim();
+  }
   return {
     ok: res.ok === true,
-    workspaceId: input.workspaceId,
+    workspaceId: resolvedWsId,
     path: currentPath,
     entries,
     truncated: res.truncated === true,
@@ -129,9 +133,13 @@ export async function fetchWorkspaceSessionMap(input: {
   if (typeof res.generatedAt === 'number' && Number.isFinite(res.generatedAt)) {
     generatedAt = res.generatedAt;
   }
+  let resolvedWsId = input.workspaceId.trim();
+  if (typeof res.workspaceId === 'string' && res.workspaceId.trim().length > 0) {
+    resolvedWsId = res.workspaceId.trim();
+  }
   return {
     ok: res.ok === true,
-    workspaceId: input.workspaceId,
+    workspaceId: resolvedWsId,
     count: nodes.length,
     nodes,
     edges,

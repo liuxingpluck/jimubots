@@ -3,6 +3,7 @@
  * 积木 AI HTTP 渠道配置脱敏与请求鉴权辅助工具（归属 ch_web_api 插件目录）：
  * 负责配置敏感键脱敏、回环 Host / Origin 校验与 HTTP Bearer 鉴权核验。
  */
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as url from 'node:url';
@@ -25,6 +26,18 @@ const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 /** 需要校验 Origin 的写请求方法。 */
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/** 反向代理转发头清单（命中任一即判定非本机直连，必须验 Bearer 令牌）。 */
+const PROXY_HEADER_NAMES = [
+  'x-forwarded-for',
+  'forwarded',
+  'x-real-ip',
+  'x-forwarded-host',
+  'x-forwarded-proto',
+  'cf-connecting-ip',
+  'true-client-ip',
+  'via',
+];
 
 /**
  * 读取仓根 package.json 版本号（失败回退默认版本号）。
@@ -113,16 +126,42 @@ function 安全解析网址(rawUrl) {
 }
 
 /**
+ * 解析 URL 生效端口字符串（显式端口优先，否则按 http/https 回退默认端口）。
+ * @param {URL} parsedUrl 已解析的 URL 对象。
+ * @returns {string} 端口字符串（未知协议返回空串）。
+ */
+function resolveUrlPort(parsedUrl) {
+  if (parsedUrl.port.length > 0) return parsedUrl.port;
+  if (parsedUrl.protocol === 'https:') return '443';
+  if (parsedUrl.protocol === 'http:') return '80';
+
+  return '';
+}
+
+/**
+ * 使用 SHA-256 摘要 + timingSafeEqual 常量时间比对客户端与服务端 Bearer 令牌。
+ * @param {{ readonly supplied: string, readonly expected: string }} input 客户端提供令牌与期望令牌。
+ * @returns {boolean} 两令牌一致返回 true。
+ */
+function timingSafeTokenMatch(input) {
+  if (input.supplied.length === 0 || input.expected.length === 0) return false;
+
+  const leftDigest = crypto.createHash('sha256').update(input.supplied, 'utf8').digest();
+  const rightDigest = crypto.createHash('sha256').update(input.expected, 'utf8').digest();
+  return crypto.timingSafeEqual(leftDigest, rightDigest);
+}
+
+/**
  * 判定请求是否来自本机可信来源：Host 必须是回环主机（防 DNS Rebinding），
- * 写请求若携带 Origin 其主机也必须是回环（防跨站写）；未带 Origin 的本机脚本写请求放行。
+ * 写请求若携带 Origin 其主机也必须是回环且核对当前服务端口（防跨端口跨站写）；未带 Origin 的本机脚本写请求放行。
  * 建议英文：isTrustedLocalRequest
- * @param {{ readonly req: import('fastify').FastifyRequest }} input Fastify 请求对象。
+ * @param {{ readonly req: import('fastify').FastifyRequest, readonly serverPort?: number }} input 请求与可选服务端口。
  * @returns {boolean} 可信返回 true。
  */
 export function 是否可信本机请求(input) {
   const hostText = String(input.req.headers.host);
   const hostUrl = 安全解析网址(`http://${hostText}`);
-  if (hostUrl === null) return false;
+  if (hostUrl === null || hostUrl.username.length > 0 || hostUrl.password.length > 0) return false;
   if (!LOOPBACK_HOSTNAMES.has(hostUrl.hostname)) return false;
   if (!WRITE_METHODS.has(input.req.method)) return true;
 
@@ -130,13 +169,21 @@ export function 是否可信本机请求(input) {
   if (originText === undefined) return true;
 
   const originUrl = 安全解析网址(originText);
-  if (originUrl === null) return false;
+  if (originUrl === null || originUrl.username.length > 0 || originUrl.password.length > 0) return false;
+  if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false;
+  if (!LOOPBACK_HOSTNAMES.has(originUrl.hostname)) return false;
 
-  return LOOPBACK_HOSTNAMES.has(originUrl.hostname);
+  const hostPort = resolveUrlPort(hostUrl);
+  const originPort = resolveUrlPort(originUrl);
+  if (originPort.length === 0 || originPort !== hostPort) return false;
+  if (typeof input.serverPort === 'number' && input.serverPort > 0 && originPort !== String(input.serverPort)) {
+    return false;
+  }
+  return true;
 }
 
 /**
- * 核验请求鉴权：本机回环访问默认放行，非本机需与 config.server.token 严格匹配。
+ * 核验请求鉴权：本机回环直连默认放行，携带代理头或非本机需与 config.server.token 严格匹配。
  * @param {{
  *   readonly req: import('fastify').FastifyRequest,
  *   readonly config: import('../../Types.ts').ConfigSnapshot,
@@ -145,7 +192,7 @@ export function 是否可信本机请求(input) {
  */
 export function checkHttpAuth(input) {
   const headers = input.req.headers;
-  const hasProxyHeader = headers['x-forwarded-for'] !== undefined || headers.forwarded !== undefined;
+  const hasProxyHeader = PROXY_HEADER_NAMES.some((headerName) => headers[headerName] !== undefined);
   const isLocal = !hasProxyHeader && 是否本机回环地址(input.req.ip);
   const serverObj = recordUtils.toPlainObject(input.config.raw.server);
   const expectedToken = recordUtils.readStringField({ record: serverObj, keys: ['token'] });
@@ -159,7 +206,7 @@ export function checkHttpAuth(input) {
   if (expectedToken.length === 0) return { verified: isLocal, isLocal };
   if (isLocal && suppliedToken.length === 0) return { verified: true, isLocal: true };
 
-  return { verified: suppliedToken === expectedToken, isLocal };
+  return { verified: timingSafeTokenMatch({ supplied: suppliedToken, expected: expectedToken }), isLocal };
 }
 
 /**

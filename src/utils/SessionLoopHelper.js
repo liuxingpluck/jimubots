@@ -36,7 +36,23 @@ export function 按会话编号升序(left, right) {
 }
 
 /**
- * 筛选同一机器人与同一隔离域下正在运行的内存会话实例（按 20 位 ID 升序）。
+ * 读取内存会话实例的生效工作区编号（优先 workspaceId，其次兼容 workspace）。
+ * 建议英文：readSessionWorkspaceId
+ * @param {import('../Types.ts').SessionInstance} session 目标会话实例。
+ * @returns {string} 归一化工作区编号（缺省为空串）。
+ */
+function 读取会话工作区标识(session) {
+  const rawWsId = session.读取扩展数据('workspaceId');
+  if (typeof rawWsId === 'string' && rawWsId.trim().length > 0) return rawWsId.trim();
+
+  const rawWs = session.读取扩展数据('workspace');
+  if (typeof rawWs === 'string' && rawWs.trim().length > 0) return rawWs.trim();
+
+  return '';
+}
+
+/**
+ * 筛选同一机器人、同一隔离域及同工作区下正在运行的内存会话实例（按 20 位 ID 升序）。
  * 建议英文：filterRunningSessions
  * @param {{
  *   readonly sessions: Iterable<import('../Types.ts').SessionInstance>,
@@ -51,6 +67,10 @@ export function 筛选运行中同Bot会话(input) {
   if (typeof input.query.scopeKey === 'string') {
     expectedScope = input.query.scopeKey;
   }
+  let expectedWorkspace = '';
+  if (typeof input.query.workspaceId === 'string') {
+    expectedWorkspace = input.query.workspaceId.trim();
+  }
   for (const session of input.sessions) {
     const isRunning = session.row.state === 'running';
     const isExcluded = session.row.id === input.query.excludeId;
@@ -60,7 +80,8 @@ export function 筛选运行中同Bot会话(input) {
     if (typeof rawScope === 'string') {
       sessionScope = rawScope;
     }
-    if (isRunning && !isExcluded && isSameBot && sessionScope === expectedScope) {
+    const workspaceMatched = expectedWorkspace.length === 0 || 读取会话工作区标识(session) === expectedWorkspace;
+    if (isRunning && !isExcluded && isSameBot && sessionScope === expectedScope && workspaceMatched) {
       matched.push(session);
     }
   }

@@ -53,7 +53,7 @@ export function WorkspaceFilesDrawer(): react.JSX.Element {
   }, [filesPath]);
 
   const navigateTo = (subPath: string): void => {
-    if (selectedWorkspaceId.length === 0) return;
+    if (selectedWorkspaceId.length === 0 || loadingFiles) return;
 
     void loadWorkspaceFiles({ workspaceId: selectedWorkspaceId, subPath, silent: false });
   };
@@ -104,6 +104,7 @@ export function WorkspaceFilesDrawer(): react.JSX.Element {
             <button
               type="button"
               className="jb-ws-files__crumb"
+              disabled={loadingFiles}
               onClick={() => navigateTo('.')}
             >
               根目录
@@ -116,6 +117,7 @@ export function WorkspaceFilesDrawer(): react.JSX.Element {
                   <button
                     type="button"
                     className="jb-ws-files__crumb"
+                    disabled={loadingFiles}
                     onClick={() => navigateTo(targetRel)}
                   >
                     {seg}
@@ -157,6 +159,7 @@ export function WorkspaceFilesDrawer(): react.JSX.Element {
                     key={entry.relPath}
                     type="button"
                     className="jb-ws-file-row jb-ws-file-row--dir"
+                    disabled={loadingFiles}
                     onClick={() => navigateTo(entry.relPath)}
                   >
                     <span className="jb-ws-file-row__main">

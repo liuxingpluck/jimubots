@@ -12,6 +12,9 @@ import * as wsHelper from '../../stores/WorkspaceStoreHelper.ts';
 /** 工作区 ID 安全校验正则（与后端保持一致）。 */
 const SAFE_WS_ID_RE = /^[A-Za-z0-9_-]{1,48}$/u;
 
+/** Windows 系统保留设备名拦截正则。 */
+const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/iu;
+
 /** 左侧工作区栏组件属性。 */
 export interface WorkspaceSidebarProps {
   readonly onAfterSelect?: () => void;    /** 选中工作区后可选回调（如移动端关闭抽屉） */
@@ -31,6 +34,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps): react.JSX.Elemen
   const [draftBotId, setDraftBotId] = react.useState<string>('');
   const [creating, setCreating] = react.useState<boolean>(false);
   const [createErr, setCreateErr] = react.useState<string>('');
+  const createLockRef = react.useRef<boolean>(false);
 
   const bots = botStoreMod.useBotStore((state) => state.bots);
   const workspaces = workspaceStoreMod.useWorkspaceStore((state) => state.workspaces);
@@ -61,12 +65,13 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps): react.JSX.Elemen
 
   const handleCreateSubmit = async (): Promise<void> => {
     const cleanId = draftId.trim();
-    if (!SAFE_WS_ID_RE.test(cleanId)) {
-      setCreateErr('工作区 ID 仅允许 1~48 位字母、数字、下划线或短横线');
+    if (!SAFE_WS_ID_RE.test(cleanId) || RESERVED_DEVICE_RE.test(cleanId)) {
+      setCreateErr('工作区 ID 仅允许 1~48 位字母、数字、下划线或短横线，且禁止系统保留设备名');
       return;
     }
-    if (creating) return;
+    if (createLockRef.current || creating) return;
 
+    createLockRef.current = true;
     setCreating(true);
     setCreateErr('');
     try {
@@ -84,6 +89,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps): react.JSX.Elemen
     } catch (err: unknown) {
       setCreateErr(wsHelper.readWorkspaceErrorText({ err }));
     } finally {
+      createLockRef.current = false;
       setCreating(false);
     }
   };
@@ -190,7 +196,14 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps): react.JSX.Elemen
       <antd.Modal
         title="新建工作区"
         open={createOpen}
-        onCancel={() => setCreateOpen(false)}
+        closable={!creating}
+        maskClosable={!creating}
+        cancelButtonProps={{ disabled: creating }}
+        onCancel={() => {
+          if (!creating) {
+            setCreateOpen(false);
+          }
+        }}
         onOk={() => void handleCreateSubmit()}
         confirmLoading={creating}
         okText="创建工作区"
@@ -201,6 +214,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps): react.JSX.Elemen
           <div className="jb-ws-modal-field">
             <label className="jb-ws-modal-label">工作区标识 ID（必填）</label>
             <antd.Input
+              disabled={creating}
               placeholder="例如 proj-alpha（仅字母、数字、_、-）"
               value={draftId}
               onChange={(ev) => setDraftId(ev.target.value)}
@@ -209,6 +223,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps): react.JSX.Elemen
           <div className="jb-ws-modal-field">
             <label className="jb-ws-modal-label">显示名称</label>
             <antd.Input
+              disabled={creating}
               placeholder="例如：研发主项目（留空默认同 ID）"
               value={draftName}
               onChange={(ev) => setDraftName(ev.target.value)}
@@ -217,6 +232,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps): react.JSX.Elemen
           <div className="jb-ws-modal-field">
             <label className="jb-ws-modal-label">默认执行机器人</label>
             <antd.Select
+              disabled={creating}
               value={draftBotId}
               options={botOptions}
               onChange={(val) => {
@@ -229,6 +245,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps): react.JSX.Elemen
           <div className="jb-ws-modal-field">
             <label className="jb-ws-modal-label">说明描述（可选）</label>
             <antd.Input.TextArea
+              disabled={creating}
               autoSize={{ minRows: 2, maxRows: 3 }}
               placeholder="简要说明该工作区用途…"
               value={draftDesc}

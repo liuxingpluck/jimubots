@@ -40,6 +40,7 @@ export class SessionStore extends cordis.Service {
       { name: 'getSessionDetail', kind: 'method', description: '读取会话详情：读取指定会话元数据及历史消息' },
       { name: 'getSessionMessages', kind: 'method', description: '读取会话消息：读取指定会话按时间排列的消息' },
       { name: 'listBotMessages', kind: 'method', description: '查询机器人聊天流：按时间升序返回统一聊天记录' },
+      { name: 'flushSnapshot', kind: 'method', description: '读前快照屏障：等待当前写批次落盘完成' },
     ],                                                                           /** 对外服务成员白名单 */
   };
 
@@ -189,6 +190,14 @@ export class SessionStore extends cordis.Service {
         await archiveRef.close();
       };
     });
+  }
+
+  /**
+   * 读前快照屏障：等待当前读取前既有的写批次落盘完成，消除写后读竞态。
+   * @returns {Promise<void>} 落盘完成承诺。
+   */
+  flushSnapshot() {
+    return this.等待当前批次落盘();
   }
 
   /**
@@ -430,13 +439,9 @@ export class SessionStore extends cordis.Service {
     const workspaceId = sessionSchema.读取扩展文本({
       meta: row.meta,
       key: 'workspaceId',
-      fallback: sessionSchema.读取扩展文本({ meta: row.meta, key: 'workspace', fallback: '' }),
+      fallback: sessionSchema.读取扩展文本({ meta: row.meta, key: 'workspace', fallback: 'default' }),
     });
-    let workspaceFallback = 'default';
-    if (workspaceId.length > 0) {
-      workspaceFallback = workspaceId;
-    }
-    const workspace = sessionSchema.读取扩展文本({ meta: row.meta, key: 'workspace', fallback: workspaceFallback });
+    const workspace = sessionSchema.读取扩展文本({ meta: row.meta, key: 'workspace', fallback: workspaceId });
     const channel = sessionSchema.读取扩展文本({ meta: row.meta, key: 'channel', fallback: 'app' });
     const originBotId = row.originBotId;
     const currentBotId = row.currentBotId;

@@ -18,6 +18,7 @@ const SILENT_EXACT_GET_PATHS = new Set([
   '/api/tools',
   '/api/sessions',
   '/api/sessions/map',
+  '/api/workspaces',
   '/favicon.ico',
 ]);
 
@@ -30,6 +31,9 @@ const ROUTE_REASON_TABLE = [
   { method: 'POST', prefix: '/api/sessions/', reason: '前端操作指定会话生命周期' },
   { method: 'POST', prefix: '/api/sessions', reason: '前端新建会话' },
   { method: 'DELETE', prefix: '/api/sessions/', reason: '前端删除指定会话' },
+  { method: 'POST', prefix: '/api/workspaces/', reason: '前端在工作区内新建或分叉会话' },
+  { method: 'POST', prefix: '/api/workspaces', reason: '前端新建受控工作区' },
+  { method: 'GET', prefix: '/api/workspaces/', reason: '前端浏览工作区相对文件清单' },
   { method: 'PATCH', prefix: '/api/auth/preferences', reason: '前端保存界面或引导偏好' },
   { method: 'GET', prefix: '/api/auth/preferences', reason: '前端加载界面与引导偏好' },
   { method: 'GET', prefix: '/api/settings', reason: '前端打开系统设置页' },
@@ -62,6 +66,7 @@ export function 是否静默轮询请求(input) {
   if (input.pathname.startsWith('/assets/')) return true;
   if (input.pathname.startsWith('/api/logs/payload/')) return true;
   if (input.pathname.startsWith('/api/bots/') && input.pathname.endsWith('/messages')) return true;
+  if (input.pathname.startsWith('/api/workspaces/') && input.pathname.endsWith('/sessions/map')) return true;
   if (input.pathname.startsWith('/api/sessions/') && input.pathname.endsWith('/log')) return true;
   if (input.pathname.startsWith('/api/sessions/') && !input.pathname.endsWith('/events')) return true;
 

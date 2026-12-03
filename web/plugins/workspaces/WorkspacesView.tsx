@@ -34,11 +34,13 @@ export function WorkspacesView(props: WorkspacesViewProps): react.JSX.Element {
   const [rootModel, setRootModel] = react.useState<string>('');
   const [submittingRoot, setSubmittingRoot] = react.useState<boolean>(false);
   const [rootError, setRootError] = react.useState<string>('');
+  const rootSubmitLockRef = react.useRef<boolean>(false);
 
   const bots = botStoreMod.useBotStore((state) => state.bots);
   const models = botStoreMod.useBotStore((state) => state.models);
   const workspaces = workspaceStoreMod.useWorkspaceStore((state) => state.workspaces);
   const selectedWorkspaceId = workspaceStoreMod.useWorkspaceStore((state) => state.selectedWorkspaceId);
+  const mapSnapshot = workspaceStoreMod.useWorkspaceStore((state) => state.mapSnapshot);
   const loadingMap = workspaceStoreMod.useWorkspaceStore((state) => state.loadingMap);
   const loadWorkspaces = workspaceStoreMod.useWorkspaceStore((state) => state.loadWorkspaces);
   const loadWorkspaceMap = workspaceStoreMod.useWorkspaceStore((state) => state.loadWorkspaceMap);
@@ -58,6 +60,9 @@ export function WorkspacesView(props: WorkspacesViewProps): react.JSX.Element {
     wsRelPath = selectedWs.rootRelPath;
     defaultBotId = selectedWs.defaultBotId;
     runningCount = selectedWs.runningCount;
+  }
+  if (mapSnapshot !== undefined && mapSnapshot.workspaceId === selectedWorkspaceId) {
+    runningCount = mapSnapshot.nodes.filter((n) => n.state === 'running').length;
   }
 
   const botOptions = react.useMemo(() => {
@@ -89,13 +94,15 @@ export function WorkspacesView(props: WorkspacesViewProps): react.JSX.Element {
 
   const handleSubmitNewRoot = async (): Promise<void> => {
     const cleanText = rootText.trim();
-    if (cleanText.length === 0 || selectedWorkspaceId.length === 0 || submittingRoot) {
+    if (cleanText.length === 0 || selectedWorkspaceId.length === 0) {
       if (cleanText.length === 0) {
         setRootError('请输入首条任务或对话指令');
       }
       return;
     }
+    if (rootSubmitLockRef.current || submittingRoot) return;
 
+    rootSubmitLockRef.current = true;
     setSubmittingRoot(true);
     setRootError('');
     try {
@@ -111,6 +118,7 @@ export function WorkspacesView(props: WorkspacesViewProps): react.JSX.Element {
     } catch (err: unknown) {
       setRootError(wsHelper.readWorkspaceErrorText({ err }));
     } finally {
+      rootSubmitLockRef.current = false;
       setSubmittingRoot(false);
     }
   };
@@ -210,7 +218,14 @@ export function WorkspacesView(props: WorkspacesViewProps): react.JSX.Element {
       <antd.Modal
         title={`在工作区「${wsTitle}」新建根会话`}
         open={newRootOpen}
-        onCancel={() => setNewRootOpen(false)}
+        closable={!submittingRoot}
+        maskClosable={!submittingRoot}
+        cancelButtonProps={{ disabled: submittingRoot }}
+        onCancel={() => {
+          if (!submittingRoot) {
+            setNewRootOpen(false);
+          }
+        }}
         onOk={() => void handleSubmitNewRoot()}
         confirmLoading={submittingRoot}
         okText="创建并运行"
@@ -221,6 +236,7 @@ export function WorkspacesView(props: WorkspacesViewProps): react.JSX.Element {
           <div className="jb-ws-modal-field">
             <label className="jb-ws-modal-label">会话类型</label>
             <antd.Segmented
+              disabled={submittingRoot}
               value={rootKind}
               options={[
                 { label: '前台对话主干 (front)', value: 'front' },
@@ -236,6 +252,7 @@ export function WorkspacesView(props: WorkspacesViewProps): react.JSX.Element {
           <div className="jb-ws-modal-field">
             <label className="jb-ws-modal-label">执行机器人</label>
             <antd.Select
+              disabled={submittingRoot}
               value={selectedRootBot}
               placeholder="选择执行 Bot"
               options={botOptions}
@@ -249,6 +266,7 @@ export function WorkspacesView(props: WorkspacesViewProps): react.JSX.Element {
           <div className="jb-ws-modal-field">
             <label className="jb-ws-modal-label">指定模型（可选）</label>
             <antd.Select
+              disabled={submittingRoot}
               showSearch={{ optionFilterProp: 'label' }}
               value={rootModel}
               options={modelOptions}
@@ -262,6 +280,7 @@ export function WorkspacesView(props: WorkspacesViewProps): react.JSX.Element {
           <div className="jb-ws-modal-field">
             <label className="jb-ws-modal-label">首条任务指令（必填）</label>
             <antd.Input.TextArea
+              disabled={submittingRoot}
               autoSize={{ minRows: 3, maxRows: 6 }}
               placeholder="输入将在该工作区执行的指令，创建后可在树上任意节点继续分叉…"
               value={rootText}

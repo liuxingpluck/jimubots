@@ -70,6 +70,9 @@ const WS_MAP_POSITIONS_KEY = 'jimubots.workspace-map.positions.v1';
 /** localStorage 记录上次选中工作区 ID 的键名。 */
 const SELECTED_WORKSPACE_KEY = 'jimubots.web.selectedWorkspace';
 
+/** 防止原型污染的保留键名集合。 */
+const RESERVED_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /**
  * 提取未知异常的可读中文或字符串描述。
  * @param input 异常对象。
@@ -130,11 +133,17 @@ export function loadWorkspacePositionsFromStorage(): Readonly<
 
     const out: Record<string, Record<string, mapTypes.MapPosition>> = {};
     for (const [wsId, wsMap] of Object.entries(parsed as Record<string, unknown>)) {
+      if (RESERVED_PROTO_KEYS.has(wsId)) {
+        continue;
+      }
       if (typeof wsMap !== 'object' || wsMap === null || Array.isArray(wsMap)) {
         continue;
       }
       const cleanWs: Record<string, mapTypes.MapPosition> = {};
       for (const [sid, rawPos] of Object.entries(wsMap as Record<string, unknown>)) {
+        if (RESERVED_PROTO_KEYS.has(sid)) {
+          continue;
+        }
         if (typeof rawPos !== 'object' || rawPos === null || Array.isArray(rawPos)) {
           continue;
         }

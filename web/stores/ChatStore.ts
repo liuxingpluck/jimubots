@@ -64,6 +64,9 @@ export interface ChatStoreState {
   readonly disposeStream: () => void;                                       /** 卸载并关闭全部活跃 SSE 流连接 */
 }
 
+/** 全局连续聊天流请求序号，防止快慢并发响应乱序覆盖。 */
+let botMessagesRequestSeq = 0;
+
 /** 全局连续聊天流与并发日志 Store 实例。 */
 export const useChatStore = zustand.create<ChatStoreState>(
   storeMiddleware.withStateLogging<ChatStoreState>({
@@ -88,6 +91,7 @@ export const useChatStore = zustand.create<ChatStoreState>(
       /** 切换机器人前清理旧 SSE 流并重置加载视图。 */
       clearForBotSwitch(input): void {
         const cleanBotId = input.botId.trim();
+        botMessagesRequestSeq += 1;
         dispatchHelper.bumpViewEpoch();
         streamHelper.closeAllStreams();
         storeMiddleware.runWithStateMeta({
@@ -116,6 +120,8 @@ export const useChatStore = zustand.create<ChatStoreState>(
         const isSwitchingBot = get().activeBotId !== cleanBotId;
         if (!isSwitchingBot && silent && get().pendingDispatches > 0) return;
 
+        botMessagesRequestSeq += 1;
+        const mySeq = botMessagesRequestSeq;
         if (isSwitchingBot) {
           dispatchHelper.bumpViewEpoch();
           streamHelper.closeAllStreams();
@@ -150,6 +156,8 @@ export const useChatStore = zustand.create<ChatStoreState>(
             limit: input.limit,
             silent,
           });
+          if (mySeq !== botMessagesRequestSeq) return;
+
           const selectedBotId = botStoreMod.useBotStore.getState().selectedBotId;
           if (selectedBotId.length > 0 && selectedBotId !== cleanBotId) return;
 
@@ -192,6 +200,8 @@ export const useChatStore = zustand.create<ChatStoreState>(
             });
           }
         } catch (err: unknown) {
+          if (mySeq !== botMessagesRequestSeq) return;
+
           const selectedBotId = botStoreMod.useBotStore.getState().selectedBotId;
           if (selectedBotId.length > 0 && selectedBotId !== cleanBotId) return;
 

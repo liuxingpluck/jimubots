@@ -108,7 +108,11 @@ async function 执行创建工作会话(params) {
   try {
     const botId = 读取扩展文本({ session: current, key: 'botId', fallback: 'default' });
     const botName = 读取扩展文本({ session: current, key: 'botName', fallback: botId });
-    const workspace = 读取扩展文本({ session: current, key: 'workspace', fallback: 'default' });
+    const workspace = 读取扩展文本({
+      session: current,
+      key: 'workspaceId',
+      fallback: 读取扩展文本({ session: current, key: 'workspace', fallback: 'default' }),
+    });
     const channel = 读取扩展文本({ session: current, key: 'channel', fallback: 'app' });
 
     /** @type {Record<string, unknown>} */
@@ -116,6 +120,7 @@ async function 执行创建工作会话(params) {
       botId,
       botName,
       workspace,
+      workspaceId: workspace,
       channel,
       forkFromSessionId: parentId,
       maxSteps: workSessionGuard.WORK_SESSION_MAX_STEPS,

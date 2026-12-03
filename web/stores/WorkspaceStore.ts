@@ -12,11 +12,20 @@ import * as wsHelper from './WorkspaceStoreHelper.ts';
 /** 导出工作区状态切片类型供视图复用。 */
 export type WorkspaceStoreState = wsHelper.WorkspaceStoreState;
 
+/** 递增工作区列表请求序号，丢弃慢响应覆盖。 */
+let wsListRequestSeq = 0;
+
 /** 递增工作区地图请求序号，丢弃切换工作区后的乱序旧响应。 */
 let wsMapRequestSeq = 0;
 
-/** 按工作区统计在途地图请求数，实现静默轮询去重。 */
-const inFlightMapByWs = new Map<string, number>();
+/** 最新一次非静默工作区地图请求序号，确保 loadingMap 不被后台请求锁死。 */
+let latestNonSilentMapSeq = 0;
+
+/** 递增工作区文件请求序号，防止快速点击目录乱序覆写。 */
+let wsFilesRequestSeq = 0;
+
+/** 按工作区统计在途地图请求承诺与序号，实现同工作区单飞去重。 */
+const inFlightMapPromiseByWs = new Map<string, { readonly seq: number; readonly promise: Promise<void> }>();
 
 /** 全局工作区 Zustand 5 Store 实例。 */
 export const useWorkspaceStore = zustand.create<WorkspaceStoreState>(
@@ -45,11 +54,15 @@ export const useWorkspaceStore = zustand.create<WorkspaceStoreState>(
 
       async loadWorkspaces(input): Promise<string> {
         const silent = input !== undefined && input.silent === true;
+        wsListRequestSeq += 1;
+        const mySeq = wsListRequestSeq;
         if (!silent) {
           set({ loadingWorkspaces: true, workspaceError: '' });
         }
         try {
           const list = await apiClient.fetchWorkspaces({ silent });
+          if (mySeq !== wsListRequestSeq) return get().selectedWorkspaceId;
+
           const cur = get().selectedWorkspaceId;
           let resolvedId = '';
           if (cur.length > 0 && list.some((w) => w.id === cur)) {
@@ -64,6 +77,8 @@ export const useWorkspaceStore = zustand.create<WorkspaceStoreState>(
           set({ workspaces: list, selectedWorkspaceId: resolvedId, loadingWorkspaces: false, workspaceError: '' });
           return resolvedId;
         } catch (err: unknown) {
+          if (mySeq !== wsListRequestSeq) return get().selectedWorkspaceId;
+
           set({ loadingWorkspaces: false, workspaceError: wsHelper.readWorkspaceErrorText({ err }) });
           return get().selectedWorkspaceId;
         }
@@ -74,12 +89,21 @@ export const useWorkspaceStore = zustand.create<WorkspaceStoreState>(
         if (cleanId.length === 0 || cleanId === get().selectedWorkspaceId) return;
 
         wsHelper.persistSavedWorkspaceId({ workspaceId: cleanId });
+        wsMapRequestSeq += 1;
+        wsFilesRequestSeq += 1;
+        inFlightMapPromiseByWs.clear();
         set({
           selectedWorkspaceId: cleanId,
           selectedNodeId: '',
           mapSnapshot: undefined,
+          loadingMap: false,
+          mapError: '',
+          stateFilter: 'all',
+          searchKeyword: '',
           filesPath: '.',
           filesEntries: [],
+          filesTruncated: false,
+          loadingFiles: false,
           filesError: '',
         });
         webBusMod.webBus.emit({
@@ -101,53 +125,78 @@ export const useWorkspaceStore = zustand.create<WorkspaceStoreState>(
         const cleanId = input.workspaceId.trim();
         if (cleanId.length === 0) return;
 
+        const curSelectedBefore = get().selectedWorkspaceId;
+        if (curSelectedBefore.length > 0 && curSelectedBefore !== cleanId) return;
+
         const silent = input.silent === true;
         if (silent && typeof document !== 'undefined' && document.hidden) return;
 
-        const existingCount = inFlightMapByWs.get(cleanId);
-        if (silent && existingCount !== undefined && existingCount > 0) return;
+        const existingFlight = inFlightMapPromiseByWs.get(cleanId);
+        if (existingFlight !== undefined) return existingFlight.promise;
 
         wsMapRequestSeq += 1;
         const mySeq = wsMapRequestSeq;
-        let nextCount = 1;
-        if (existingCount !== undefined) {
-          nextCount = existingCount + 1;
-        }
-        inFlightMapByWs.set(cleanId, nextCount);
         if (!silent) {
+          latestNonSilentMapSeq = mySeq;
           set({ loadingMap: true, mapError: '' });
         }
-        try {
-          const data = await apiClient.fetchWorkspaceSessionMap({ workspaceId: cleanId, limit: 200, silent });
-          if (mySeq !== wsMapRequestSeq) return;
 
-          if (get().selectedWorkspaceId.length > 0 && get().selectedWorkspaceId !== cleanId) {
-            set({ loadingMap: false });
-            return;
+        const flightTask = (async (): Promise<void> => {
+          try {
+            const data = await apiClient.fetchWorkspaceSessionMap({ workspaceId: cleanId, limit: 200, silent });
+            const curSelectedAfter = get().selectedWorkspaceId;
+            if (curSelectedAfter.length > 0 && curSelectedAfter !== cleanId) {
+              if (mySeq === latestNonSilentMapSeq) {
+                set({ loadingMap: false });
+              }
+              return;
+            }
+            if (mySeq !== wsMapRequestSeq) {
+              if (mySeq === latestNonSilentMapSeq) {
+                set({ loadingMap: false });
+              }
+              return;
+            }
+            set({ mapSnapshot: data, loadingMap: false, mapError: '' });
+          } catch (err: unknown) {
+            const curSelectedAfter = get().selectedWorkspaceId;
+            if (curSelectedAfter.length > 0 && curSelectedAfter !== cleanId) {
+              if (mySeq === latestNonSilentMapSeq) {
+                set({ loadingMap: false });
+              }
+              return;
+            }
+            if (mySeq !== wsMapRequestSeq) {
+              if (mySeq === latestNonSilentMapSeq) {
+                set({ loadingMap: false });
+              }
+              return;
+            }
+            set({ loadingMap: false, mapError: wsHelper.readWorkspaceErrorText({ err }) });
+          } finally {
+            const curFlight = inFlightMapPromiseByWs.get(cleanId);
+            if (curFlight !== undefined && curFlight.seq === mySeq) {
+              inFlightMapPromiseByWs.delete(cleanId);
+            }
           }
-          set({ mapSnapshot: data, loadingMap: false, mapError: '' });
-        } catch (err: unknown) {
-          if (mySeq !== wsMapRequestSeq) return;
+        })();
 
-          set({ loadingMap: false, mapError: wsHelper.readWorkspaceErrorText({ err }) });
-        } finally {
-          const curCount = inFlightMapByWs.get(cleanId);
-          if (curCount !== undefined && curCount > 1) {
-            inFlightMapByWs.set(cleanId, curCount - 1);
-          }
-          if (curCount === undefined || curCount <= 1) {
-            inFlightMapByWs.delete(cleanId);
-          }
-        }
+        inFlightMapPromiseByWs.set(cleanId, { seq: mySeq, promise: flightTask });
+        return flightTask;
       },
 
       async startOrForkSession(input): Promise<types.WorkspaceSessionStartResult> {
         const started = await apiClient.startOrForkWorkspaceSession(input);
-        set({ selectedNodeId: started.sessionId });
-        await Promise.all([
-          get().loadWorkspaces({ silent: true }),
-          get().loadWorkspaceMap({ workspaceId: input.workspaceId, silent: true }),
-        ]);
+        const targetWs = input.workspaceId.trim();
+        if (get().selectedWorkspaceId === targetWs) {
+          set({ selectedNodeId: started.sessionId });
+          await Promise.all([
+            get().loadWorkspaces({ silent: true }),
+            get().loadWorkspaceMap({ workspaceId: targetWs, silent: true }),
+          ]);
+          return started;
+        }
+        await get().loadWorkspaces({ silent: true });
         return started;
       },
 
@@ -167,6 +216,11 @@ export const useWorkspaceStore = zustand.create<WorkspaceStoreState>(
         const cleanId = input.workspaceId.trim();
         if (cleanId.length === 0) return;
 
+        const curSelectedBefore = get().selectedWorkspaceId;
+        if (curSelectedBefore.length > 0 && curSelectedBefore !== cleanId) return;
+
+        wsFilesRequestSeq += 1;
+        const mySeq = wsFilesRequestSeq;
         set({ loadingFiles: true, filesError: '' });
         try {
           const res = await apiClient.fetchWorkspaceFiles({
@@ -174,8 +228,10 @@ export const useWorkspaceStore = zustand.create<WorkspaceStoreState>(
             subPath: input.subPath,
             silent: input.silent,
           });
-          if (get().selectedWorkspaceId !== cleanId) {
-            set({ loadingFiles: false });
+          if (mySeq !== wsFilesRequestSeq || get().selectedWorkspaceId !== cleanId) {
+            if (mySeq === wsFilesRequestSeq) {
+              set({ loadingFiles: false });
+            }
             return;
           }
           set({
@@ -186,6 +242,8 @@ export const useWorkspaceStore = zustand.create<WorkspaceStoreState>(
             filesError: '',
           });
         } catch (err: unknown) {
+          if (mySeq !== wsFilesRequestSeq || get().selectedWorkspaceId !== cleanId) return;
+
           set({ loadingFiles: false, filesError: wsHelper.readWorkspaceErrorText({ err }) });
         }
       },

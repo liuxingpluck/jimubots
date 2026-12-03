@@ -31,7 +31,20 @@ function 读取可选隔离域(input) {
 }
 
 /**
- * 查询同机器人运行中会话：经 bus 调 sessions.listRunning，自动排除当前会话。
+ * 读取会话生效工作区编号（优先 workspaceId，其次 workspace，缺省返回空串）。
+ * 建议英文：readSessionWorkspaceId
+ * @param {import('../../Types.ts').SessionInstance} session 目标会话实例。
+ * @returns {string} 工作区编号或空串。
+ */
+function 读取会话工作区标识(session) {
+  const wsId = 读取可选隔离域({ session, key: 'workspaceId' });
+  if (wsId.length > 0) return wsId;
+
+  return 读取可选隔离域({ session, key: 'workspace' });
+}
+
+/**
+ * 查询同机器人运行中会话：经 bus 调 sessions.listRunning，严格隔离同 Bot、同隔离域与同工作区，自动排除当前会话。
  * 建议英文：queryRunningSessions
  * @param {{
  *   readonly bus: import('../../Bus.ts').Bus,
@@ -46,13 +59,15 @@ export function 查询同机器人运行中会话(input) {
   if (typeof rawScope === 'string') {
     scopeKey = rawScope;
   }
-  return input.bus.callFn({
+  const currentWsId = 读取会话工作区标识(input.session);
+  const running = input.bus.callFn({
     from: 'bots',
     plugin: 'sessions',
     fn: 'listRunning',
-    args: [{ botId, excludeId: input.session.row.id, scopeKey }],
-    reason: '查询同机器人且同隔离域下除当前会话外仍在运行的会话',
+    args: [{ botId, excludeId: input.session.row.id, scopeKey, workspaceId: currentWsId }],
+    reason: '查询同机器人、同隔离域且同工作区下除当前会话外仍在运行的会话',
   });
+  return running.filter((item) => 读取会话工作区标识(item) === currentWsId);
 }
 
 /**
@@ -243,6 +258,11 @@ function 执行追加到会话(params) {
   const targetScope = 读取可选隔离域({ session: target, key: 'scopeKey' });
   if (currentScope !== targetScope) {
     throw new Error(`隔离域越权：禁止跨隔离域向会话 ${targetId} 追加消息`);
+  }
+  const currentWs = 读取会话工作区标识(current);
+  const targetWs = 读取会话工作区标识(target);
+  if (currentWs !== targetWs) {
+    throw new Error(`工作区越权：禁止跨工作区向会话 ${targetId} 追加消息`);
   }
   if (target.row.state === 'archived') {
     throw new Error(`目标会话 ${targetId} 已归档，禁止追加消息`);

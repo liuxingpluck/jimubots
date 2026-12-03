@@ -51,10 +51,9 @@ export function registerWorkspacesPlugin(input: { readonly bus: webBusMod.WebBus
     module: 'workspaces',
     event: 'workspace/selected',
     handlerName: 'onWorkspaceSelected',
-    reason: '切换工作区后自动拉取对应树形会话地图与文件清单',
+    reason: '切换工作区后在文件抽屉开启时同步拉取相对文件清单（地图由画布视图统一驱动）',
     handler: (payload) => {
       const wsStore = workspaceStoreMod.useWorkspaceStore.getState();
-      void wsStore.loadWorkspaceMap({ workspaceId: payload.workspaceId, silent: false });
       if (wsStore.filesDrawerOpen) {
         void wsStore.loadWorkspaceFiles({ workspaceId: payload.workspaceId, subPath: '.' });
       }
@@ -65,18 +64,15 @@ export function registerWorkspacesPlugin(input: { readonly bus: webBusMod.WebBus
     module: 'workspaces',
     event: 'ui/refresh-requested',
     handlerName: 'onGlobalRefresh',
-    reason: '响应顶栏全局刷新重拉工作区列表与活跃地图',
+    reason: '响应顶栏全局刷新重拉工作区列表与已开启文件清单（地图由 refreshTick 驱动）',
     handler: () => {
       if (uiStoreMod.useUiStore.getState().activeNav !== 'workspace') return;
 
       void (async () => {
         const wsStore = workspaceStoreMod.useWorkspaceStore.getState();
         const activeId = await wsStore.loadWorkspaces({ silent: false });
-        if (activeId.length > 0) {
-          await wsStore.loadWorkspaceMap({ workspaceId: activeId, silent: false });
-          if (wsStore.filesDrawerOpen) {
-            await wsStore.loadWorkspaceFiles({ workspaceId: activeId, subPath: wsStore.filesPath, silent: true });
-          }
+        if (activeId.length > 0 && wsStore.filesDrawerOpen) {
+          await wsStore.loadWorkspaceFiles({ workspaceId: activeId, subPath: wsStore.filesPath, silent: true });
         }
       })();
     },

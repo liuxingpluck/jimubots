@@ -60,6 +60,29 @@ export function resolveMemorySessionWorkspaceId(memSession) {
 }
 
 /**
+ * 兼容解析持久化会话行的生效工作区 ID：优先 workspace_id 列，其次 meta_json.workspaceId / workspace，最后回落 workspace 列。
+ * @param {Record<string, unknown>} row SQLite sessions 查询原始行。
+ * @returns {string} 生效工作区编号（未知返回空串）。
+ */
+export function resolveSessionRowWorkspaceId(row) {
+  const directId = recordUtils.readStringField({ record: row, keys: ['workspace_id', 'workspaceId'] });
+  if (directId.length > 0) return directId;
+
+  if (typeof row.meta_json === 'string' && row.meta_json.trim().length > 0) {
+    try {
+      /** @type {unknown} */
+      const decoded = JSON.parse(row.meta_json);
+      const metaObj = recordUtils.toPlainObject(decoded);
+      const metaWs = recordUtils.readStringField({ record: metaObj, keys: ['workspaceId', 'workspace'] });
+      if (metaWs.length > 0) return metaWs;
+    } catch {
+      // 忽略损坏的 meta_json，继续回落至 workspace 列
+    }
+  }
+  return recordUtils.readStringField({ record: row, keys: ['workspace'] });
+}
+
+/**
  * 分批查询指定会话集合的消息计数、工具调用计数与首末短文本预览（字节受控）。
  * 建议英文：queryMapDbStats
  * @param {{
@@ -242,12 +265,16 @@ export function mergeStoredAndMemorySessions(input) {
         if (mem.row.handledBotIds.length > 0) {
           nextHandled = mem.row.handledBotIds;
         }
+        let nextWorkspaceId = existing.workspaceId;
+        if (memWsId.length > 0) {
+          nextWorkspaceId = memWsId;
+        }
         byId.set(mem.row.id, {
           ...existing,
           originBotId: nextOrigin,
           currentBotId: nextCurrent,
           handledBotIds: nextHandled,
-          workspaceId: memWsId,
+          workspaceId: nextWorkspaceId,
           model: mem.row.model,
           state: mem.row.state,
           steps: mem.row.steps,

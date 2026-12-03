@@ -16,6 +16,7 @@ export interface WorkspaceForkBoxProps {
   readonly sourceSessionId: string;   /** 被分叉的来源会话编号 */
   readonly defaultBotGuess: string;   /** 来自节点优先推断的机器人 ID */
   readonly focusTick: number;         /** 外部聚焦脉冲计数 */
+  readonly isArchived?: boolean;      /** 来源会话是否已归档（归档后禁止分叉） */
 }
 
 /**
@@ -30,9 +31,18 @@ export function WorkspaceForkBox(props: WorkspaceForkBoxProps): react.JSX.Elemen
   const [forkBotId, setForkBotId] = react.useState<string>('');
   const [submitting, setSubmitting] = react.useState<boolean>(false);
   const forkInputRef = react.useRef<HTMLTextAreaElement | null>(null);
+  const submitLockRef = react.useRef<boolean>(false);
+  const mountedRef = react.useRef<boolean>(true);
 
   const bots = botStoreMod.useBotStore((state) => state.bots);
   const startOrForkSession = workspaceStoreMod.useWorkspaceStore((state) => state.startOrForkSession);
+
+  react.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   react.useEffect(() => {
     let preferred = props.defaultBotGuess.trim();
@@ -55,10 +65,14 @@ export function WorkspaceForkBox(props: WorkspaceForkBoxProps): react.JSX.Elemen
     return bots.map((item) => ({ value: item.id, label: `${item.name} (${item.id})` }));
   }, [bots]);
 
+  const archivedDisabled = props.isArchived === true;
+
   const handleSubmitFork = async (): Promise<void> => {
     const cleanText = forkDraft.trim();
-    if (cleanText.length === 0 || submitting || props.workspaceId.length === 0) return;
+    if (archivedDisabled || cleanText.length === 0 || props.workspaceId.length === 0) return;
+    if (submitLockRef.current || submitting) return;
 
+    submitLockRef.current = true;
     setSubmitting(true);
     try {
       const started = await startOrForkSession({
@@ -68,20 +82,30 @@ export function WorkspaceForkBox(props: WorkspaceForkBoxProps): react.JSX.Elemen
         botId: forkBotId,
         forkFromSessionId: props.sourceSessionId,
       });
-      setForkDraft('');
+      if (mountedRef.current) {
+        setForkDraft('');
+      }
       const suffix = props.sourceSessionId.slice(-4);
       const nextSuffix = started.sessionId.slice(-4);
       void antdMsg.success(`已从节点 #${suffix} 分叉 ${forkKind} 会话 #${nextSuffix}`);
     } catch (err: unknown) {
       void antdMsg.error(`分叉失败：${wsHelper.readWorkspaceErrorText({ err })}`);
     } finally {
-      setSubmitting(false);
+      submitLockRef.current = false;
+      if (mountedRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
   let selectedBotVal: string | undefined;
   if (forkBotId.length > 0) {
     selectedBotVal = forkBotId;
+  }
+
+  let placeholderText = '输入分叉指令，立即在此工作区节点上长出新分支…';
+  if (archivedDisabled) {
+    placeholderText = '已归档会话处于冻结状态，禁止继续分叉';
   }
 
   return (
@@ -93,6 +117,7 @@ export function WorkspaceForkBox(props: WorkspaceForkBoxProps): react.JSX.Elemen
       <div className="jb-ws-fork-controls">
         <antd.Segmented
           size="small"
+          disabled={submitting || archivedDisabled}
           value={forkKind}
           options={[
             { label: '后台 work', value: 'work' },
@@ -106,6 +131,7 @@ export function WorkspaceForkBox(props: WorkspaceForkBoxProps): react.JSX.Elemen
         />
         <antd.Select
           size="small"
+          disabled={submitting || archivedDisabled}
           className="jb-ws-fork-controls__bot"
           placeholder="选择执行 Bot"
           value={selectedBotVal}
@@ -125,9 +151,10 @@ export function WorkspaceForkBox(props: WorkspaceForkBoxProps): react.JSX.Elemen
           }
           forkInputRef.current = textEl;
         }}
+        disabled={submitting || archivedDisabled}
         value={forkDraft}
         autoSize={{ minRows: 2, maxRows: 4 }}
-        placeholder="输入分叉指令，立即在此工作区节点上长出新分支…"
+        placeholder={placeholderText}
         onChange={(ev) => setForkDraft(ev.target.value)}
         onKeyDown={(ev) => {
           if (ev.key === 'Enter' && !ev.shiftKey && !ev.nativeEvent.isComposing) {
@@ -142,7 +169,7 @@ export function WorkspaceForkBox(props: WorkspaceForkBoxProps): react.JSX.Elemen
           size="small"
           icon={<antdIcons.ForkOutlined />}
           loading={submitting}
-          disabled={forkDraft.trim().length === 0 || props.workspaceId.length === 0}
+          disabled={archivedDisabled || forkDraft.trim().length === 0 || props.workspaceId.length === 0}
           onClick={() => void handleSubmitFork()}
         >
           立即分叉

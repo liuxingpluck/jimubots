@@ -211,9 +211,14 @@ export function SessionLogDrawer(): react.JSX.Element {
             icon={<antdIcons.CopyOutlined />}
             disabled={logLines.length === 0}
             onClick={() => {
-              void navigator.clipboard.writeText(logLines.join('\n')).then(() => {
-                void antdMsg.success('已复制完整会话轨迹日志');
-              });
+              void navigator.clipboard.writeText(logLines.join('\n')).then(
+                () => {
+                  void antdMsg.success('已复制完整会话轨迹日志');
+                },
+                () => {
+                  void antdMsg.error('复制失败，当前环境不支持剪贴板写入');
+                },
+              );
             }}
           >
             复制

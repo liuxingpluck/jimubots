@@ -11,7 +11,7 @@ import * as workspaceSessionOps from './WorkspaceSessionOps.js';
 
 /** Cordis 多工作区服务。 */
 export class Workspaces extends cordis.Service {
-  static inject = ['resources', 'sessions', 'store'];  /** 依赖资源、会话与存储底座服务 */
+  static inject = ['resources', 'sessions', 'store', 'sessionStore'];  /** 依赖资源、会话、存储底座与持久化服务 */
 
   /**
    * 模块自声明能力清单：暴露全部多工作区查询、安全创建、文件列举与会话分叉方法白名单。
@@ -21,7 +21,7 @@ export class Workspaces extends cordis.Service {
     name: 'workspaces',                                                                    /** 模块唯一名称 */
     serviceKey: 'workspaces',                                                              /** 挂载到 Cordis 的服务键名 */
     summary: '管理受控多工作区登记、安全文件清单、工作区内多级树形分叉会话与地图快照',
-    inject: ['resources', 'sessions', 'store'],                                            /** 前置依赖服务 */
+    inject: ['resources', 'sessions', 'store', 'sessionStore'],                            /** 前置依赖服务 */
     emits: [],                                                                             /** Phase 1 暂不发新事件 */
     listens: [],                                                                           /** 不监听外部事件 */
     exports: [

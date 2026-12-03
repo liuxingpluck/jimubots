@@ -533,13 +533,28 @@ export function 注册会话与对话路由(deps) {
       cleanForkId = trimmedForkId;
     }
 
-    const outcome = await chatSubmit.提交连发对话({
-      bus,
-      text: messageText,
-      forkFromSessionId: cleanForkId,
-      botId: readOptionalBotId(body),
-      model: readOptionalString({ body, key: 'model' }),
-    });
+    /** @type {import('../../Types.ts').MergeOutcome} */
+    let outcome;
+    try {
+      outcome = await chatSubmit.提交连发对话({
+        bus,
+        text: messageText,
+        forkFromSessionId: cleanForkId,
+        botId: readOptionalBotId(body),
+        model: readOptionalString({ body, key: 'model' }),
+      });
+    } catch (err) {
+      let errStatus = 400;
+      if (typeof err === 'object' && err !== null) {
+        /** @type {unknown} */
+        const rawStatus = Reflect.get(err, 'statusCode');
+        if (typeof rawStatus === 'number' && rawStatus >= 400 && rawStatus < 600) {
+          errStatus = rawStatus;
+        }
+      }
+      await reply.code(errStatus).send({ ok: false, error: recordUtils.getErrorMessage(err) });
+      return;
+    }
     if (!chatSubmit.是否批次尾条({ outcome })) {
       await reply.code(202).send(chatSubmit.构造已并入回执({ outcome }));
       return;

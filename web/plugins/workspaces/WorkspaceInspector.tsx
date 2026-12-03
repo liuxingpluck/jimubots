@@ -38,6 +38,7 @@ export function WorkspaceInspector(props: WorkspaceInspectorProps): react.JSX.El
   const { message: antdMsg } = antd.App.useApp();
   const [detail, setDetail] = react.useState<types.SessionDetail | undefined>(undefined);
   const [loadingDetail, setLoadingDetail] = react.useState<boolean>(false);
+  const prevSelectedIdRef = react.useRef<string>('');
 
   const node = props.node;
   let selectedId = '';
@@ -52,12 +53,20 @@ export function WorkspaceInspector(props: WorkspaceInspectorProps): react.JSX.El
   }
 
   react.useEffect(() => {
-    if (selectedId.length === 0) {
+    const nodeChanged = prevSelectedIdRef.current !== selectedId;
+    prevSelectedIdRef.current = selectedId;
+    if (nodeChanged) {
       setDetail(undefined);
+    }
+    if (selectedId.length === 0) {
+      setLoadingDetail(false);
       return undefined;
     }
+
     let cancelled = false;
-    setLoadingDetail(true);
+    if (nodeChanged) {
+      setLoadingDetail(true);
+    }
     void apiClient.fetchSessionDetail({ sessionId: selectedId, silent: true }).then(
       (loaded) => {
         if (!cancelled) {
@@ -119,9 +128,14 @@ export function WorkspaceInspector(props: WorkspaceInspectorProps): react.JSX.El
               className="jb-mono-chip jb-mono-chip--btn"
               title="复制完整 20 位会话编号"
               onClick={() => {
-                void navigator.clipboard.writeText(node.id).then(() => {
-                  void antdMsg.success('已复制 20 位会话 ID');
-                });
+                void navigator.clipboard.writeText(node.id).then(
+                  () => {
+                    void antdMsg.success('已复制 20 位会话 ID');
+                  },
+                  () => {
+                    void antdMsg.error('复制失败，当前环境不支持剪贴板写入');
+                  },
+                );
               }}
             >
               <span>{node.id}</span>
@@ -208,11 +222,13 @@ export function WorkspaceInspector(props: WorkspaceInspectorProps): react.JSX.El
       </div>
 
       <forkBox.WorkspaceForkBox
+        key={`${props.workspaceId}:${node.id}`}
         workspaceId={props.workspaceId}
         defaultBotId={props.defaultBotId}
         sourceSessionId={node.id}
         defaultBotGuess={defaultBotGuess}
         focusTick={props.focusForkTick}
+        isArchived={node.state === 'archived'}
       />
     </aside>
   );

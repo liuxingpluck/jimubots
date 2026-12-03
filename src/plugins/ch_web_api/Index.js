@@ -108,9 +108,9 @@ export class WebApiChannel extends cordis.Service {
     // 创建无噪声 Fastify 实例并挂载来源校验与日志钩子，按静态资源 -> 系统配置 -> 会话对话顺序注册路由。
     /** @private @readonly @type {import('fastify').FastifyInstance} */
     this.app = fastifyMod.fastify({ logger: false });
-    // 第一道请求钩子：非回环 Host 或跨站 Origin 写请求直接 403，不进入后续日志钩子与业务路由。
+    // 第一道请求钩子：非回环 Host 或跨站/跨端口 Origin 写请求直接 403，不进入后续日志钩子与业务路由。
     this.app.addHook('onRequest', (req, reply, done) => {
-      if (!chatHelpers.是否可信本机请求({ req })) {
+      if (!chatHelpers.是否可信本机请求({ req, serverPort: this.port })) {
         reply.code(403).send({ ok: false, error: 'forbidden_host_or_origin' });
         return;
       }

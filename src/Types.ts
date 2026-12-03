@@ -365,6 +365,7 @@ export interface SessionStoreApi {
   getSessionDetail(query: SessionDetailQuery): Promise<StoredSessionDetail | undefined>;    /** 读取会话详情：读取详情与轨迹 */
   getSessionMessages(query: SessionMessagesQuery): Promise<SessionMessage[]>;               /** 读取会话消息：按序读取消息 */
   listBotMessages(query: BotMessagesQuery): Promise<BotChatMessage[]>;                      /** 查询机器人聊天流：返回连续聊天记录 */
+  flushSnapshot(): Promise<void>;                                                           /** 等待当前写入批次快照落盘完成 */
 }
 
 /** HTTP 渠道插件（ch_web_api）对外暴露的服务接口。 */
@@ -469,6 +470,7 @@ export interface ToolsApi {
 export interface SessionsApi {
   create(options?: CreateSessionOptions): SessionInstance;       /** 创建或复用内存会话实例 */
   get(sessionId: string): SessionInstance | undefined;           /** 按会话 ID 获取会话实例 */
+  peek(sessionId: string): SessionInstance | undefined;          /** 只读查看会话实例（不刷新 LRU 缓存顺序） */
   list(): SessionRow[];                                          /** 列出全部会话状态行快照 */
   listRunning(query: RunningSessionQuery): SessionInstance[];    /** 列出同机器人运行中会话 */
   getLogPath(sessionId: string): string;                         /** 查询指定会话的切片日志绝对路径 */

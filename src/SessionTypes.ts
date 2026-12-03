@@ -93,7 +93,8 @@ export interface SessionExtraDataInput {
 
 /** 切换会话当前处理机器人入参。 */
 export interface SwitchCurrentBotInput {
-  readonly botId: string;    /** 目标当前处理机器人 ID */
+  readonly botId: string;       /** 目标当前处理机器人 ID */
+  readonly botName?: string;    /** 可选目标机器人展示名称 */
 }
 
 /** 单场会话对外暴露的运行接口契约。 */
@@ -114,9 +115,10 @@ export interface SessionInstance {
 
 /** 同机器人运行中会话查询条件。 */
 export interface RunningSessionQuery {
-  readonly botId: string;        /** 机器人 ID */
-  readonly excludeId: string;    /** 需排除的会话 ID（通常为当前会话） */
-  readonly scopeKey?: string;    /** 可选隔离域键（如渠道+发言人，防多租户/群访客串看或停他人会话） */
+  readonly botId: string;           /** 机器人 ID */
+  readonly excludeId: string;       /** 需排除的会话 ID（通常为当前会话） */
+  readonly scopeKey?: string;       /** 可选隔离域键（如渠道+发言人，防多租户/群访客串看或停他人会话） */
+  readonly workspaceId?: string;    /** 可选工作区 ID（非空时仅返回同工作区运行中会话） */
 }
 
 /** 连发合并派发后真正开跑的单轮会话句柄。 */

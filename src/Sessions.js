@@ -112,8 +112,8 @@ export class Session {
   }
 
   /**
-   * 切换当前正在处理的机器人 ID，并去重保序追加进 handledBotIds，变更时广播持久化。
-   * @param {import('./Types.ts').SwitchCurrentBotInput} input 目标处理机器人 ID。
+   * 切换当前正在处理的机器人 ID，同步更新展示名称并去重保序追加进 handledBotIds，变更时广播持久化。
+   * @param {import('./Types.ts').SwitchCurrentBotInput} input 目标处理机器人 ID 与可选展示名称。
    */
   switchCurrentBot(input) {
     if (this.row.state === 'archived') {
@@ -129,7 +129,30 @@ export class Session {
     if (this.row.originBotId.length === 0) {
       this.row.originBotId = nextBotId;
     }
-    const changed = this.row.currentBotId !== nextBotId;
+
+    let nextBotName = nextBotId;
+    if (typeof input.botName === 'string' && input.botName.trim().length > 0) {
+      nextBotName = input.botName.trim();
+    }
+    if (typeof input.botName !== 'string' || input.botName.trim().length === 0) {
+      try {
+        const picked = this.bus.callFn({
+          from: 'sessions',
+          plugin: 'resources',
+          fn: 'pickBot',
+          args: [nextBotId],
+          reason: '切换当前处理机器人时同步解析最新机器人展示名称',
+        });
+        if (picked !== undefined && picked.name.trim().length > 0) {
+          nextBotName = picked.name.trim();
+        }
+      } catch {
+        // 独立测试场景未挂载 resources 时回退使用 botId 作为展示名称
+      }
+    }
+
+    const prevBotName = this.row.meta.botName;
+    const changed = this.row.currentBotId !== nextBotId || prevBotName !== nextBotName;
     this.row.currentBotId = nextBotId;
     if (!this.row.handledBotIds.includes(nextBotId)) {
       this.row.handledBotIds.push(nextBotId);
@@ -138,6 +161,7 @@ export class Session {
     this.row.meta.currentBotId = this.row.currentBotId;
     this.row.meta.handledBotIds = [...this.row.handledBotIds];
     this.row.meta.botId = nextBotId;
+    this.row.meta.botName = nextBotName;
     if (changed) {
       this.bus.runWithSession({
         sessionId: this.row.id,
@@ -410,6 +434,7 @@ export class Sessions extends cordis.Service {
     exports: [
       { name: 'create', kind: 'method', description: '创建或按 ID 复用内存会话实例' },
       { name: 'get', kind: 'method', description: '按会话 ID 获取缓存中的会话实例' },
+      { name: 'peek', kind: 'method', description: '只读查看缓存中的会话实例（不刷新 LRU 顺序）' },
       { name: 'list', kind: 'method', description: '列出内存中全部会话的状态行快照' },
       { name: 'listRunning', kind: 'method', description: '列出运行中会话：按机器人过滤 running 会话（可排除自身）' },
       { name: 'getLogPath', kind: 'method', description: '查询指定会话对应的切片日志绝对路径' },
@@ -493,6 +518,15 @@ export class Sessions extends cordis.Service {
       sessionUtils.刷新缓存顺序({ map: this.sessionRecords, key: sessionId, value: cached });
     }
     return cached;
+  }
+
+  /**
+   * 只读查看缓存中的会话实例（不改写 LRU 缓存顺序，供轮询地图与聚合统计使用）。
+   * @param {string} sessionId 目标会话 ID。
+   * @returns {Session | undefined} 命中的 Session 实例或 undefined。
+   */
+  peek(sessionId) {
+    return this.sessionRecords.get(sessionId);
   }
 
   /**

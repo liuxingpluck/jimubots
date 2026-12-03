@@ -60,9 +60,9 @@ export function 注册会话地图路由(deps) {
       const inst = bus.callFn({
         from: 'ch_web_api',
         plugin: 'sessions',
-        fn: 'get',
+        fn: 'peek',
         args: [rowSnap.id],
-        reason: '提取活跃会话实时消息与运行耗时',
+        reason: '只读提取活跃会话实时消息与运行耗时',
       });
       if (inst !== undefined) {
         memSessions.push(inst);

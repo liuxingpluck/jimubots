@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import * as mainMod from '../Main.js';
 import * as botsProbes from './CheckBotsProbes.js';
 import * as legacyProbe from './CheckWorkspacesLegacyProbe.js';
+import * as secProbes from './CheckWorkspacesSecurityProbes.js';
 import * as recordUtils from './RecordUtils.js';
 
 /** 探针远端鉴权共享令牌。 */
@@ -347,4 +348,5 @@ export async function 检查工作区插件闭环(input) {
     fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
   await legacyProbe.检查老库工作区兼容迁移({ errors: input.errors });
+  await secProbes.检查工作区安全与并发防线({ errors: input.errors, getFastify: input.getFastify });
 }

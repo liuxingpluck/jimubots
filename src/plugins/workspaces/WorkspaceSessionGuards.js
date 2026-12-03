@@ -7,12 +7,13 @@
 import * as recordUtils from '../../utils/RecordUtils.js';
 import * as sessionMapDb from '../../utils/SessionMapDb.js';
 import * as workspaceSchema from './Schema.js';
+import * as helpers from './WorkspaceHelpers.js';
 
 /** 20 位数字会话编号校验正则。 */
 const SESSION_ID20_RE = /^\d{20}$/u;
 
 /**
- * 解析目标机器人与生效模型（优先级：入参 botId → 工作区 defaultBotId → 默认机器人）。
+ * 解析目标机器人与生效模型（优先级：入参 botId → 工作区 defaultBotId → 默认机器人，拒绝未知显式 botId）。
  * @param {{
  *   readonly bus: import('../../Bus.ts').Bus,
  *   readonly workspace: import('../../Types.ts').WorkspaceRecord,
@@ -22,25 +23,51 @@ const SESSION_ID20_RE = /^\d{20}$/u;
  * @returns {{ readonly botId: string, readonly botName: string, readonly model: string }} 机器人与模型摘要。
  */
 export function resolveTargetBotAndModel(input) {
-  let candidateBotId = '';
+  let explicitBotId = '';
   if (typeof input.botId === 'string' && input.botId.trim().length > 0) {
-    candidateBotId = input.botId.trim();
-  }
-  if (candidateBotId.length === 0 && input.workspace.defaultBotId.trim().length > 0) {
-    candidateBotId = input.workspace.defaultBotId.trim();
+    explicitBotId = input.botId.trim();
   }
 
-  let pickArg;
-  if (candidateBotId.length > 0) {
-    pickArg = candidateBotId;
+  let pickedBot;
+  if (explicitBotId.length > 0) {
+    pickedBot = input.bus.callFn({
+      from: 'workspaces',
+      plugin: 'resources',
+      fn: 'pickBot',
+      args: [explicitBotId],
+      reason: '校验显式传入的目标机器人是否存在',
+    });
+    if (pickedBot === undefined) {
+      throw helpers.createWorkspaceError({
+        statusCode: 404,
+        message: `指定的机器人不存在：${explicitBotId}`,
+      });
+    }
   }
-  const pickedBot = input.bus.callFn({
-    from: 'workspaces',
-    plugin: 'resources',
-    fn: 'pickBot',
-    args: [pickArg],
-    reason: '按 入参 -> 工作区默认 -> 默认机器人 解析执行 Bot',
-  });
+
+  if (pickedBot === undefined && input.workspace.defaultBotId.trim().length > 0) {
+    const wsDefaultBot = input.workspace.defaultBotId.trim();
+    pickedBot = input.bus.callFn({
+      from: 'workspaces',
+      plugin: 'resources',
+      fn: 'pickBot',
+      args: [wsDefaultBot],
+      reason: '按工作区默认机器人解析执行 Bot',
+    });
+    if (pickedBot === undefined) {
+      console.warn(`[workspaces] 工作区 ${input.workspace.id} 的 defaultBotId=${wsDefaultBot} 不存在，将回退系统默认 Bot`);
+    }
+  }
+
+  if (pickedBot === undefined) {
+    pickedBot = input.bus.callFn({
+      from: 'workspaces',
+      plugin: 'resources',
+      fn: 'pickBot',
+      args: [undefined],
+      reason: '回退读取系统默认机器人配置',
+    });
+  }
 
   let botId = 'default';
   let botName = '默认助手';
@@ -49,10 +76,6 @@ export function resolveTargetBotAndModel(input) {
     botId = pickedBot.id;
     botName = pickedBot.name;
     activeModel = pickedBot.model;
-  }
-  if (pickedBot === undefined && candidateBotId.length > 0) {
-    botId = candidateBotId;
-    botName = candidateBotId;
   }
   if (typeof input.model === 'string' && input.model.trim().length > 0) {
     activeModel = input.model.trim();
@@ -67,13 +90,13 @@ export function resolveTargetBotAndModel(input) {
     activeModel = recordUtils.readStringField({ record: config.raw, keys: ['default_model', 'defaultModel'] });
   }
   if (activeModel.length === 0) {
-    throw new Error('未指定模型且机器人配置缺少 model 字段');
+    throw helpers.createWorkspaceError({ statusCode: 400, message: '未指定模型且机器人配置缺少 model 字段' });
   }
   return { botId, botName, model: activeModel };
 }
 
 /**
- * 校验分叉来源父会话存在且严格归属于同一工作区（允许任意 front/work 节点继续分叉）。
+ * 校验分叉来源父会话存在、未归档且严格归属于同一工作区（允许任意 front/work 节点继续分叉）。
  * @param {{
  *   readonly bus: import('../../Bus.ts').Bus,
  *   readonly workspaceId: string,
@@ -83,22 +106,28 @@ export function resolveTargetBotAndModel(input) {
 export function assertForkParentInWorkspace(input) {
   const cleanForkId = input.forkFromSessionId.trim();
   if (!SESSION_ID20_RE.test(cleanForkId)) {
-    throw new Error('无效的 forkFromSessionId，必须为 20 位数字');
+    throw helpers.createWorkspaceError({ statusCode: 400, message: '无效的 forkFromSessionId，必须为 20 位数字' });
   }
 
   const memParent = input.bus.callFn({
     from: 'workspaces',
     plugin: 'sessions',
-    fn: 'get',
+    fn: 'peek',
     args: [cleanForkId],
-    reason: '校验分叉来源父会话存在性及所属工作区',
+    reason: '只读校验分叉来源父会话存在性、状态及所属工作区',
   });
   if (memParent !== undefined) {
     const memWsId = sessionMapDb.resolveMemorySessionWorkspaceId(memParent);
     if (memWsId !== input.workspaceId) {
       let actualWs = '未知';
       if (memWsId.length > 0) actualWs = memWsId;
-      throw new Error(`禁止跨工作区分叉会话：父会话属于 ${actualWs}，目标工作区为 ${input.workspaceId}`);
+      throw helpers.createWorkspaceError({
+        statusCode: 409,
+        message: `禁止跨工作区分叉会话：父会话属于 ${actualWs}，目标工作区为 ${input.workspaceId}`,
+      });
+    }
+    if (memParent.row.state === 'archived') {
+      throw helpers.createWorkspaceError({ statusCode: 409, message: `禁止分叉已归档会话：${cleanForkId}` });
     }
     return;
   }
@@ -109,19 +138,26 @@ export function assertForkParentInWorkspace(input) {
     fn: 'queryAll',
     args: [
       {
-        sql: 'SELECT id, workspace, workspace_id, meta_json FROM sessions WHERE id = ? LIMIT 1',
+        sql: 'SELECT id, state, workspace, workspace_id, meta_json FROM sessions WHERE id = ? LIMIT 1',
         params: [cleanForkId],
       },
     ],
-    reason: '从数据库校验离线分叉来源父会话及所属工作区',
+    reason: '从数据库校验离线分叉来源父会话状态及所属工作区',
   });
   if (dbRows.length === 0) {
-    throw new Error(`未找到分叉来源会话：${cleanForkId}`);
+    throw helpers.createWorkspaceError({ statusCode: 404, message: `未找到分叉来源会话：${cleanForkId}` });
   }
   const dbWsId = workspaceSchema.resolveRowWorkspaceId(dbRows[0]);
   if (dbWsId !== input.workspaceId) {
     let actualDbWs = '未知';
     if (dbWsId.length > 0) actualDbWs = dbWsId;
-    throw new Error(`禁止跨工作区分叉会话：父会话属于 ${actualDbWs}，目标工作区为 ${input.workspaceId}`);
+    throw helpers.createWorkspaceError({
+      statusCode: 409,
+      message: `禁止跨工作区分叉会话：父会话属于 ${actualDbWs}，目标工作区为 ${input.workspaceId}`,
+    });
+  }
+  const dbState = recordUtils.readStringField({ record: dbRows[0], keys: ['state'] });
+  if (dbState === 'archived') {
+    throw helpers.createWorkspaceError({ statusCode: 409, message: `禁止分叉已归档会话：${cleanForkId}` });
   }
 }

@@ -5,6 +5,7 @@
  * 供 ch_web_api / ch_feishu / cli 等所有入站渠道通过 bots.receiveMessage 复用。
  */
 import * as recordUtils from '../../utils/RecordUtils.js';
+import * as sessionMapDb from '../../utils/SessionMapDb.js';
 
 /** 20 位数字会话编号校验正则。 */
 const SESSION_ID20_RE = /^\d{20}$/u;
@@ -15,6 +16,7 @@ const RESERVED_META_KEYS = new Set([
   'botId',
   'botName',
   'workspace',
+  'workspaceId',
   'channel',
   'sender',
   'forkFromSessionId',
@@ -118,6 +120,7 @@ function 构造会话元数据(input) {
   meta.botId = input.bot.botId;
   meta.botName = input.bot.botName;
   meta.workspace = input.bot.workspace;
+  meta.workspaceId = input.bot.workspace;
   meta.channel = input.channel;
   meta.sender = input.sender;
   meta.originBotId = input.bot.botId;
@@ -126,6 +129,74 @@ function 构造会话元数据(input) {
   if (input.scopeKey.length > 0) meta.scopeKey = input.scopeKey;
   if (input.forkFromSessionId.length > 0) meta.forkFromSessionId = input.forkFromSessionId;
   return meta;
+}
+
+/**
+ * 校验同工作区分叉边界：若分叉父会话已存在且所属工作区与当前机器人工作区不一致，直接拒绝。
+ * 建议英文：assertSameWorkspaceFork
+ * @param {{
+ *   readonly bus: import('../../Bus.ts').Bus,
+ *   readonly forkFromSessionId: string,
+ *   readonly targetWorkspace: string,
+ * }} input 总线门面、分叉来源父会话 ID 与目标机器人工作区。
+ */
+function 校验同工作区分叉(input) {
+  if (input.forkFromSessionId.length === 0) return;
+
+  let parentWsId = '';
+  let parentState = '';
+  const memParent = input.bus.callFn({
+    from: 'bots',
+    plugin: 'sessions',
+    fn: 'peek',
+    args: [input.forkFromSessionId],
+    reason: '校验分叉来源父会话的工作区归属，拦截跨工作区分叉',
+  });
+  if (memParent !== undefined) {
+    parentWsId = sessionMapDb.resolveMemorySessionWorkspaceId(memParent);
+    parentState = memParent.row.state;
+  }
+  if (memParent === undefined) {
+    const onlinePlugins = input.bus.callFn({
+      from: 'bots',
+      plugin: 'resources',
+      fn: 'listOnlinePlugins',
+      args: [],
+      reason: '检测 store 是否在线以核验离线父会话工作区归属',
+    });
+    if (onlinePlugins.some((p) => p.name === 'store' && p.state === 'ok')) {
+      const rows = input.bus.callFn({
+        from: 'bots',
+        plugin: 'store',
+        fn: 'queryAll',
+        args: [
+          {
+            sql: 'SELECT id, state, workspace, workspace_id, meta_json FROM sessions WHERE id = ? LIMIT 1',
+            params: [input.forkFromSessionId],
+          },
+        ],
+        reason: '从数据库校验离线分叉来源父会话工作区归属',
+      });
+      if (rows.length > 0) {
+        parentWsId = sessionMapDb.resolveSessionRowWorkspaceId(rows[0]);
+        parentState = recordUtils.readStringField({ record: rows[0], keys: ['state'] });
+      }
+    }
+  }
+  if (parentState === 'archived') {
+    const err = /** @type {Error & { statusCode?: number }} */ (
+      new Error(`禁止分叉已归档会话：${input.forkFromSessionId}`)
+    );
+    err.statusCode = 409;
+    throw err;
+  }
+  if (parentWsId.length > 0 && parentWsId !== input.targetWorkspace) {
+    const err = /** @type {Error & { statusCode?: number }} */ (
+      new Error(`禁止跨工作区分叉会话：父会话属于 ${parentWsId}，当前机器人工作区为 ${input.targetWorkspace}`)
+    );
+    err.statusCode = 409;
+    throw err;
+  }
 }
 
 /**
@@ -191,6 +262,7 @@ export function 接收渠道消息(params) {
   const sessionKind = 读取非空文本({ value: input.sessionKind, fallback: 'front' });
   const forkFromSessionId = 解析分叉来源编号(input.forkFromSessionId);
   const bot = 解析机器人与模型({ bus: params.bus, botId: input.botId, model: input.model });
+  校验同工作区分叉({ bus: params.bus, forkFromSessionId, targetWorkspace: bot.workspace });
   const meta = 构造会话元数据({ bot, channel, sender, scopeKey, forkFromSessionId, metadata: input.metadata });
   const mergeKey = 计算合并分组键({
     channel,

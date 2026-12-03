@@ -294,6 +294,91 @@ function buildFeishuDedupeRebuildSqlList(input) {
 }
 
 /**
+ * 解析历史会话行应回填的 workspace_id（优先 meta_json.workspaceId / workspace，其次 workspace 列，兜底 default）。
+ * @param {Record<string, unknown>} row SQLite sessions 历史行对象。
+ * @returns {string} 非空工作区标识。
+ */
+function resolveLegacyWorkspaceIdForUpgrade(row) {
+  if (typeof row.meta_json === 'string' && row.meta_json.trim().length > 0) {
+    try {
+      /** @type {unknown} */
+      const decoded = JSON.parse(row.meta_json);
+      if (typeof decoded === 'object' && decoded !== null && !Array.isArray(decoded)) {
+        const metaObj = /** @type {Record<string, unknown>} */ (decoded);
+        if (typeof metaObj.workspaceId === 'string' && metaObj.workspaceId.trim().length > 0) {
+          return metaObj.workspaceId.trim();
+        }
+        if (typeof metaObj.workspace === 'string' && metaObj.workspace.trim().length > 0) {
+          return metaObj.workspace.trim();
+        }
+      }
+    } catch {
+      // 忽略损坏的 meta_json，继续回落至 workspace 列
+    }
+  }
+  if (typeof row.workspace === 'string' && row.workspace.trim().length > 0) {
+    return row.workspace.trim();
+  }
+  return 'default';
+}
+
+/**
+ * 统计当前库中尚需回填 workspace_id 的历史 sessions 行数。
+ * @param {{ readonly db: import('bun:sqlite').Database, readonly hasWorkspaceIdCol: boolean }} input 数据库句柄与列存在标志。
+ * @returns {number} 待回填行数。
+ */
+function countPendingWorkspaceBackfill(input) {
+  let countSql = 'SELECT COUNT(*) AS cnt FROM sessions;';
+  if (input.hasWorkspaceIdCol) {
+    countSql = "SELECT COUNT(*) AS cnt FROM sessions WHERE workspace_id = '';";
+  }
+  const rows = queryAllFinalized({ db: input.db, sqlText: countSql });
+  if (rows.length === 0) return 0;
+
+  const cnt = Number(rows[0].cnt);
+  if (Number.isFinite(cnt) && cnt > 0) return cnt;
+
+  return 0;
+}
+
+/**
+ * 幂等批量回填 sessions 表中 workspace_id 为空串的历史行（须在事务内调用）。
+ * @param {import('bun:sqlite').Database} db bun:sqlite 数据库句柄。
+ */
+function backfillUpgradeSessionWorkspaceIds(db) {
+  const selectStmt = db.prepare(
+    "SELECT rowid AS rid, id, workspace, meta_json FROM sessions WHERE workspace_id = '' AND rowid > ? ORDER BY rowid ASC LIMIT 500;",
+  );
+  const updateStmt = db.prepare('UPDATE sessions SET workspace_id = ? WHERE id = ?;');
+  try {
+    let cursorRowid = 0;
+    for (;;) {
+      const rows = /** @type {Array<Record<string, unknown>>} */ (selectStmt.all(cursorRowid));
+      if (rows.length === 0) {
+        break;
+      }
+      for (const row of rows) {
+        const rid = Number(row.rid);
+        if (Number.isFinite(rid) && rid > cursorRowid) {
+          cursorRowid = rid;
+        }
+        if (typeof row.id !== 'string' || row.id.length === 0) {
+          continue;
+        }
+        const resolvedWs = resolveLegacyWorkspaceIdForUpgrade(row);
+        updateStmt.run(resolvedWs, row.id);
+      }
+      if (rows.length < 500) {
+        break;
+      }
+    }
+  } finally {
+    selectStmt.finalize();
+    updateStmt.finalize();
+  }
+}
+
+/**
  * 执行一次幂等增量结构检查与缺列补齐升级。
  * @param {{ readonly dbPath: string, readonly dryRun?: boolean }} options 升级数据库路径与预检开关。
  * @returns {{
@@ -330,6 +415,7 @@ export function runDbUpgrade(options) {
     const actions = [];
     /** @type {string[]} */
     const sqlList = [];
+    let pendingWorkspaceBackfill = 0;
 
     for (const tableName of targetTables) {
       const schemaInfo = readTableColumns({ db: activeDb, tableName });
@@ -368,9 +454,18 @@ export function runDbUpgrade(options) {
           }
         }
       }
+      if (tableName === 'sessions') {
+        pendingWorkspaceBackfill = countPendingWorkspaceBackfill({
+          db: activeDb,
+          hasWorkspaceIdCol: existingCols.has('workspace_id'),
+        });
+        if (pendingWorkspaceBackfill > 0) {
+          actions.push(`sessions.workspace_id（回填 ${String(pendingWorkspaceBackfill)} 条历史会话工作区关联）`);
+        }
+      }
     }
 
-    if (sqlList.length === 0) {
+    if (sqlList.length === 0 && pendingWorkspaceBackfill === 0) {
       return { status: 'up-to-date', dbPath: options.dbPath, actions, sqlList };
     }
     if (dryRun) {
@@ -381,6 +476,9 @@ export function runDbUpgrade(options) {
     try {
       for (const alterSql of sqlList) {
         activeDb.exec(alterSql);
+      }
+      if (pendingWorkspaceBackfill > 0) {
+        backfillUpgradeSessionWorkspaceIds(activeDb);
       }
       activeDb.exec('COMMIT;');
     } catch (txError) {

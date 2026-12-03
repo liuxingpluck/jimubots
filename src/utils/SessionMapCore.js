@@ -297,7 +297,7 @@ export function assembleMapGraph(input) {
         kind: 'fork',
       });
     }
-    if (!hasParent) {
+    if (node.forkFromSessionId === null) {
       trunkRootIds.push(node.id);
     }
   }
