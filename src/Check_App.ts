@@ -13,6 +13,7 @@ import type * as fastifyMod from 'fastify';
 import * as busMod from './Bus.ts';
 import * as mainMod from './Main.js';
 import * as botsMod from './plugins/bots/Index.js';
+import * as feishuMod from './plugins/ch_feishu/Index.js';
 import * as webApiMod from './plugins/ch_web_api/Index.js';
 import * as eventTraceMod from './plugins/event-trace/Index.js';
 import * as modelRunnerMod from './plugins/model-runner/Index.js';
@@ -24,6 +25,7 @@ import * as toolsMod from './Tools.js';
 import type { EventDispatchMode, ModuleManifest, SessionMessage } from './Types.ts';
 import * as botsProbes from './utils/CheckBotsProbes.js';
 import * as appendInboxProbes from './utils/CheckAppendInboxProbes.js';
+import * as feishuProbes from './utils/CheckFeishuProbes.js';
 import * as p0Probes from './utils/CheckP0Probes.js';
 import * as p1Probes from './utils/CheckP1Probes.js';
 import * as checkProbes from './utils/CheckRuntimeProbes.js';
@@ -217,7 +219,7 @@ function runStaticScans(params: {
 }): void {
   // 运行时拼装禁止词正则，避免自身源码文本误触零假桩静态扫描。
   const forbiddenWord = new RegExp(`\\b${'mo'}${'ck'}\\b`, 'iu');
-  const bareServices = 'resources|tools|sessions|model|trace|store|sessionStore|webApi|bots';
+  const bareServices = 'resources|tools|sessions|model|trace|store|sessionStore|webApi|bots|feishu';
   const bareServiceRe = new RegExp(`\\bctx\\.(${bareServices})\\.([\\p{L}\\p{N}_$]+)`, 'gu');
   const bareEventRe = /\bctx\.(emit|serial|bail|parallel|on|once)\s*\(/gu;
 
@@ -375,6 +377,7 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
   await p1Probes.检查模型重试与步数停机({ errors });
   await toolsProbes.检查内建工具与开发路由({ errors, getFastify: resolveWebApiFastify });
   await appendInboxProbes.检查队列与统一收件({ errors });
+  await feishuProbes.检查飞书渠道探针({ errors, getFastify: resolveWebApiFastify });
 
   // 验证多步工具历史序列化必须保留 assistant.tool_calls。
   const pingCall = { id: 'tc_1', name: 'ping', arguments: { host: 'local' } };
@@ -476,7 +479,7 @@ export async function runChecks(): Promise<number> {
     resourcesMod.Resources.manifest, toolsMod.Tools.manifest, sessionsMod.Sessions.manifest,
     storeMod.Store.manifest, sessionStoreMod.SessionStore.manifest,
     modelRunnerMod.ModelRunner.manifest, eventTraceMod.EventTrace.manifest,
-    botsMod.Bots.manifest, webApiMod.WebApiChannel.manifest, mainMod.APP_MANIFEST,
+    botsMod.Bots.manifest, webApiMod.WebApiChannel.manifest, feishuMod.ChFeishu.manifest, mainMod.APP_MANIFEST,
   ];
   const serviceExports = new Map<string, ReadonlySet<string>>();
   for (const manifest of manifests) {
@@ -495,6 +498,7 @@ export async function runChecks(): Promise<number> {
     ['plugins/event-trace/Index.js', new Set(eventTraceMod.EventTrace.manifest.emits.map((spec) => spec.event))],
     ['plugins/bots/Index.js', new Set(botsMod.Bots.manifest.emits.map((spec) => spec.event))],
     ['plugins/ch_web_api/Index.js', new Set(webApiMod.WebApiChannel.manifest.emits.map((spec) => spec.event))],
+    ['plugins/ch_feishu/Index.js', new Set(feishuMod.ChFeishu.manifest.emits.map((spec) => spec.event))],
     ['Main.js', new Set(mainMod.APP_MANIFEST.emits.map((spec) => spec.event))],
   ]);
 

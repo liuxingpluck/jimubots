@@ -139,6 +139,26 @@ export function parsePlugins(rawPlugins) {
 }
 
 /**
+ * 从原始 config.yaml 对象中提取 channels 渠道配置字典（保留 channels.feishu 等渠道字段并过滤原型保留键）。
+ * @param {unknown} rawChannels 原始 channels 字段。
+ * @returns {Record<string, unknown>} 规整后的渠道配置字典。
+ */
+export function parseChannels(rawChannels) {
+  if (!recordUtils.isPlainObject(rawChannels)) return {};
+
+  /** @type {Record<string, unknown>} */
+  const channels = {};
+  for (const [rawName, rawVal] of Object.entries(rawChannels)) {
+    const channelName = rawName.trim();
+    if (channelName.length === 0 || recordUtils.RESERVED_PROTO_KEYS.has(channelName)) {
+      continue;
+    }
+    channels[channelName] = rawVal;
+  }
+  return channels;
+}
+
+/**
  * 将 YAML 文本无损解析为 ConfigSnapshot（保留 raw 全量键值，不丢弃任何未用字段）。
  * @param {string} yamlText YAML 配置文本。
  * @returns {import('../Types.ts').ConfigSnapshot} 结构化且保留原始键值的配置快照。
@@ -151,6 +171,7 @@ export function parseConfigYaml(yamlText) {
     providers: parseProviders(rawRecord.providers),    /** 上游模型供应商映射表 */
     bots: parseBots(rawRecord.bots),                   /** 机器人配置清单 */
     plugins: parsePlugins(rawRecord.plugins),          /** 插件挂载清单 */
+    channels: parseChannels(rawRecord.channels),       /** 渠道配置字典（含 channels.feishu） */
     raw: rawRecord,                                    /** 原始完整配置键值 */
   };
 }

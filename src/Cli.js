@@ -61,6 +61,7 @@ export async function runCli(argv) {
   const app = await mainMod.createApp({
     dataDir: options.dataDir,          /** 数据目录路径 */
     configPath: options.configPath,    /** 可选显式 config.yaml 路径 */
+    feishu: { enabled: false },        /** CLI 单次运行绝不挂载飞书 WS 长连接 */
     argv,                              /** 透传命令行参数 */
   });
 

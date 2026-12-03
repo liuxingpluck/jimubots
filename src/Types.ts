@@ -75,6 +75,7 @@ export interface ConfigSnapshot {
   readonly providers: Readonly<Record<string, ProviderConfig>>;    /** 上游模型供应商映射表 */
   readonly bots: readonly BotConfig[];                             /** 机器人配置清单 */
   readonly plugins: readonly PluginMountConfig[];                  /** 配置中声明的插件清单 */
+  readonly channels?: Readonly<Record<string, unknown>>;           /** 各入站渠道原始配置映射 */
   readonly raw: Readonly<Record<string, unknown>>;                 /** 原始 config.yaml 完整键值（未用字段原样保留） */
 }
 
@@ -208,6 +209,13 @@ export interface WebApiMountConfig {
   readonly autoListen?: boolean;    /** 是否立即 listen（测试 inject 时可设为 false） */
 }
 
+/** 可选飞书渠道插件（ch_feishu）挂载参数。 */
+export interface FeishuMountConfig {
+  readonly enabled?: boolean;        /** 是否覆盖启用飞书渠道（未传时读取 channels.feishu.enabled） */
+  readonly autoConnect?: boolean;    /** 是否立即启动长连接（默认 true，离线测试可传 false） */
+  readonly sdkFactory?: unknown;     /** 可选离线 SDK 客户端工厂（仅用于离线探针，不连外网） */
+}
+
 /** 应用装配可选参数。 */
 export interface CreateAppOptions {
   readonly dataDir?: string;                                             /** 数据目录路径（默认 jimubotsData） */
@@ -216,6 +224,7 @@ export interface CreateAppOptions {
   readonly dbPath?: string;                                              /** 可选数据库文件覆盖（支持 :memory:） */
   readonly enableStore?: boolean;                                        /** 是否默认挂载 Store 与 SessionStore */
   readonly webApi?: WebApiMountConfig;                                   /** 可选 HTTP 渠道挂载配置 */
+  readonly feishu?: FeishuMountConfig;                                   /** 可选飞书渠道挂载配置 */
   readonly argv?: readonly string[];                                     /** 透传给 app/ready 事件的命令行参数切片 */
   readonly logDir?: string;                                              /** 日志目录路径（传空串禁用写盘） */
   readonly consoleLog?: boolean;                                         /** 是否在控制台输出总线竖线日志 */
@@ -353,6 +362,59 @@ export interface WebApiApi {
   startListening(): Promise<void>;    /** 启动监听：绑定并启动端口监听 */
 }
 
+/** 单个飞书应用脱敏运行状态快照。 */
+export interface FeishuAppStatus {
+  readonly appIdPrefix: string;       /** 脱敏后的应用 ID 前缀 */
+  readonly botId: string;             /** 绑定的目标机器人 ID */
+  readonly enabled: boolean;          /** 当前应用是否启用 */
+  readonly connected: boolean;        /** 长连接是否在线 */
+  readonly lastEventAt: number;       /** 最近一次收到飞书事件的毫秒时间戳 */
+  readonly processedCount: number;    /** 累计处理消息条数 */
+  readonly reconnectCount: number;    /** 累计重连次数 */
+  readonly lastError: string;         /** 最近一次脱敏后的连接错误摘要 */
+}
+
+/** 飞书渠道总运行状态快照（绝不含 appSecret）。 */
+export interface FeishuStatusSnapshot {
+  readonly enabled: boolean;                    /** 飞书渠道是否启用 */
+  readonly pingTimeoutSec: number;              /** WS 心跳超时秒数 */
+  readonly apps: readonly FeishuAppStatus[];    /** 各应用脱敏状态列表 */
+}
+
+/** 飞书手动触发重连入参。 */
+export interface FeishuReconnectInput {
+  readonly appId?: string;    /** 可选指定重连的应用 ID 或前缀（省略则重连全部启用应用） */
+}
+
+/** 飞书手动触发重连返回结果。 */
+export interface FeishuReconnectResult {
+  readonly ok: boolean;                       /** 重连动作是否执行完成 */
+  readonly reconnected: readonly string[];    /** 已触发重连的应用脱敏前缀清单 */
+  readonly status: FeishuStatusSnapshot;      /** 重连后的脱敏状态快照 */
+}
+
+/** 飞书出站发送文本消息入参。 */
+export interface FeishuSendTextInput {
+  readonly appId?: string;               /** 可选发送应用 ID */
+  readonly chatId: string;               /** 目标飞书聊天 ID 或用户 open_id */
+  readonly text: string;                 /** 待发送正文（自动分片） */
+  readonly replyToMessageId?: string;    /** 可选引用回复的原消息 ID */
+}
+
+/** 飞书出站发送文本消息回执。 */
+export interface FeishuSendTextResult {
+  readonly ok: boolean;                      /** 是否发送成功 */
+  readonly chunks: readonly string[];        /** 实际切分后的消息分片数组 */
+  readonly messageIds: readonly string[];    /** 飞书返回的消息 ID 列表 */
+}
+
+/** 飞书渠道插件（ch_feishu）对外暴露的服务接口。 */
+export interface FeishuApi {
+  status(): FeishuStatusSnapshot;                                             /** 查询脱敏连接状态快照 */
+  reconnect(input?: FeishuReconnectInput): Promise<FeishuReconnectResult>;    /** 触发指定或全部应用长连接重连 */
+  sendText(input: FeishuSendTextInput): Promise<FeishuSendTextResult>;        /** 发送并自动分片纯文本消息 */
+}
+
 /** Resources 对外暴露的服务接口（与 manifest.exports 严格一致）。 */
 export interface ResourcesApi {
   readonly root: string;                                               /** 数据根目录绝对路径 */
@@ -422,6 +484,7 @@ export interface BusServiceMap {
   readonly trace: EventTraceApi;             /** 可选事件追踪服务 */
   readonly bots: BotsApi;                    /** 机器人提示词与连发合并服务 */
   readonly webApi: WebApiApi;                /** HTTP 渠道与前端托管服务 */
+  readonly feishu: FeishuApi;                /** 飞书多应用长连接渠道服务 */
 }
 
 /** 总线强类型服务键名联合类型。 */
@@ -497,6 +560,7 @@ declare module 'cordis' {
     trace: EventTraceApi;             /** 可选事件追踪旁听服务实例 */
     bots: BotsApi;                    /** 机器人服务实例 */
     webApi: WebApiApi;                /** HTTP 渠道服务实例 */
+    feishu: FeishuApi;                /** 飞书渠道服务实例 */
   }
   interface Events {
     'app/ready'(payload: AppReadyPayload): void;                                              /** 开工通知 */

@@ -10,6 +10,7 @@ import * as apiRoutes from './ApiRoutes.js';
 import * as catalogRoutes from './CatalogRoutes.js';
 import * as chatHelpers from './ChatHelpers.js';
 import * as devRoutes from './DevRoutes.js';
+import * as feishuRoutes from './FeishuRoutes.js';
 import * as httpTrace from './HttpTrace.js';
 import * as sessionMapRoute from './SessionMapRoute.js';
 import * as sessionRoutes from './SessionRoutes.js';
@@ -123,6 +124,10 @@ export class WebApiChannel extends cordis.Service {
       appVersion: this.appVersion,
     });
     catalogRoutes.注册目录查询路由({
+      app: this.app,
+      bus: this.bus,
+    });
+    feishuRoutes.注册飞书控制路由({
       app: this.app,
       bus: this.bus,
     });
