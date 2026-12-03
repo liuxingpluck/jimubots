@@ -216,6 +216,14 @@ export async function 检查连发合并与并发会话操控(input) {
     }
     const firstSess = 读取会话({ app: probe.app, sessionId: state.firstId });
     if (firstSess === undefined) { errors.push('[连发合并失败] 首会话缺失'); return; }
+    const guestVisible = probe.app.bus.callFn({
+      from: 'check', plugin: 'sessions', fn: 'listRunning',
+      args: [{ botId: 'demo-bot', excludeId: '00000000000000000000', scopeKey: 'feishu:guest_1' }],
+      reason: '自检验证不同隔离域 scopeKey 无法窥见主人运行中会话',
+    });
+    if (guestVisible.length !== 0) {
+      errors.push(`[隔离域漏洞] 访客 scopeKey 不应看见默认域运行中会话，实际=${String(guestVisible.length)}`);
+    }
     const firstUser = firstSess.messages.find((item) => item.role === 'user');
     if (firstUser === undefined || firstUser.text !== fragments.join('\n')) errors.push('[连发合并失败] 正文不匹配');
     await new Promise((resolve) => setTimeout(resolve, 1100));

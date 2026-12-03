@@ -108,6 +108,8 @@ export class Bots extends cordis.Service {
       request.system.push(bot.systemPrompt.trim());
     }
 
+    if (session.row.kind !== 'front' && session.row.kind !== 'work') return;
+
     const others = sessionTools.查询同机器人运行中会话({ bus: this.bus, session });
     const runningSection = harnessPrompt.构造运行中会话段({
       currentId: session.row.id,

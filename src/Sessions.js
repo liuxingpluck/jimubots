@@ -468,11 +468,20 @@ export class Sessions extends cordis.Service {
   listRunning(query) {
     /** @type {Session[]} */
     const matched = [];
+    let expectedScope = '';
+    if (typeof query.scopeKey === 'string') {
+      expectedScope = query.scopeKey;
+    }
     for (const session of this.sessionRecords.values()) {
       const isRunning = session.row.state === 'running';
       const isExcluded = session.row.id === query.excludeId;
       const isSameBot = session.读取扩展数据('botId') === query.botId;
-      if (isRunning && !isExcluded && isSameBot) {
+      const rawScope = session.读取扩展数据('scopeKey');
+      let sessionScope = '';
+      if (typeof rawScope === 'string') {
+        sessionScope = rawScope;
+      }
+      if (isRunning && !isExcluded && isSameBot && sessionScope === expectedScope) {
         matched.push(session);
       }
     }

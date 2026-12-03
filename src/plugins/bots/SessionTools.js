@@ -22,12 +22,17 @@ const DEFAULT_STOP_REASON = '已被同机器人的新会话停止';
  */
 export function 查询同机器人运行中会话(input) {
   const botId = harnessPrompt.读取机器人编号({ session: input.session });
+  const rawScope = input.session.读取扩展数据('scopeKey');
+  let scopeKey = '';
+  if (typeof rawScope === 'string') {
+    scopeKey = rawScope;
+  }
   return input.bus.callFn({
     from: 'bots',
     plugin: 'sessions',
     fn: 'listRunning',
-    args: [{ botId, excludeId: input.session.row.id }],
-    reason: '查询同机器人下除当前会话外仍在运行的会话',
+    args: [{ botId, excludeId: input.session.row.id, scopeKey }],
+    reason: '查询同机器人且同隔离域下除当前会话外仍在运行的会话',
   });
 }
 

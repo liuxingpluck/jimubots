@@ -428,6 +428,7 @@ export interface SessionsApi {
 export interface RunningSessionQuery {
   readonly botId: string;        /** 机器人 ID */
   readonly excludeId: string;    /** 需排除的会话 ID（通常为当前会话） */
+  readonly scopeKey?: string;    /** 可选隔离域键（如渠道+发言人，防多租户/群访客串看或停他人会话） */
 }
 
 /** 连发合并派发后真正开跑的单轮会话句柄。 */
