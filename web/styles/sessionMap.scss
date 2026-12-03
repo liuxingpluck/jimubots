@@ -5,7 +5,7 @@
 @use './tokens.scss' as tokens;
 
 .jb-smap-stage {
-  --jb-smap-inspector-w: min(410px, 42vw);
+  --jb-smap-inspector-w: min(410px, 48%);
   position: relative;
   display: flex;
   flex: 1 1 auto;

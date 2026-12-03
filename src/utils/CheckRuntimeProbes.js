@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import * as drizzle from 'drizzle-orm';
 import * as mainMod from '../Main.js';
 import * as sessionSchema from '../plugins/session-store/Schema.js';
+import * as entryTraceProbes from './CheckEntryTraceProbes.js';
 import * as recordUtils from './RecordUtils.js';
 
 /**
@@ -165,6 +166,10 @@ export async function 检查存储与HTTP渠道(input) {
       secretApiKey,
       secretToken,
       errors: input.errors,
+    });
+    await entryTraceProbes.检查入站入口轨迹({
+      errors: input.errors,
+      getFastify: input.getFastify,
     });
   } finally {
     await app.close();

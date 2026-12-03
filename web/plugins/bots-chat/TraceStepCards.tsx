@@ -14,7 +14,7 @@ import type * as traceParser from './TraceTimelineParser.ts';
  */
 export function resolveTagColor(input: { readonly tag: string; readonly isError: boolean }): string {
   if (input.isError) return 'red';
-  if (input.tag === 'HTTP') return 'blue';
+  if (input.tag === 'ENTRY' || input.tag === 'HTTP') return 'blue';
   if (input.tag === 'EMIT') return 'green';
   if (input.tag === 'HANDLE') return 'purple';
   if (input.tag === 'CALL' || input.tag === 'READ') return 'cyan';
@@ -102,7 +102,15 @@ export function TraceRootCard(input: {
 }): react.JSX.Element {
   const node = input.node;
   const isExpanded = input.expandedIds[node.id] === true;
-  const hasDetail = node.detail.length > 0 || node.location.length > 0 || node.payloadRef !== undefined;
+  const isEntryStep = node.tag === 'ENTRY' || node.tag === 'HTTP';
+  let entryEndpoint = '';
+  if (node.entryEndpoint !== undefined) {
+    entryEndpoint = node.entryEndpoint;
+  }
+  const hasDetail =
+    node.detail.length > 0
+    || node.payloadRef !== undefined
+    || (!isEntryStep && node.location.length > 0);
   return (
     <div className="jb-trace-node">
       <div className="jb-trace-card" onClick={() => input.onToggle(node.id)}>
@@ -110,14 +118,41 @@ export function TraceRootCard(input: {
           <antd.Tag color={resolveTagColor({ tag: node.tag, isError: node.isError })} className="jb-trace-tag">
             {node.tag}
           </antd.Tag>
+          {isEntryStep && <span className="jb-trace-step0-badge">步骤 0 · 入口受理</span>}
           <span className="jb-trace-card__target">{node.target}</span>
           {node.durationMs.length > 0 && <span className="jb-trace-card__dur">{node.durationMs}</span>}
           {node.time.length > 0 && <span className="jb-trace-card__time">{node.time}</span>}
         </div>
         {node.reason.length > 0 && <div className="jb-trace-card__reason">{node.reason}</div>}
+        {isEntryStep && (
+          <div className="jb-trace-entry-box">
+            {entryEndpoint.length > 0 && (
+              <div className="jb-trace-entry-row">
+                <span className="jb-trace-entry-key">入口 API：</span>
+                <code className="jb-trace-entry-api">{entryEndpoint}</code>
+              </div>
+            )}
+            {node.callChain !== undefined && node.callChain.length > 0 && (
+              <div className="jb-trace-entry-row">
+                <span className="jb-trace-entry-key">经过的函数链：</span>
+                <span className="jb-trace-entry-chain">
+                  {node.callChain.map((fnName, idx) => (
+                    <react.Fragment key={`${fnName}-${String(idx)}`}>
+                      {idx > 0 && <span className="jb-trace-entry-arrow">→</span>}
+                      <code className="jb-trace-entry-hop">{fnName}</code>
+                    </react.Fragment>
+                  ))}
+                </span>
+              </div>
+            )}
+            {node.location.length > 0 && (
+              <TraceLocationRow location={node.location} onOpenLocation={input.onOpenLocation} />
+            )}
+          </div>
+        )}
         {isExpanded && hasDetail && (
           <div className="jb-trace-card__detail">
-            {node.location.length > 0 && (
+            {!isEntryStep && node.location.length > 0 && (
               <TraceLocationRow location={node.location} onOpenLocation={input.onOpenLocation} />
             )}
             {node.detail.length > 0 && <div>数据：{node.detail}</div>}

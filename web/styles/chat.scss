@@ -25,6 +25,7 @@
   flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 10px 20px;
   border-bottom: 1px solid var(--jb-border);
@@ -215,7 +216,8 @@
   flex-direction: column;
   min-width: 0;
   border-radius: 10px;
-  transition: background 0.14s ease;
+  border: 1px solid transparent;
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
 
   &--user {
     align-items: flex-end;
@@ -229,8 +231,17 @@
     cursor: pointer;
   }
 
+  &[data-trace-active='true'],
   &[data-log-selected='true'] {
-    background: rgba(45, 212, 191, 0.06);
+    padding: 8px 12px;
+    border-color: var(--jb-cyan-border);
+    background: rgba(45, 212, 191, 0.08);
+    box-shadow: inset 3px 0 0 var(--jb-cyan), 0 0 0 1px rgba(45, 212, 191, 0.24), 0 6px 20px rgba(45, 212, 191, 0.1);
+  }
+
+  &--user[data-trace-active='true'] .jb-user-bubble {
+    border-color: var(--jb-cyan);
+    box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.28), 0 6px 20px rgba(45, 212, 191, 0.16);
   }
 
   &[data-located='true'] {

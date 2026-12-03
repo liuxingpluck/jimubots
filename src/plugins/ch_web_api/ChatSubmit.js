@@ -14,6 +14,7 @@
  * @property {string | undefined} [sender] 可选：发言人标识。
  * @property {string | undefined} botId 可选：机器人 ID 或名称。
  * @property {string | undefined} model 可选：覆盖模型标识。
+ * @property {import('../../Types.ts').EntryTraceSnapshot | undefined} [entryTrace] 可选：入站入口与调用链追踪快照。
  */
 
 /**
@@ -35,6 +36,7 @@ export function 提交连发对话(input) {
         text: input.text,
         model: input.model,
         forkFromSessionId: input.forkFromSessionId,
+        entryTrace: input.entryTrace,
       },
     ],
     reason: '委托 bots.receiveMessage 统一收件、1 秒合并并开跑 20 位并发会话',

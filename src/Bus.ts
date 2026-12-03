@@ -183,22 +183,18 @@ export class Bus {
         if (targetSid.length === 0 && error === undefined) {
           targetSid = traceSummary.提取会话编号(result);
         }
+        if (params.plugin === 'sessions' && params.fn === 'create' && error === undefined && targetSid.length > 0) {
+          const entryLine = traceFormat.格式化可选入口行({ args: params.args });
+          if (entryLine.length > 0 && !this.announcedSessions.has(targetSid)) {
+            this.writeLog({ line: entryLine, sessionId: targetSid });
+          }
+        }
         const line = traceFormat.formatBusLine({
           kind: 'CALL',
           info: {
-            from: params.from,
-            plugin: params.plugin,
-            fn: params.fn,
-            reason: params.reason,
-            location,
-            argsSummary,
-            outSummary: out,
-            durationMs: traceFormat.formatElapsedMs(startMs),
-            error,
-            logDir: this.logDirPath,
-            sessionId: targetSid,
-            rawArgs: params.args,
-            rawResult: result,
+            from: params.from, plugin: params.plugin, fn: params.fn, reason: params.reason,
+            location, argsSummary, outSummary: out, durationMs: traceFormat.formatElapsedMs(startMs),
+            error, logDir: this.logDirPath, sessionId: targetSid, rawArgs: params.args, rawResult: result,
           },
         });
         this.writeLog({ line, sessionId: targetSid });

@@ -28,6 +28,9 @@ const DETAIL_PREVIEW_MAX_CHARS = 96;
 /** [HANDLE] 子行前缀对齐总宽（与 "HH:mm:ss.SSS [TAG]   " 精确对齐，共 22 列）。 */
 const HANDLE_PREFIX_ALIGNED = '  └─ [HANDLE]         ';
 
+/** 源码根目录绝对路径（用于生成不含宿主机路径的相对入口源码位置）。 */
+const SRC_ROOT_DIR = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '..');
+
 /** 抓取调用栈时需要跳过的总线自身相对路径集合。 */
 const BUS_INTERNAL_PATHS = new Set([
   'Bus.ts',                       /** 总线门面自身 */
@@ -444,18 +447,80 @@ const BUS_LINE_FORMATTERS = {
     const reasonText = 格式化理由列(读取日志字段({ info, key: 'reason' }));
     return `│ ${formatClockMs()} [HTTP]   ${loc} ${head} | ${reasonText}`;
   },
+  /**
+   * 格式化单会话入口受理第 0 步轨迹日志行（真实入口 API、源码行号与经过函数链）。
+   * @param {Record<string, unknown>} info 入口轨迹字段记录。
+   * @returns {string} 格式化后的竖线日志。
+   */
+  ENTRY: (info) => {
+    const loc = 格式化路径列(读取日志字段({ info, key: 'sourceLocation' }));
+    const endpoint = 读取日志字段({ info, key: 'endpoint' });
+    const moduleName = 读取日志字段({ info, key: 'module' });
+    const head = 按显示宽度对齐({ text: `${endpoint} -> ${moduleName}`, minWidth: HEAD_COLUMN_WIDTH });
+    const reasonText = 格式化理由列(读取日志字段({ info, key: 'reason' }));
+    const chainText = 读取日志字段({ info, key: 'callChainText' });
+    if (chainText.length > 0) {
+      return `│ ${formatClockMs()} [ENTRY]  ${loc} ${head} | ${reasonText} | 链路：${chainText}`;
+    }
+    return `│ ${formatClockMs()} [ENTRY]  ${loc} ${head} | ${reasonText}`;
+  },
 };
 
 /**
- * 统一格式化总线六类竖线时间轴日志行（MOUNT / CALL / READ / EMIT / HANDLE / HTTP）。
+ * 统一格式化总线七类竖线时间轴日志行（MOUNT / CALL / READ / EMIT / HANDLE / HTTP / ENTRY）。
  * @param {{
- *   readonly kind: 'MOUNT' | 'CALL' | 'READ' | 'EMIT' | 'HANDLE' | 'HTTP',
+ *   readonly kind: 'MOUNT' | 'CALL' | 'READ' | 'EMIT' | 'HANDLE' | 'HTTP' | 'ENTRY',
  *   readonly info: Record<string, unknown>,
  * }} input 日志类别与格式化字段集合。
  * @returns {string} 单行或含缩进详情折行的竖线日志。
  */
 export function formatBusLine(input) {
   return BUS_LINE_FORMATTERS[input.kind](input.info);
+}
+
+/**
+ * 抓取当前调用点的相对 src/ 文件:行号（绝不返回宿主机绝对路径）。
+ * 建议英文：captureEntrySourceLocation
+ * @returns {string} 相对 src/ 的源码位置字符串。
+ */
+export function 捕捉入口源码位置() {
+  return 抓取调用位置({ stackText: new Error().stack, rootDir: SRC_ROOT_DIR });
+}
+
+/**
+ * 从 sessions.create 入参提取真实入站入口快照并格式化为首行 [ENTRY] 竖线日志。
+ * 建议英文：formatOptionalEntryLine
+ * @param {{ readonly args: readonly unknown[] }} input sessions.create 调用参数列表。
+ * @returns {string} 格式化后的 [ENTRY] 日志行（未携带入口快照返回空串）。
+ */
+export function 格式化可选入口行(input) {
+  const firstOpt = traceSummary.转为对象视图(input.args[0]);
+  if (firstOpt === undefined) return '';
+
+  let rawEntry = firstOpt.entryTrace;
+  if (rawEntry === undefined) {
+    const metaObj = traceSummary.转为对象视图(firstOpt.meta);
+    if (metaObj !== undefined) rawEntry = metaObj.entryTrace;
+  }
+  const entry = traceSummary.规整入口追踪快照({ raw: rawEntry, fallbackChannel: 'inbound' });
+  if (entry === undefined) return '';
+
+  let moduleName = entry.channel;
+  if (entry.sourceLocation.startsWith('plugins/')) {
+    const afterPlugins = entry.sourceLocation.slice('plugins/'.length);
+    const slashIdx = afterPlugins.indexOf('/');
+    if (slashIdx > 0) moduleName = afterPlugins.slice(0, slashIdx);
+  }
+  return formatBusLine({
+    kind: 'ENTRY',
+    info: {
+      sourceLocation: entry.sourceLocation,
+      endpoint: entry.endpoint,
+      module: moduleName,
+      reason: `入口受理：${entry.endpoint}`,
+      callChainText: entry.callChain.join(' -> '),
+    },
+  });
 }
 
 /**

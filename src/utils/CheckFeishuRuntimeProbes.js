@@ -4,14 +4,13 @@
  * 1. 验证真实 @larksuiteoapi/node-sdk WSClient 构造契约与 getConnectionStatus；
  * 2. 验证并发 startEntry / stopAll 代际锁防僵尸连接与入站 .catch() 兜底；
  * 3. 验证保活看门狗观测假在线状态并触发重连恢复；
- * 4. 验证空名单启动告警、前置异常释放去重键与单插件 8 路并发入站限流闸门。
+ * 4. 验证空名单启动告警与前置异常释放去重键及清理表情。
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as mainMod from '../Main.js';
 import * as feishuRuntime from '../plugins/ch_feishu/ClientRuntime.js';
-import * as feishuEntry from '../plugins/ch_feishu/Index.js';
 import * as botsProbes from './CheckBotsProbes.js';
 import * as feishuSecurityProbes from './CheckFeishuSecurityProbes.js';
 import * as recordUtils from './RecordUtils.js';
@@ -20,7 +19,6 @@ const OWNER_OID = 'ou_boss_sec';
 const GUEST_OID = 'ou_guest_sec';
 const SECRET_VAL = 'sec_feishu_runtime_probe_888';
 const VALID_FORMAT_APP_ID = 'cli_a1234567890abcdef';
-const CONCURRENT_BURST_TOTAL = 12;
 
 /**
  * 构造可控制的离线运行时 SDK 桩状态（用于代际锁与看门狗探针）。
@@ -78,11 +76,10 @@ function createRuntimeWatchdogStub() {
 }
 
 /**
- * 构造可控制附件并发门闩的离线端到端 SDK 桩。
+ * 构造轻量离线端到端 SDK 桩（用于空名单与前置失败释放去重键探针）。
  * @returns {{
  *   readonly hook: {
- *     inboundFn: ((d: unknown) => unknown) | undefined, holdMedia: boolean,
- *     activeMedia: number, maxMedia: number, mediaWaiters: Array<() => void>, deletedRx: string[],
+ *     inboundFn: ((d: unknown) => unknown) | undefined, deletedRx: string[],
  *   },
  *   readonly sdkFactory: import('../plugins/ch_feishu/ClientRuntime.js').FeishuSdkFactory,
  * }} 桩状态与工厂。
@@ -91,10 +88,6 @@ function createGateProbeStub() {
   const pngBuf = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   const hook = {
     inboundFn: /** @type {((d: unknown) => unknown) | undefined} */ (undefined),
-    holdMedia: false,
-    activeMedia: 0,
-    maxMedia: 0,
-    mediaWaiters: /** @type {Array<() => void>} */ ([]),
     deletedRx: /** @type {string[]} */ ([]),
   };
   /** @type {import('../plugins/ch_feishu/ClientRuntime.js').FeishuSdkFactory} */
@@ -110,15 +103,7 @@ function createGateProbeStub() {
               create: async () => ({ code: 0, data: { message_id: 'om_c' } }),
             },
             messageResource: {
-              get: async () => {
-                hook.activeMedia += 1;
-                if (hook.activeMedia > hook.maxMedia) hook.maxMedia = hook.activeMedia;
-                if (hook.holdMedia) {
-                  await new Promise((resolve) => { hook.mediaWaiters.push(() => { resolve(undefined); }); });
-                }
-                hook.activeMedia -= 1;
-                return { headers: { 'content-type': 'image/png' }, data: pngBuf };
-              },
+              get: async () => ({ headers: { 'content-type': 'image/png' }, data: pngBuf }),
             },
             messageReaction: {
               create: async (/** @type {Record<string, unknown>} */ req) => {
@@ -249,10 +234,10 @@ async function 检查代际锁与真实Sdk看门狗(input) {
 }
 
 /**
- * 校验空名单告警与全拒绝、前置失败释放去重键及单插件 8 路并发入站限流闸门。
+ * 校验空名单告警与全拒绝及前置异常释放去重键与清理表情。
  * @param {{ readonly errors: string[] }} input 错误收集数组。
  */
-async function 检查前置释放并发闸门与空名单(input) {
+async function 检查前置释放与空名单(input) {
   const errors = input.errors;
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jimu-feishu-gate-'));
   const yamlBase = [
@@ -350,53 +335,7 @@ async function 检查前置释放并发闸门与空名单(input) {
     }
   } finally {
     await appPreFail.close();
-  }
-
-  // 3. 测试单插件 8 路并发入站限流闸门。
-  const gateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jimu-feishu-8gate-'));
-  const stubGate = createGateProbeStub();
-  const hookGate = stubGate.hook;
-  hookGate.holdMedia = true;
-  const yamlOk = yamlBase.replace('bot_id: no-model-bot', 'bot_id: demo-bot');
-  const appGate = await mainMod.createApp({
-    dataDir: gateDir, configYaml: yamlOk, logDir: '', consoleLog: false,
-    feishu: { autoConnect: true, sdkFactory: stubGate.sdkFactory },
-  });
-  try {
-    appGate.bus.on({
-      module: 'check-probe', event: 'session/before-model', handlerName: 'answerGate',
-      reason: '离线响应并发闸门消息',
-      handler: (req) => { req.answer = { text: 'ok', toolCalls: [] }; },
-    });
-    const readyGate = await botsProbes.等待条件({ timeoutMs: 2000, check: () => hookGate.inboundFn !== undefined });
-    const emitGate = hookGate.inboundFn;
-    if (!readyGate || emitGate === undefined) throw new Error('gate inboundFn missing');
-    for (let i = 1; i <= CONCURRENT_BURST_TOTAL; i += 1) {
-      emitGate(feishuSecurityProbes.makeSecurityInboundEvent({
-        messageId: `om_gate_${String(i)}`, chatId: `oc_g_${String(i)}`, chatType: 'p2p',
-        senderOpenId: OWNER_OID, messageType: 'image', content: '{"image_key":"ik_gate"}',
-      }));
-    }
-    const reachedLimit = await botsProbes.等待条件({
-      timeoutMs: 2000, check: () => hookGate.mediaWaiters.length === feishuEntry.MAX_CONCURRENT_INBOUND,
-    });
-    await new Promise((r) => setTimeout(r, 40));
-    if (!reachedLimit || hookGate.maxMedia !== feishuEntry.MAX_CONCURRENT_INBOUND) {
-      errors.push(`[并发入站闸门未生效] maxMedia=${String(hookGate.maxMedia)}`);
-    }
-    while (hookGate.mediaWaiters.length > 0 || hookGate.deletedRx.length < CONCURRENT_BURST_TOTAL) {
-      const w = hookGate.mediaWaiters.shift();
-      if (w !== undefined) w();
-      await new Promise((r) => setTimeout(r, 5));
-    }
-  } finally {
-    while (hookGate.mediaWaiters.length > 0) {
-      const w = hookGate.mediaWaiters.shift();
-      if (w !== undefined) w();
-    }
-    await appGate.close();
     fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    fs.rmSync(gateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
 
@@ -406,5 +345,5 @@ async function 检查前置释放并发闸门与空名单(input) {
  */
 export async function 检查飞书运行时加固探针(input) {
   await 检查代际锁与真实Sdk看门狗({ errors: input.errors });
-  await 检查前置释放并发闸门与空名单({ errors: input.errors });
+  await 检查前置释放与空名单({ errors: input.errors });
 }

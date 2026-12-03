@@ -129,6 +129,7 @@ export function MessageBubble(props: MessageBubbleProps): react.JSX.Element {
       <div
         className="jb-turn jb-turn--user jb-turn--inspectable"
         data-log-selected={props.isLogSelected}
+        data-trace-active={props.isLogSelected}
         data-located={props.isLocated === true}
         onClick={handleInspect}
       >
@@ -151,7 +152,8 @@ export function MessageBubble(props: MessageBubbleProps): react.JSX.Element {
             <antd.Tooltip title={`点击查看关联会话 ${entry.sessionId} 完整执行轨迹`}>
               <button
                 type="button"
-                className="jb-turn__foot-btn"
+                className="jb-turn__foot-btn jb-turn__foot-btn--trace"
+                data-active={props.isLogSelected}
                 onClick={(ev) => {
                   ev.stopPropagation();
                   props.onInspectLog({ sessionId: entry.sessionId });
@@ -194,6 +196,7 @@ export function MessageBubble(props: MessageBubbleProps): react.JSX.Element {
     <div
       className="jb-turn jb-turn--assistant jb-turn--inspectable"
       data-log-selected={props.isLogSelected}
+      data-trace-active={props.isLogSelected}
       data-located={props.isLocated === true}
       onClick={handleInspect}
     >
@@ -267,7 +270,8 @@ export function MessageBubble(props: MessageBubbleProps): react.JSX.Element {
           <antd.Tooltip title={`点击查看关联会话 ${entry.sessionId} 完整执行轨迹`}>
             <button
               type="button"
-              className="jb-turn__foot-btn"
+              className="jb-turn__foot-btn jb-turn__foot-btn--trace"
+              data-active={props.isLogSelected}
               onClick={(ev) => {
                 ev.stopPropagation();
                 props.onInspectLog({ sessionId: entry.sessionId });

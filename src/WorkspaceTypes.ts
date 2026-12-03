@@ -2,7 +2,7 @@
  * 积木 AI 多工作区（Workspaces）插件强类型契约定义：
  * 与 Bots 平行正交于 Sessions 之上，严格禁止任何字段存储或对外暴露宿主机绝对路径。
  */
-import type { SessionState } from './SessionTypes.ts';
+import type { EntryTraceSnapshot, SessionState } from './SessionTypes.ts';
 
 /** 持久化工作区记录（workspaces 表映射，仅存相对 <dataDir>/workspaces/ 的安全相对路径）。 */
 export interface WorkspaceRecord {
@@ -55,13 +55,14 @@ export interface WorkspaceFilesQuery {
 
 /** 在工作区内新建根会话或分叉子会话单对象入参。 */
 export interface WorkspaceSessionInput {
-  readonly workspaceId: string;           /** 目标工作区 ID */
-  readonly text: string;                  /** 首条指令正文（必填非空） */
-  readonly botId?: string;                /** 可选指定机器人 ID 或名称 */
-  readonly model?: string;                /** 可选指定模型标识 */
-  readonly kind?: string;                 /** 可选会话类型（front / work） */
-  readonly forkFromSessionId?: string;    /** 可选分叉来源 20 位会话编号（须同工作区） */
-  readonly sender?: string;               /** 可选发起者标识 */
+  readonly workspaceId: string;                /** 目标工作区 ID */
+  readonly text: string;                       /** 首条指令正文（必填非空） */
+  readonly botId?: string;                     /** 可选指定机器人 ID 或名称 */
+  readonly model?: string;                     /** 可选指定模型标识 */
+  readonly kind?: string;                      /** 可选会话类型（front / work） */
+  readonly forkFromSessionId?: string;         /** 可选分叉来源 20 位会话编号（须同工作区） */
+  readonly sender?: string;                    /** 可选发起者标识 */
+  readonly entryTrace?: EntryTraceSnapshot;    /** 可选入站入口与调用链追踪快照 */
 }
 
 /** 工作区内新建或分叉会话成功回执摘要。 */

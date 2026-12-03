@@ -5,6 +5,7 @@
  * 全量校验本机/Bearer 鉴权且绝不向响应体泄露任何宿主机绝对路径。
  */
 import * as recordUtils from '../../utils/RecordUtils.js';
+import * as traceFormat from '../../utils/TraceFormat.js';
 import * as chatHelpers from './ChatHelpers.js';
 
 /** 默认工作区会话地图返回节点上限。 */
@@ -393,11 +394,29 @@ export function 注册工作区路由(deps) {
         body, keys: ['sender'], maxLength: MAX_WS_FIELD_LENGTH, label: 'sender',
       });
 
+      const sourceLocation = traceFormat.捕捉入口源码位置();
       const started = await bus.callFn({
         from: 'ch_web_api',
         plugin: 'workspaces',
         fn: 'startOrForkSession',
-        args: [{ workspaceId, text, botId, model, kind, forkFromSessionId, sender }],
+        args: [
+          {
+            workspaceId,
+            text,
+            botId,
+            model,
+            kind,
+            forkFromSessionId,
+            sender,
+            entryTrace: {
+              channel: 'workspace',
+              endpoint: 'POST /api/workspaces/:workspaceId/sessions',
+              handler: 'WorkspaceRoutes.postWorkspaceSession',
+              sourceLocation,
+              callChain: ['WorkspaceRoutes.postWorkspaceSession', 'workspaces.startOrForkSession'],
+            },
+          },
+        ],
         reason: 'HTTP 请求在工作区内发起根会话或从任意节点分叉新并发会话',
       });
       await reply.code(202).send({ ok: true, accepted: true, ...started });

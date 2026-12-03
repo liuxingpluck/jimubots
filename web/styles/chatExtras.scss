@@ -221,7 +221,7 @@
   align-items: center;
   gap: 3px;
   padding: 1px 6px;
-  border: none;
+  border: 1px solid transparent;
   border-radius: 5px;
   background: transparent;
   color: var(--jb-text-muted);
@@ -232,6 +232,13 @@
   &:hover {
     background: var(--jb-bg-surface-hover);
     color: var(--jb-text-primary);
+  }
+
+  &--trace[data-active='true'] {
+    border-color: var(--jb-cyan-border);
+    background: var(--jb-cyan-soft);
+    color: var(--jb-cyan);
+    font-weight: 600;
   }
 }
 

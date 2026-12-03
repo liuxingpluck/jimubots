@@ -16,11 +16,13 @@ export interface TraceStepNode {
   readonly id: string;                 /** 唯一渲染键 */
   readonly lineNo: number;             /** 原日志 1 基行号 */
   readonly time: string;               /** 触发时钟 HH:mm:ss.SSS */
-  readonly tag: string;                /** 类别标签（CALL / EMIT / HANDLE / HTTP / READ / MOUNT） */
+  readonly tag: string;                /** 类别标签（ENTRY / CALL / EMIT / HANDLE / HTTP / READ / MOUNT） */
   readonly target: string;             /** 调用链或路由主体 */
   readonly reason: string;             /** 中文业务说明 */
   readonly location: string;           /** 相对 src/ 的源码文件与行号 */
   readonly durationMs: string;         /** 耗时文本（如 0.2ms） */
+  readonly entryEndpoint?: string;     /** 入口 API 或事件标识（仅 ENTRY / HTTP 步骤） */
+  readonly callChain?: readonly string[];  /** 入站经过的函数调用链（仅 ENTRY 步骤） */
   detail: string;                      /** 缩略载荷或返回值说明 */
   payloadRef?: TracePayloadRef;        /** 可选完整脱敏 JSON 快照引用 */
   readonly isError: boolean;           /** 是否包含失败或异常标记 */
@@ -95,6 +97,17 @@ function parseStructuredSegments(input: {
   let reason = '';
   let durationMs = '';
   const detailParts: string[] = [];
+  const callChain: string[] = [];
+  let entryEndpoint: string | undefined;
+  if (input.tag === 'ENTRY' || input.tag === 'HTTP') {
+    const arrowIdx = target.indexOf(' -> ');
+    if (arrowIdx > 0) {
+      entryEndpoint = target.slice(0, arrowIdx).trim();
+    }
+    if (entryEndpoint === undefined && target.length > 0) {
+      entryEndpoint = target;
+    }
+  }
 
   for (let index = 1; index < rawSegments.length; index += 1) {
     const seg = readTextOrFallback({ value: rawSegments[index], fallback: '' }).trim();
@@ -103,6 +116,16 @@ function parseStructuredSegments(input: {
     }
     if (reason.length === 0 && (seg.startsWith('说明：') || seg.startsWith('初始化：'))) {
       reason = cleanReasonSegment({ text: seg });
+      continue;
+    }
+    if (seg.startsWith('链路：')) {
+      const rawChain = seg.slice('链路：'.length).trim();
+      for (const hop of rawChain.split(/\s*(?:->|→)\s*/u)) {
+        const cleanHop = hop.trim();
+        if (cleanHop.length > 0) {
+          callChain.push(cleanHop);
+        }
+      }
       continue;
     }
 
@@ -133,6 +156,10 @@ function parseStructuredSegments(input: {
     detailParts.push(seg);
   }
 
+  let resolvedChain: readonly string[] | undefined;
+  if (callChain.length > 0) {
+    resolvedChain = callChain;
+  }
   const lowerRaw = input.raw.toLowerCase();
   const isError = input.tag === 'ERROR' || lowerRaw.includes('fail ') || input.raw.includes('失败');
   return {
@@ -144,6 +171,8 @@ function parseStructuredSegments(input: {
     reason,
     location,
     durationMs,
+    entryEndpoint,
+    callChain: resolvedChain,
     detail: detailParts.join('  |  '),
     isError,
     raw: input.raw,

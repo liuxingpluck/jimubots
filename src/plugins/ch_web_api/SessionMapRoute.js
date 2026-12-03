@@ -4,9 +4,9 @@
  * 暴露 GET /api/sessions/map?botId=<id>&limit=120，按需返回节点短预览、并发波次与分叉血缘边。
  */
 import * as recordUtils from '../../utils/RecordUtils.js';
+import * as sessionMapCore from '../../utils/SessionMapCore.js';
+import * as sessionMapDb from '../../utils/SessionMapDb.js';
 import * as chatHelpers from './ChatHelpers.js';
-import * as mapHelper from './SessionMapHelper.js';
-import * as mapQuery from './SessionMapQuery.js';
 
 /** 默认会话地图返回节点数上限。 */
 const DEFAULT_MAP_LIMIT = 120;
@@ -70,7 +70,7 @@ export function 注册会话地图路由(deps) {
     }
 
     const nowMs = Date.now();
-    const merged = mapQuery.mergeStoredAndMemorySessions({
+    const merged = sessionMapDb.mergeStoredAndMemorySessions({
       storedList,
       memSessions,
       botIdFilter: botId,
@@ -78,8 +78,8 @@ export function 注册会话地图路由(deps) {
       nowMs,
     });
     const sessionIds = merged.summaries.map((item) => item.id);
-    const dbStatsById = mapQuery.查询地图消息统计({ bus, sessionIds });
-    const graph = mapHelper.assembleMapGraph({
+    const dbStatsById = sessionMapDb.查询地图消息统计({ bus, sessionIds });
+    const graph = sessionMapCore.assembleMapGraph({
       summaries: merged.summaries,
       memById: merged.memById,
       dbStatsById,

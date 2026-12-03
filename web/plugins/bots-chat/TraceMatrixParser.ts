@@ -7,10 +7,11 @@ import type * as traceParser from './TraceTimelineParser.ts';
 /** 矩阵单元格内的单条插件动作描述。 */
 export interface MatrixCellEntry {
   readonly id: string;                                  /** 唯一渲染键 */
-  readonly tag: string;                                 /** 类别标签（CALL / EMIT / HANDLE / HTTP / READ） */
+  readonly tag: string;                                 /** 类别标签（ENTRY / CALL / EMIT / HANDLE / HTTP / READ） */
   readonly action: string;                              /** 关键动作摘要 */
   readonly reason: string;                              /** 中文业务说明 */
   readonly preview: string;                             /** 关键参数 / 返回值预览 */
+  readonly callChain?: readonly string[];               /** 入站经过的函数调用链（仅 ENTRY 步骤） */
   readonly durationMs: string;                          /** 耗时文本 */
   readonly location: string;                            /** 相对 src/ 的源码文件与行号 */
   readonly payloadRef?: traceParser.TracePayloadRef;    /** 可选完整脱敏 JSON 快照引用 */
@@ -44,7 +45,7 @@ function parsePluginAndAction(node: traceParser.TraceStepNode): { readonly plugi
   const { tag, target, location } = node;
   const clean = target.trim();
   const arrowIdx = clean.indexOf(' -> ');
-  if (tag === 'HTTP' && arrowIdx > 0) {
+  if ((tag === 'ENTRY' || tag === 'HTTP') && arrowIdx > 0) {
     return { plugin: clean.slice(arrowIdx + 4).trim(), action: clean.slice(0, arrowIdx).trim() };
   }
   if ((tag === 'CALL' || tag === 'READ' || tag === 'EMIT') && arrowIdx > 0) {
@@ -81,7 +82,12 @@ function classifyPhase(input: {
   readonly node: traceParser.TraceStepNode; readonly currentPhase: string; readonly hasBeforeModel: boolean;
 }): { readonly phase: string; readonly forceNewStep: boolean } {
   const target = input.node.target;
-  if (input.node.tag === 'HTTP' || target.includes('bots.receiveMessage') || target.includes('sessions.create')) {
+  if (
+    input.node.tag === 'ENTRY'
+    || input.node.tag === 'HTTP'
+    || target.includes('bots.receiveMessage')
+    || target.includes('sessions.create')
+  ) {
     return { phase: 'ingress', forceNewStep: false };
   }
   if (target.includes('tools.listForKind')) {
@@ -119,8 +125,8 @@ function pushMatrixCell(input: {
   if (list === undefined) { list = []; rowMap[input.stepKey] = list; }
   list.push({
     id: input.node.id, tag: input.node.tag, action, reason: input.node.reason, preview: input.node.detail,
-    durationMs: input.node.durationMs, location: input.node.location, payloadRef: input.node.payloadRef,
-    isError: input.node.isError,
+    callChain: input.node.callChain, durationMs: input.node.durationMs, location: input.node.location,
+    payloadRef: input.node.payloadRef, isError: input.node.isError,
   });
 }
 
@@ -134,7 +140,7 @@ export function buildTraceMatrix(input: { readonly nodes: readonly traceParser.T
   const seenPlugins = new Set<string>();
   const cells: Record<string, Record<string, MatrixCellEntry[]>> = {};
   const buckets: Array<{
-    readonly key: string; readonly stepNo: number; readonly phase: string;
+    readonly key: string; readonly phase: string;
     startTime: string; totalMs: number; hasBeforeModel: boolean;
   }> = [];
   for (const topNode of input.nodes) {
@@ -145,9 +151,9 @@ export function buildTraceMatrix(input: { readonly nodes: readonly traceParser.T
     const classified = classifyPhase({ node: topNode, currentPhase, hasBeforeModel });
     let bucket = prev;
     if (bucket === undefined || classified.phase !== currentPhase || classified.forceNewStep) {
-      const stepNo = buckets.length + 1;
+      const bucketIdx = buckets.length;
       bucket = {
-        key: `step-${String(stepNo)}`, stepNo, phase: classified.phase,
+        key: `step-${String(bucketIdx)}`, phase: classified.phase,
         startTime: topNode.time, totalMs: 0, hasBeforeModel: false,
       };
       buckets.push(bucket);
@@ -164,7 +170,17 @@ export function buildTraceMatrix(input: { readonly nodes: readonly traceParser.T
     }
     if (topMs === 0 && childMs > 0) { bucket.totalMs += childMs; }
   }
+  let nextStepNo = 1;
+  let usedStepZero = false;
   const columns: MatrixStepColumn[] = buckets.map((item) => {
+    let stepNo = nextStepNo;
+    if (item.phase === 'ingress' && !usedStepZero) {
+      stepNo = 0;
+      usedStepZero = true;
+    }
+    if (stepNo === nextStepNo) {
+      nextStepNo += 1;
+    }
     let title = '执行步骤';
     const matched = PHASE_TITLES[item.phase];
     if (matched !== undefined) { title = matched; }
@@ -172,7 +188,7 @@ export function buildTraceMatrix(input: { readonly nodes: readonly traceParser.T
     if (item.totalMs > 0 && item.totalMs < 10) { totalDurationLabel = `${item.totalMs.toFixed(1)}ms`; }
     if (item.totalMs >= 10 && item.totalMs < 1000) { totalDurationLabel = `${String(Math.round(item.totalMs))}ms`; }
     if (item.totalMs >= 1000) { totalDurationLabel = `${(item.totalMs / 1000).toFixed(2)}s`; }
-    const { key, stepNo, phase, startTime } = item;
+    const { key, phase, startTime } = item;
     return { key, stepNo, title, phase, totalDurationLabel, startTime };
   });
   return { columns, plugins, cells };

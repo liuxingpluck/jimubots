@@ -5,6 +5,7 @@
 import type * as cordis from 'cordis';
 import type * as bunDrizzle from 'drizzle-orm/bun-sqlite';
 import type {
+  CreateSessionOptions,
   MergeMessageInput,
   MergeOutcome,
   ReceiveMessageInput,
@@ -16,7 +17,6 @@ import type {
   SessionState,
   ToolCall,
   ToolOutcome,
-  CreateSessionOptions,
 } from './SessionTypes.ts';
 import type { WorkspacesApi } from './WorkspaceTypes.ts';
 

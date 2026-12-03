@@ -49,6 +49,7 @@ export function RunningTurnCard(props: RunningTurnCardProps): react.JSX.Element 
     <div
       className="jb-turn jb-turn--assistant jb-turn--inspectable"
       data-log-selected={props.isLogSelected}
+      data-trace-active={props.isLogSelected}
       data-located={props.isLocated === true}
       onClick={() => {
         if (hasSid) {
@@ -69,6 +70,8 @@ export function RunningTurnCard(props: RunningTurnCardProps): react.JSX.Element 
             <antd.Button
               size="small"
               type="text"
+              className="jb-turn__foot-btn jb-turn__foot-btn--trace"
+              data-active={props.isLogSelected}
               icon={<antdIcons.ProfileOutlined />}
               onClick={(ev) => {
                 ev.stopPropagation();
@@ -120,6 +123,7 @@ export function ToolResultCard(props: ToolResultCardProps): react.JSX.Element {
     <div
       className="jb-turn jb-turn--assistant jb-turn--inspectable"
       data-log-selected={props.isLogSelected}
+      data-trace-active={props.isLogSelected}
       data-located={props.isLocated === true}
       onClick={props.onInspect}
     >
@@ -131,7 +135,10 @@ export function ToolResultCard(props: ToolResultCardProps): react.JSX.Element {
           </span>
           <span className="jb-assistant-card__meta">
             {hasSid && (
-              <span className="jb-turn__foot-btn">
+              <span
+                className="jb-turn__foot-btn jb-turn__foot-btn--trace"
+                data-active={props.isLogSelected}
+              >
                 <antdIcons.ProfileOutlined />
                 <span>会话 #{entry.sessionId.slice(-8)} · 轨迹</span>
               </span>

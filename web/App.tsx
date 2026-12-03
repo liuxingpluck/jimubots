@@ -265,21 +265,26 @@ function AppShell(): react.JSX.Element {
         </div>
       </header>
 
-      {currentNav === 'bots' && (
-        <botsChatView.BotsChatView
-          mobileSidebarOpen={mobileSidebarOpen}
-          onCloseMobileSidebar={() => setMobileSidebarOpen(false)}
-        />
-      )}
+      <div className="jb-main-shell">
+        <div className="jb-main-content">
+          {currentNav === 'bots' && (
+            <botsChatView.BotsChatView
+              mobileSidebarOpen={mobileSidebarOpen}
+              onCloseMobileSidebar={() => setMobileSidebarOpen(false)}
+            />
+          )}
 
-      {currentNav === 'workspace' && (
-        <workspacesView.WorkspacesView
-          mobileSidebarOpen={mobileSidebarOpen}
-          onCloseMobileSidebar={() => setMobileSidebarOpen(false)}
-        />
-      )}
+          {currentNav === 'workspace' && (
+            <workspacesView.WorkspacesView
+              mobileSidebarOpen={mobileSidebarOpen}
+              onCloseMobileSidebar={() => setMobileSidebarOpen(false)}
+            />
+          )}
+        </div>
 
-      <sessionLogDrawer.SessionLogDrawer />
+        <sessionLogDrawer.SessionLogDrawer />
+      </div>
+
       <settingsDrawer.SettingsDrawer />
       <guideModal.InteractiveGuideModal />
 

@@ -1,19 +1,17 @@
 // @ts-check
 /**
  * 积木 AI 飞书渠道插件主入口（Cordis Service: feishu，模块名 ch_feishu）：
- * 收口并发入站限流闸门、鉴权与白名单过滤、SQLite 复合主键原子去重与前置异常释放、
+ * 收口鉴权与白名单过滤、SQLite 复合主键原子去重与前置异常释放、
  * Typing 表情安全加删、流式媒体落盘、bots.receiveMessage 1 秒连发合并（仅尾条回复），并暴露 status / reconnect / sendText。
  */
 import * as cordis from 'cordis';
 import * as recordUtils from '../../utils/RecordUtils.js';
+import * as traceFormat from '../../utils/TraceFormat.js';
 import * as runtimeMod from './ClientRuntime.js';
 import * as configMod from './Config.js';
 import * as dedupeMod from './DedupeStore.js';
 import * as mediaMod from './Media.js';
 import * as parserMod from './MessageParser.js';
-
-/** 单插件最大并发入站处理管线数量上限（防高并发附件风暴）。 */
-export const MAX_CONCURRENT_INBOUND = 8;
 
 /** Cordis 飞书多应用渠道服务。 */
 export class ChFeishu extends cordis.Service {
@@ -56,10 +54,6 @@ export class ChFeishu extends cordis.Service {
     this.autoConnect = config.autoConnect !== false;
     /** @private @type {boolean} */
     this.disposed = false;
-    /** @private @type {number} */
-    this.activeInboundCount = 0;
-    /** @private @readonly @type {Array<(ok: boolean) => void>} */
-    this.inboundWaiters = [];
 
     const appConfig = this.bus.readVal({
       from: 'ch_feishu', plugin: 'resources', key: 'config',
@@ -94,7 +88,6 @@ export class ChFeishu extends cordis.Service {
     this.ctx.effect(() => {
       return async () => {
         this.disposed = true;
-        this.drainInboundWaiters();
         this.dedupe.stop();
         await this.runtime.stopAll();
       };
@@ -118,41 +111,6 @@ export class ChFeishu extends cordis.Service {
           + '且未开启 allow_all_users，将拒绝全部入站消息',
         );
       }
-    }
-  }
-
-  /** @private 获取并发入站处理槽位（受 MAX_CONCURRENT_INBOUND 限流）。 @returns {Promise<boolean>} */
-  acquireInboundSlot() {
-    if (this.disposed) return Promise.resolve(false);
-    if (this.activeInboundCount < MAX_CONCURRENT_INBOUND) {
-      this.activeInboundCount += 1;
-      return Promise.resolve(true);
-    }
-    return new Promise((resolve) => {
-      this.inboundWaiters.push(resolve);
-    });
-  }
-
-  /** @private 释放并发入站槽位并唤醒队列头部等待者。 */
-  releaseInboundSlot() {
-    if (this.activeInboundCount > 0) this.activeInboundCount -= 1;
-    while (this.inboundWaiters.length > 0 && this.activeInboundCount < MAX_CONCURRENT_INBOUND) {
-      const next = this.inboundWaiters.shift();
-      if (next === undefined) continue;
-      if (this.disposed) {
-        next(false);
-        continue;
-      }
-      this.activeInboundCount += 1;
-      next(true);
-    }
-  }
-
-  /** @private 停机时清空等待队列，防止入站协程挂死。 */
-  drainInboundWaiters() {
-    while (this.inboundWaiters.length > 0) {
-      const waiter = this.inboundWaiters.shift();
-      if (waiter !== undefined) waiter(false);
     }
   }
 
@@ -195,7 +153,7 @@ export class ChFeishu extends cordis.Service {
   }
 
   /**
-   * 处理单条飞书入站消息：全链路 try/catch 兜底、并发闸门限流、复合主键去重与失败释放、Typing 安全清理。
+   * 处理单条飞书入站消息：解析白名单、原子去重、下载媒体、经 bots.receiveMessage 合并开跑并尾条分片回复。
    * @private
    * @param {{ readonly entry: import('./ClientRuntime.js').FeishuAppRuntimeEntry, readonly event: unknown }} input 参数。
    * @returns {Promise<void>} 处理完成承诺。
@@ -203,20 +161,20 @@ export class ChFeishu extends cordis.Service {
   async handleInboundEvent(input) {
     if (this.disposed) return;
 
-    const entry = input.entry;
-    const secrets = this.feishuConfig.apps.map((a) => a.appSecret);
-    let claimed = false;
-    let delivered = false;
-    let slotAcquired = false;
-    let reactionId = '';
-    let msgId = '';
+    const entry = input.entry;                                       // 目标飞书应用运行时条目
+    const secrets = this.feishuConfig.apps.map((a) => a.appSecret);  // 所有应用密钥列表（报错脱敏用）
+    let claimed = false;                                             // 是否已抢占去重键
+    let delivered = false;                                           // 是否已交付给 Bots
+    let reactionId = '';                                             // 处理中敲键盘表情 ID
+    let msgId = '';                                                  // 当前入站消息 ID
 
     try {
+      // ==================== 1. 解析入站事件与白名单校验 ====================
       const botInfo = this.bus.callFn({
         from: 'ch_feishu', plugin: 'resources', fn: 'pickBot',
         args: [entry.app.botId], reason: '读取目标机器人展示名称用于群聊 @ 过滤',
       });
-      let botName = '';
+      let botName = '';  // 目标机器人展示名称（群聊剥离 @ 用）
       if (botInfo !== undefined) botName = botInfo.name;
 
       const parsed = parserMod.parseInboundEvent({
@@ -240,10 +198,7 @@ export class ChFeishu extends cordis.Service {
         return;
       }
 
-      const gotSlot = await this.acquireInboundSlot();
-      if (!gotSlot || this.disposed) return;
-
-      slotAcquired = true;
+      // ==================== 2. 原子去重抢占与敲键盘表情 ====================
       claimed = this.dedupe.tryClaim({
         messageId: parsed.messageId, appId: entry.app.appId, chatId: parsed.chatId,
       });
@@ -251,34 +206,47 @@ export class ChFeishu extends cordis.Service {
 
       entry.processedCount += 1;
       reactionId = await this.runtime.addTypingReaction({ entry, messageId: parsed.messageId });
+
+      // ==================== 3. 下载媒体与解析入站正文 ====================
       const resolved = await mediaMod.resolveInboundContent({
         client: entry.client, bus: this.bus, botId: entry.app.botId,
         parsed, botOpenId: entry.botOpenId, botName, secrets,
       });
       if (resolved.text.length === 0) return;
 
-      let senderTag = parsed.chatId;
+      // ==================== 4. 构造入口快照并投递 Bots 收件 ====================
+      let senderTag = parsed.chatId;  // 优先使用发送者 open_id 作为会话发言人标识
       if (parsed.senderOpenId.length > 0) senderTag = parsed.senderOpenId;
       const metadata = {
         appIdPrefix: entry.appIdPrefix, chatId: parsed.chatId, chatType: parsed.chatType,
         messageId: parsed.messageId, parentId: parsed.parentId, senderOpenId: parsed.senderOpenId,
         isOwner: parsed.isOwner, attachments: resolved.attachments,
       };
+      const sourceLocation = traceFormat.捕捉入口源码位置();  // 飞书入站精确源码定位
       const outcome = await this.bus.callFn({
         from: 'ch_feishu', plugin: 'bots', fn: 'receiveMessage',
         args: [{
           channel: 'feishu', botId: entry.app.botId, sender: senderTag, text: resolved.text,
           scopeKey: parsed.scopeKey, mergeKey: parsed.mergeKey, metadata,
+          entryTrace: {
+            channel: 'feishu',
+            endpoint: 'FEISHU im.message.receive_v1',
+            handler: 'ChFeishu.handleInboundEvent',
+            sourceLocation,
+            callChain: ['ch_feishu.handleInboundEvent', 'bots.receiveMessage'],
+          },
         }],
         reason: '飞书入站消息经 bots.receiveMessage 1 秒合并后开跑会话',
       });
       delivered = true;
+
+      // ==================== 5. 尾条等待回复并分段发送 ====================
       if (outcome.index < outcome.count - 1) return;
 
       const finalRow = await outcome.turn.runResult;
       if (entry.client === undefined) return;
 
-      let replyText = '';
+      let replyText = '';  // 本轮待发送回飞书聊天的最终文本
       if (finalRow.state === 'done' && finalRow.reply.trim().length > 0) replyText = finalRow.reply.trim();
       if (finalRow.state === 'failed' && parsed.chatType === 'p2p') {
         replyText = '处理消息时遇到服务内部异常，请稍后重试。';
@@ -309,7 +277,6 @@ export class ChFeishu extends cordis.Service {
           /* 忽略清理表情异常 */
         }
       }
-      if (slotAcquired) this.releaseInboundSlot();
     }
   }
 }

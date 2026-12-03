@@ -73,6 +73,15 @@ export interface SessionSeed {
   readonly meta?: Record<string, unknown>;          /** 历史插件扩展元数据快照 */
 }
 
+/** 入站请求真实入口与函数调用链追踪快照（用于补全单会话切片日志第 0 步）。 */
+export interface EntryTraceSnapshot {
+  readonly channel: string;                 /** 入站渠道标识（如 web / workspace / feishu） */
+  readonly endpoint: string;                /** 真实入口端点（如 POST /api/message/async） */
+  readonly handler: string;                 /** 首跳路由或事件处理函数名称 */
+  readonly sourceLocation: string;          /** 相对 src/ 的精确源码文件与行号 */
+  readonly callChain: readonly string[];    /** 到达会话创建前经过的有序函数调用链 */
+}
+
 /** 创建新会话或从历史种子恢复会话的可选参数。 */
 export interface CreateSessionOptions {
   readonly id?: string;                          /** 指定会话 ID（省略则生成 20 位时间有序 ID） */
@@ -83,6 +92,7 @@ export interface CreateSessionOptions {
   readonly handledBotIds?: readonly string[];    /** 显式指定历史处理机器人 ID 列表 */
   readonly meta?: Record<string, unknown>;       /** 初始插件扩展元数据 */
   readonly seed?: SessionSeed;                   /** 从外部恢复会话状态的种子数据 */
+  readonly entryTrace?: EntryTraceSnapshot;      /** 可选入站入口与调用链追踪快照 */
 }
 
 /** 写入会话扩展数据入参。 */
@@ -153,4 +163,5 @@ export interface ReceiveMessageInput {
   readonly scopeKey?: string;                     /** 可选多租户/访客隔离域键 */
   readonly metadata?: Record<string, unknown>;    /** 可选渠道附加扩展元数据 */
   readonly mergeKey?: string;                     /** 可选自定义合并分组键 */
+  readonly entryTrace?: EntryTraceSnapshot;       /** 可选入站入口与调用链追踪快照 */
 }

@@ -8,6 +8,7 @@
 import * as recordUtils from '../../utils/RecordUtils.js';
 import * as sessionMapCore from '../../utils/SessionMapCore.js';
 import * as sessionMapDb from '../../utils/SessionMapDb.js';
+import * as traceSummary from '../../utils/TraceSummary.js';
 import * as workSessionGuard from '../../utils/WorkSessionGuard.js';
 import * as helpers from './WorkspaceHelpers.js';
 import * as workspaceOps from './WorkspaceOps.js';
@@ -146,6 +147,8 @@ export async function startOrForkSession(params) {
     meta.maxSteps = workSessionGuard.WORK_SESSION_MAX_STEPS;
   }
 
+  const entryTrace = traceSummary.规整入口追踪快照({ raw: input.entryTrace, fallbackChannel: 'workspace' });
+
   try {
     const createdAt = Date.now();
     const session = params.bus.callFn({
@@ -160,6 +163,7 @@ export async function startOrForkSession(params) {
           currentBotId: bot.botId,
           handledBotIds: [bot.botId],
           meta,
+          entryTrace,
         },
       ],
       reason: '在工作区创建 20 位并发会话并记录归属与分叉血缘',

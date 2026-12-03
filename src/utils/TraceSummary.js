@@ -11,6 +11,9 @@ const MAX_PREVIEW_CHARS = 48;
 /** 合法会话 ID 格式正则（允许 20 位数字及常见安全字母数字短横线标识符，拦截路径穿越）。 */
 const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]{6,64}$/u;
 
+/** 合法入站入口源码位置白名单正则（严格限制相对 src/ 的文件与正整数行号）。 */
+const SAFE_ENTRY_LOC_RE = /^[A-Za-z0-9_./-]+\.(?:js|ts|tsx|mjs):\d+$/u;
+
 /**
  * 折叠换行并截断过长正文为单行可读预览。
  * 建议英文：clipPreview
@@ -270,4 +273,31 @@ export function 提炼事件摘要(input) {
   }
 
   return 提炼模型与工具载荷摘要({ firstRec, parts });
+}
+
+/**
+ * 规整并安全校验入站入口追踪快照（擦除非法或含盘符路径，防止宿主机路径泄漏）。
+ * 建议英文：normalizeEntryTrace
+ * @param {{ readonly raw: unknown, readonly fallbackChannel: string }} input 原始入口对象与默认渠道名。
+ * @returns {import('../Types.ts').EntryTraceSnapshot | undefined} 规整后的入口快照或 undefined。
+ */
+export function 规整入口追踪快照(input) {
+  const rec = 转为对象视图(input.raw);
+  if (rec === undefined) return undefined;
+
+  const endpoint = recordUtils.readStringField({ record: rec, keys: ['endpoint'] });
+  const rawLoc = recordUtils.readStringField({ record: rec, keys: ['sourceLocation'] });
+  if (endpoint.length === 0 && rawLoc.length === 0) return undefined;
+
+  let sourceLocation = 'unknown:0';
+  if (SAFE_ENTRY_LOC_RE.test(rawLoc) && !rawLoc.includes('..')) {
+    sourceLocation = rawLoc;
+  }
+  let channel = recordUtils.readStringField({ record: rec, keys: ['channel'] });
+  if (channel.length === 0) {
+    channel = input.fallbackChannel;
+  }
+  const handler = recordUtils.readStringField({ record: rec, keys: ['handler'] });
+  const callChain = recordUtils.readStringList(rec.callChain);
+  return { channel, endpoint, handler, sourceLocation, callChain };
 }

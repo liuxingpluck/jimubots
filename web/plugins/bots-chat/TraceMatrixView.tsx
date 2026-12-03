@@ -20,6 +20,7 @@ export interface TraceMatrixViewProps {
 /** 常见核心插件显示色标查表。 */
 const PLUGIN_ACCENT_CLASS: Readonly<Record<string, string>> = {
   ch_web_api: 'is-web',
+  ch_feishu: 'is-bots',
   bots: 'is-bots',
   sessions: 'is-sessions',
   'model-runner': 'is-model',
@@ -59,6 +60,12 @@ function MatrixEntryCard(props: {
       <div className="jb-trace-matrix__action" title={entry.reason}>
         {entry.action}
       </div>
+
+      {entry.callChain !== undefined && entry.callChain.length > 0 && (
+        <div className="jb-trace-matrix__chain" title={entry.callChain.join(' → ')}>
+          {entry.callChain.join(' → ')}
+        </div>
+      )}
 
       {entry.reason.length > 0 && (
         <div className="jb-trace-matrix__reason" title={entry.reason}>

@@ -6,6 +6,7 @@
  */
 import * as recordUtils from '../../utils/RecordUtils.js';
 import * as sessionMapDb from '../../utils/SessionMapDb.js';
+import * as traceSummary from '../../utils/TraceSummary.js';
 
 /** 20 位数字会话编号校验正则。 */
 const SESSION_ID20_RE = /^\d{20}$/u;
@@ -24,6 +25,7 @@ const RESERVED_META_KEYS = new Set([
   'currentBotId',
   'handledBotIds',
   'maxSteps',
+  'entryTrace',
 ]);
 
 /**
@@ -264,6 +266,11 @@ export function 接收渠道消息(params) {
   const bot = 解析机器人与模型({ bus: params.bus, botId: input.botId, model: input.model });
   校验同工作区分叉({ bus: params.bus, forkFromSessionId, targetWorkspace: bot.workspace });
   const meta = 构造会话元数据({ bot, channel, sender, scopeKey, forkFromSessionId, metadata: input.metadata });
+  let rawEntryTrace = /** @type {unknown} */ (input.entryTrace);
+  if (rawEntryTrace === undefined && recordUtils.isPlainObject(input.metadata)) {
+    rawEntryTrace = input.metadata.entryTrace;
+  }
+  const entryTrace = traceSummary.规整入口追踪快照({ raw: rawEntryTrace, fallbackChannel: channel });
   const mergeKey = 计算合并分组键({
     channel,
     botId: bot.botId,
@@ -291,6 +298,7 @@ export function 接收渠道消息(params) {
           currentBotId: bot.botId,
           handledBotIds: [bot.botId],
           meta,
+          entryTrace,
         },
       ],
       reason: '统一渠道收件：窗口收口后新建 20 位并发会话并开跑',
