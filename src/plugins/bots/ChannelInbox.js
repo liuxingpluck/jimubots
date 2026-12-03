@@ -247,9 +247,10 @@ function 计算合并分组键(input) {
  * 建议英文：receiveChannelMessage
  * @param {{
  *   readonly bus: import('../../Bus.ts').Bus,
- *   readonly merger: import('./MessageMerge.js').连发合并器,
+ *   readonly mergeMessage: (input: import('../../Types.ts').MergeMessageInput) =>
+ *     Promise<import('../../Types.ts').MergeOutcome>,
  *   readonly input: import('../../Types.ts').ReceiveMessageInput,
- * }} params 总线门面、合并器实例与标准收件参数。
+ * }} params 总线门面、合并函数与标准收件参数。
  * @returns {Promise<import('../../Types.ts').MergeOutcome>} 本条消息所在批次的合并与会话句柄结果。
  */
 export function 接收渠道消息(params) {
@@ -308,5 +309,5 @@ export function 接收渠道消息(params) {
     return { session, runResult };
   };
 
-  return params.merger.add({ key: mergeKey, text: input.text, dispatch });
+  return params.mergeMessage({ key: mergeKey, text: input.text, dispatch });
 }

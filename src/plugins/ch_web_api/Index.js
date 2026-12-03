@@ -105,17 +105,9 @@ export class WebApiChannel extends cordis.Service {
       reason: '初始化：注册前端引导与界面偏好持久化表',
     });
 
-    // 创建无噪声 Fastify 实例并挂载来源校验与日志钩子，按静态资源 -> 系统配置 -> 会话对话顺序注册路由。
+    // 创建无噪声 Fastify 实例并挂载请求日志、静态资源与各业务路由。
     /** @private @readonly @type {import('fastify').FastifyInstance} */
     this.app = fastifyMod.fastify({ logger: false });
-    // 第一道请求钩子：非回环 Host 或跨站/跨端口 Origin 写请求直接 403，不进入后续日志钩子与业务路由。
-    this.app.addHook('onRequest', (req, reply, done) => {
-      if (!chatHelpers.是否可信本机请求({ req, serverPort: this.port })) {
-        reply.code(403).send({ ok: false, error: 'forbidden_host_or_origin' });
-        return;
-      }
-      done();
-    });
     httpTrace.挂载请求日志钩子({ app: this.app, bus: this.bus });
     staticServe.挂载前端静态路由({ app: this.app, webDistDir: this.webDistDir });
     apiRoutes.注册系统与配置路由({

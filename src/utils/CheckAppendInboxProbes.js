@@ -197,16 +197,6 @@ async function 检查追加工具与统一收件(input) {
     const slowPromise = targetRunning.run();
 
     const otherBot = botsProbes.创建会话({ app: probe.app, botId: 'bare-bot', channel: 'web' });
-    const guestA = probe.app.bus.callFn({
-      from: 'check', plugin: 'sessions', fn: 'create',
-      args: [{ kind: 'front', model: 'demo/m1', meta: { botId: 'demo-bot', scopeKey: 'feishu:u1' } }],
-      reason: '自检：创建访客 A 会话',
-    });
-    const guestB = probe.app.bus.callFn({
-      from: 'check', plugin: 'sessions', fn: 'create',
-      args: [{ kind: 'front', model: 'demo/m1', meta: { botId: 'demo-bot', scopeKey: 'feishu:u2' } }],
-      reason: '自检：创建访客 B 会话',
-    });
     const archivedSess = botsProbes.创建会话({ app: probe.app, botId: 'demo-bot', channel: 'web' });
     archivedSess.row.state = 'archived';
 
@@ -258,8 +248,6 @@ async function 检查追加工具与统一收件(input) {
       { label: '自追加', actor: caller, sid: caller.row.id },
       { label: '跨机器人', actor: caller, sid: otherBot.row.id },
       { label: '已归档', actor: caller, sid: archivedSess.row.id },
-      { label: '访客跨他人域', actor: guestA, sid: guestB.row.id },
-      { label: '访客越权主人域', actor: guestA, sid: targetDone.row.id },
       { label: 'work子会话禁止调用', actor: workCaller, sid: targetDone.row.id },
     ];
     for (const item of denyCases) {

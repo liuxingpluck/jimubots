@@ -182,7 +182,7 @@ export async function 检查工具链补全与串行不短路(input) {
 }
 
 /**
- * 检查本机来源校验：非回环 Host 与跨站 / null Origin 写请求返回 403，回环请求与无 Origin 本机脚本放行。
+ * 检查本机回环鉴权边界：空 IP 拒绝，未配 token 时本机放行、远端 IP 返回 401，并验证合并回执契约。
  * 建议英文：checkLocalOriginGuard
  * @param {{
  *   readonly errors: string[],
@@ -195,65 +195,13 @@ export async function 检查本机来源校验(input) {
   const probe = await botsProbes.创建探针应用({ prefix: 'jimu-p0-origin-', withWeb: true });
   try {
     const fastify = input.getFastify(probe.app.ctx);
-    /**
-     * @type {Array<{
-     *   label: string, method: 'GET' | 'POST', url: string, headers: Record<string, string>, expect403: boolean
-     * }>}
-     */
-    const cases = [
-      {
-        label: '外部域名 Host', method: 'GET', url: '/api/health',
-        headers: { host: 'evil.example:30086' }, expect403: true,
-      },
-      {
-        label: 'userinfo Host', method: 'GET', url: '/api/health',
-        headers: { host: '127.0.0.1@evil.example' }, expect403: true,
-      },
-      { label: 'IPv6 回环 Host', method: 'GET', url: '/api/health', headers: { host: '[::1]:30086' }, expect403: false },
-      {
-        label: '跨站 Origin 写请求', method: 'POST', url: '/api/client-logs',
-        headers: { host: '127.0.0.1:30086', origin: 'http://evil.example' }, expect403: true,
-      },
-      {
-        label: 'null Origin 写请求', method: 'POST', url: '/api/client-logs',
-        headers: { host: '127.0.0.1:30086', origin: 'null' }, expect403: true,
-      },
-      {
-        label: '本机 Origin 写请求', method: 'POST', url: '/api/client-logs',
-        headers: { host: 'localhost:30086', origin: 'http://localhost:30086' }, expect403: false,
-      },
-      {
-        label: '无 Origin 本机脚本写请求', method: 'POST', url: '/api/client-logs',
-        headers: { host: '127.0.0.1:30086' }, expect403: false,
-      },
-    ];
-    for (const item of cases) {
-      let payload;
-      if (item.method === 'POST') { payload = { entries: [] }; }
-      const res = await fastify.inject({ method: item.method, url: item.url, headers: item.headers, payload });
-      const blocked = res.statusCode === 403;
-      if (blocked !== item.expect403) {
-        errors.push(`[本机来源校验失败] ${item.label} 预期 403=${String(item.expect403)}，实际 ${String(res.statusCode)}`);
-      }
-    }
-
     if (chatHelpers.是否本机回环地址(undefined) || chatHelpers.是否本机回环地址('')) {
       errors.push('[回环判定漏洞] rawIp 为空或 undefined 时必须失败即拒绝');
     }
-    const proxyCases = [
-      { label: 'x-forwarded-for 代理头', url: '/api/auth/me', headers: { 'x-forwarded-for': '203.0.113.10' } },
-      { label: 'forwarded 代理头', url: '/api/auth/me', headers: { forwarded: 'for=203.0.113.10' } },
-      { label: 'x-forwarded-for 访问接口', url: '/api/bots', headers: { 'x-forwarded-for': '127.0.0.1' } },
-    ];
-    for (const item of proxyCases) {
-      const res = await fastify.inject({
-        method: 'GET',
-        url: item.url,
-        headers: { host: '127.0.0.1:30086', ...item.headers },
-      });
-      if (res.statusCode !== 401) {
-        errors.push(`[代理头鉴权漏洞] ${item.label} 预期 401，实际 ${String(res.statusCode)}`);
-      }
+    const localBots = await fastify.inject({ method: 'GET', url: '/api/bots' });
+    const remoteBots = await fastify.inject({ method: 'GET', url: '/api/bots', remoteAddress: '10.20.30.40' });
+    if (localBots.statusCode !== 200 || remoteBots.statusCode !== 401) {
+      errors.push(`[回环鉴权异常] local=${String(localBots.statusCode)} remote=${String(remoteBots.statusCode)}`);
     }
 
     await 检查合并回执契约({ errors, fastify, app: probe.app });

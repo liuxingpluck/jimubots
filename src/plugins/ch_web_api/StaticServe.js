@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * 积木 AI 静态前端文件托管工具（归属 ch_web_api 插件目录）：
- * 仅安全托管由 `npm run build:web` 构建输出到仓库 `dist/web/` 的前端静态资源（绝不触碰线上 runtime/web）。
+ * 仅托管由 `npm run build:web` 构建输出到仓库 `dist/web/` 的前端静态资源（防 `..` 目录穿越）。
  */
 import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
@@ -28,17 +28,6 @@ const STATIC_MIME_MAP = /** @type {Readonly<Record<string, string>>} */ ({
 
 /** 当前工具文件所在目录绝对路径。 */
 const MODULE_DIR = path.dirname(url.fileURLToPath(import.meta.url));
-
-/** 前端入口 HTML 内容安全策略（禁止外链脚本、图片外发及页面嵌套）。 */
-const INDEX_CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data:",
-  "connect-src 'self'",
-  "frame-ancestors 'none'",
-  "base-uri 'none'",
-].join('; ');
 
 /**
  * 解析前端静态目录：定位仓库根目录下 `dist/web/` 构建产物目录（存在 `index.html` 时返回绝对路径）。
@@ -70,7 +59,7 @@ function getStaticMimeType(filePath) {
 }
 
 /**
- * 发送前端静态文件：校验并发送 `dist/web/` 目录内单个静态文件（含防 `..` 与 `realpath` 越权守卫）。
+ * 发送前端静态文件：校验并发送 `dist/web/` 目录内单个静态文件（防 `..` 穿越）。
  * @param {{
  *   readonly webDistDir: string | undefined,
  *   readonly relativePath: string,
@@ -79,53 +68,41 @@ function getStaticMimeType(filePath) {
  * @returns {Promise<boolean>} 成功发送或拦截返回 true，文件不存在返回 false。
  */
 export async function sendWebFile(input) {
-  const webDistDir = input.webDistDir;
-  const relativePath = input.relativePath;
-  const reply = input.reply;
+  const webDistDir = input.webDistDir;                                          // 前端构建产物根目录
+  const relativePath = input.relativePath;                                      // 待访问相对静态文件路径
+  const reply = input.reply;                                                    // Fastify 响应句柄
   if (webDistDir === undefined) return false;
 
-  // 拦截空字节、父级目录穿越与反斜杠路径，防止任意本地文件读取。
-  if (relativePath.includes('\0') || relativePath.includes('..') || relativePath.includes('\\')) {
+  // ==================== 1. 拦截目录穿越与非法路径 ====================
+  if (
+    relativePath.includes('\0')
+    || relativePath.includes('..')
+    || relativePath.includes('\\')
+    || path.isAbsolute(relativePath)
+  ) {
     await reply.code(403).send({ ok: false, error: 'forbidden_static_path' });
     return true;
   }
-  if (path.isAbsolute(relativePath)) {
-    await reply.code(403).send({ ok: false, error: 'forbidden_static_path' });
-    return true;
-  }
-
-  const candidatePath = path.resolve(webDistDir, relativePath);
-  const relCheck = path.relative(webDistDir, candidatePath);
+  const candidatePath = path.resolve(webDistDir, relativePath);                 // 解析到 dist/web/ 内的磁盘路径
+  const relCheck = path.relative(webDistDir, candidatePath);                    // 验证仍处于静态根目录内
   if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
     await reply.code(403).send({ ok: false, error: 'forbidden_static_path' });
     return true;
   }
 
+  // ==================== 2. 读取静态文件并响应 ====================
   try {
     const fileStat = await fs.stat(candidatePath);
     if (!fileStat.isFile()) return false;
 
-    // 二次经 realpath 校验符号链接真实目标，阻止 symlink 越权逃逸出 dist/web。
-    const realRoot = await fs.realpath(webDistDir);
-    const realTarget = await fs.realpath(candidatePath);
-    const realRel = path.relative(realRoot, realTarget);
-    if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
-      await reply.code(403).send({ ok: false, error: 'symlink_escape_blocked' });
-      return true;
-    }
-
-    const buffer = await fs.readFile(realTarget);
-    let cacheControl = 'no-cache';
+    const buffer = await fs.readFile(candidatePath);                            // 静态资源二进制内容
+    let cacheControl = 'no-cache';                                              // HTML 主页面禁用强缓存
     if (relativePath.startsWith('assets/')) {
       cacheControl = 'public, max-age=3600';
     }
-    void reply.header('content-type', getStaticMimeType(realTarget));
+    void reply.header('content-type', getStaticMimeType(candidatePath));
     void reply.header('cache-control', cacheControl);
     void reply.header('x-content-type-options', 'nosniff');
-    if (relativePath === 'index.html') {
-      void reply.header('x-frame-options', 'DENY');
-      void reply.header('content-security-policy', INDEX_CSP);
-    }
     await reply.code(200).send(buffer);
     return true;
   } catch {

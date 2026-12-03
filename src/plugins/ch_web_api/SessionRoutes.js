@@ -280,97 +280,10 @@ export function 注册会话与对话路由(deps) {
     await reply.code(200).send({ ok: true, sessionId, stopped: wasRunning, state: memSession.row.state });
   });
 
-  app.post('/api/chat', async (req, reply) => {
-    chatHelpers.assertSessionRequestAuthorized({ bus, req });
-    const body = recordUtils.toPlainObject(req.body);
-    const messageText = recordUtils.readStringField({ record: body, keys: ['message', 'text'] });
-    if (messageText.length === 0) {
-      await reply.code(400).send({ ok: false, error: 'message 不能为空' });
-      return;
-    }
-
-    const sourceLocation = traceFormat.捕捉入口源码位置();
-    const outcome = await chatSubmit.提交连发对话({
-      bus,
-      text: messageText,
-      botId: routeHelpers.readOptionalBotId(body),
-      model: routeHelpers.readOptionalString({ body, key: 'model' }),
-      entryTrace: {
-        channel: 'web',
-        endpoint: 'POST /api/chat',
-        handler: 'SessionRoutes.postChat',
-        sourceLocation,
-        callChain: ['SessionRoutes.postChat', 'ChatSubmit.提交连发对话', 'bots.receiveMessage'],
-      },
-    });
-    // 批次内非尾条只回「已并入」回执，不等待模型，避免前端挂起或同一回复重复渲染。
-    if (!chatSubmit.是否批次尾条({ outcome })) {
-      await reply.code(200).send(chatSubmit.构造已并入回执({ outcome }));
-      return;
-    }
-    const finalRow = await outcome.turn.runResult;
-    await reply.code(200).send({
-      ok: finalRow.state === 'done',
-      sessionId: finalRow.id,
-      state: finalRow.state,
-      reply: finalRow.reply,
-      logFile: `logs/sessions/${finalRow.id}.log`,
-      merged: false,
-      mergedCount: outcome.count,
-    });
-  });
-
-  app.post('/api/message', async (req, reply) => {
-    chatHelpers.assertSessionRequestAuthorized({ bus, req });
-    const body = recordUtils.toPlainObject(req.body);
-    const messageText = recordUtils.readStringField({ record: body, keys: ['text', 'message'] });
-    if (messageText.length === 0) {
-      await reply.code(400).send({ ok: false, error: 'text 不能为空' });
-      return;
-    }
-
-    const sourceLocation = traceFormat.捕捉入口源码位置();
-    const outcome = await chatSubmit.提交连发对话({
-      bus,
-      text: messageText,
-      botId: routeHelpers.readOptionalBotId(body),
-      model: routeHelpers.readOptionalString({ body, key: 'model' }),
-      entryTrace: {
-        channel: 'web',
-        endpoint: 'POST /api/message',
-        handler: 'SessionRoutes.postMessage',
-        sourceLocation,
-        callChain: ['SessionRoutes.postMessage', 'ChatSubmit.提交连发对话', 'bots.receiveMessage'],
-      },
-    });
-    if (!chatSubmit.是否批次尾条({ outcome })) {
-      await reply.code(200).send(chatSubmit.构造已并入回执({ outcome }));
-      return;
-    }
-    const finalRow = await outcome.turn.runResult;
-    let botLabel = '助手';
-    const rawBotName = outcome.turn.session.读取扩展数据('botName');
-    if (typeof rawBotName === 'string' && rawBotName.length > 0) {
-      botLabel = rawBotName;
-    }
-    await reply.code(200).send({
-      ok: finalRow.state === 'done',
-      messageId: recordUtils.generateId20(),
-      sessionId: finalRow.id,
-      bot: botLabel,
-      reply: finalRow.reply,
-      status: finalRow.state,
-      steps: finalRow.steps,
-      toolRecords: [],
-      logFile: `logs/sessions/${finalRow.id}.log`,
-      merged: false,
-      mergedCount: outcome.count,
-    });
-  });
-
   app.post('/api/message/async', async (req, reply) => {
     chatHelpers.assertSessionRequestAuthorized({ bus, req });
-    const body = recordUtils.toPlainObject(req.body);
+    // ==================== 1. 解析并校验消息正文与可选分叉编号 ====================
+    const body = recordUtils.toPlainObject(req.body);                                  // 规范化请求体对象
     const messageText = recordUtils.readStringField({ record: body, keys: ['text', 'message'] });
     if (messageText.length === 0) {
       await reply.code(400).send({ ok: false, error: 'text 不能为空' });
@@ -379,7 +292,7 @@ export function 注册会话与对话路由(deps) {
 
     const rawForkId = routeHelpers.readOptionalString({ body, key: 'forkFromSessionId' });
     /** @type {string | undefined} */
-    let cleanForkId;
+    let cleanForkId;                                                                   // 校验后的 20 位分叉来源 ID
     if (rawForkId !== undefined) {
       const trimmedForkId = rawForkId.trim();
       if (!FORK_SESSION_ID_RE.test(trimmedForkId)) {
@@ -389,9 +302,10 @@ export function 注册会话与对话路由(deps) {
       cleanForkId = trimmedForkId;
     }
 
-    const sourceLocation = traceFormat.捕捉入口源码位置();
+    // ==================== 2. 透传 bots.receiveMessage 合并开跑 ====================
+    const sourceLocation = traceFormat.捕捉入口源码位置();                             // HTTP 入口源码定位
     /** @type {import('../../Types.ts').MergeOutcome} */
-    let outcome;
+    let outcome;                                                                       // 1 秒合并派发结果
     try {
       outcome = await chatSubmit.提交连发对话({
         bus,
@@ -408,7 +322,7 @@ export function 注册会话与对话路由(deps) {
         },
       });
     } catch (err) {
-      let errStatus = 400;
+      let errStatus = 400;                                                             // 业务校验异常状态码
       if (typeof err === 'object' && err !== null) {
         /** @type {unknown} */
         const rawStatus = Reflect.get(err, 'statusCode');
@@ -419,14 +333,30 @@ export function 注册会话与对话路由(deps) {
       await reply.code(errStatus).send({ ok: false, error: recordUtils.getErrorMessage(err) });
       return;
     }
-    if (!chatSubmit.是否批次尾条({ outcome })) {
-      await reply.code(202).send(chatSubmit.构造已并入回执({ outcome }));
+
+    // ==================== 3. 构造异步受理或并入回执 ====================
+    const session = outcome.turn.session;                                              // 批次关联的 20 位会话实例
+    const botId = session.读取扩展数据('botId');                                       // 实际受理机器人 ID
+    const botName = session.读取扩展数据('botName');                                   // 实际受理机器人名称
+    if (outcome.index < outcome.count - 1) {
+      await reply.code(202).send({
+        ok: true,
+        accepted: true,
+        merged: true,
+        mergedInto: session.row.id,
+        mergedCount: outcome.count,
+        mergedIndex: outcome.index,
+        sessionId: session.row.id,
+        botId,
+        botName,
+        state: 'merged',
+        status: 'merged',
+      });
       return;
     }
-    const session = outcome.turn.session;
     const rawStoredFork = session.读取扩展数据('forkFromSessionId');
     /** @type {string | undefined} */
-    let forkFromSessionId;
+    let forkFromSessionId;                                                             // 已落盘的分叉来源 ID
     if (typeof rawStoredFork === 'string' && rawStoredFork.length > 0) {
       forkFromSessionId = rawStoredFork;
     }
@@ -434,8 +364,8 @@ export function 注册会话与对话路由(deps) {
       ok: true,
       accepted: true,
       sessionId: session.row.id,
-      botId: session.读取扩展数据('botId'),
-      botName: session.读取扩展数据('botName'),
+      botId,
+      botName,
       model: session.row.model,
       forkFromSessionId,
       status: 'running',

@@ -1,22 +1,14 @@
 // @ts-check
 /**
  * 飞书渠道精简配置解析与密钥脱敏模块（归属 ch_feishu 插件目录）：
- * 支持 enabled、owner_open_ids、allow_all_users、ping_timeout_sec、liveness_check_sec、
- * stale_event_sec 与 apps（enabled/app_id/app_secret/bot_id/allowed_open_ids/allow_all_users），
- * 严禁在日志或状态接口回显 app_secret 明文。
+ * 支持 enabled、owner_open_ids、allow_all_users、ping_timeout_sec 与 apps 配置，严禁外泄 app_secret。
  */
 import * as recordUtils from '../../utils/RecordUtils.js';
 
-/** WS 心跳超时、保活检查与静默重连默认秒数及 appId 脱敏前缀长度。 */
+/** WS 心跳超时默认秒数（默认 10s，根治假在线）及边界常量。 */
 export const DEFAULT_PING_TIMEOUT_SEC = 10;
-export const DEFAULT_LIVENESS_CHECK_SEC = 30;
-export const DEFAULT_STALE_EVENT_SEC = 0;
 const MIN_PING_TIMEOUT_SEC = 1;
 const MAX_PING_TIMEOUT_SEC = 300;
-const MIN_LIVENESS_CHECK_SEC = 5;
-const MAX_LIVENESS_CHECK_SEC = 300;
-const MIN_STALE_EVENT_SEC = 10;
-const MAX_STALE_EVENT_SEC = 86400;
 const APP_ID_PREFIX_CHARS = 6;
 
 /** 匹配行内 Bearer 凭据、sk-* 与敏感键值赋值正则。 */
@@ -38,30 +30,27 @@ const INLINE_SECRET_KV_RE = new RegExp(
  * @typedef {{
  *   readonly enabled: boolean, readonly ownerOpenIds: readonly string[],
  *   readonly allowAllUsers?: boolean, readonly pingTimeoutSec: number,
- *   readonly livenessCheckSec?: number, readonly staleEventSec?: number,
  *   readonly apps: readonly FeishuAppConfig[],
  * }} FeishuConfig
  */
 
 /**
  * 读取多别名布尔字段。
- * @param {{
- *   readonly rec: Record<string, unknown>, readonly keys: readonly string[], readonly fallback: boolean,
- * }} input 参数。
+ * @param {{ readonly rec: Record<string, unknown>, readonly keys: readonly string[], readonly fallback: boolean }} i
  * @returns {boolean} 布尔结果。
  */
-function readBooleanAliasField(input) {
-  for (const key of input.keys) {
-    if (typeof input.rec[key] === 'boolean') return input.rec[key];
+function readBooleanAliasField(i) {
+  for (const key of i.keys) {
+    if (typeof i.rec[key] === 'boolean') return i.rec[key];
   }
-  return input.fallback;
+  return i.fallback;
 }
 
 /**
  * 读取并钳位多别名整数配置字段。
  * @param {{
  *   readonly rec: Record<string, unknown>, readonly keys: readonly string[],
- *   readonly fallback: number, readonly min: number, readonly max: number, readonly allowZero?: boolean,
+ *   readonly fallback: number, readonly min: number, readonly max: number,
  * }} input 参数。
  * @returns {number} 钳位后的整数秒数。
  */
@@ -69,10 +58,7 @@ function readClampedIntField(input) {
   for (const key of input.keys) {
     const val = input.rec[key];
     if (typeof val === 'number' && Number.isFinite(val)) {
-      const floored = Math.floor(val);
-      if (input.allowZero === true && floored <= 0) return 0;
-
-      return Math.min(input.max, Math.max(input.min, floored));
+      return Math.min(input.max, Math.max(input.min, Math.floor(val)));
     }
   }
   return input.fallback;
@@ -118,7 +104,7 @@ function parseSingleApp(input) {
 }
 
 /**
- * 解析 config.yaml 的 channels.feishu 精简配置（默认 fail-closed 白名单，丢弃旧版废参数）。
+ * 解析 config.yaml 的 channels.feishu 精简配置。
  * @param {{ readonly config: import('../../Types.ts').ConfigSnapshot }} input 全局配置快照。
  * @returns {FeishuConfig} 归一化后的飞书配置。
  */
@@ -126,8 +112,7 @@ export function parseFeishuConfig(input) {
   const rawRecord = readRawFeishuRecord({ config: input.config });
   if (rawRecord === undefined) {
     return {
-      enabled: false, ownerOpenIds: [], allowAllUsers: false, pingTimeoutSec: DEFAULT_PING_TIMEOUT_SEC,
-      livenessCheckSec: DEFAULT_LIVENESS_CHECK_SEC, staleEventSec: DEFAULT_STALE_EVENT_SEC, apps: [],
+      enabled: false, ownerOpenIds: [], allowAllUsers: false, pingTimeoutSec: DEFAULT_PING_TIMEOUT_SEC, apps: [],
     };
   }
   const enabled = readBooleanAliasField({ rec: rawRecord, keys: ['enabled'], fallback: false });
@@ -138,14 +123,6 @@ export function parseFeishuConfig(input) {
   const pingTimeoutSec = readClampedIntField({
     rec: rawRecord, keys: ['ping_timeout_sec', 'pingTimeoutSec'],
     fallback: DEFAULT_PING_TIMEOUT_SEC, min: MIN_PING_TIMEOUT_SEC, max: MAX_PING_TIMEOUT_SEC,
-  });
-  const livenessCheckSec = readClampedIntField({
-    rec: rawRecord, keys: ['liveness_check_sec', 'livenessCheckSec'],
-    fallback: DEFAULT_LIVENESS_CHECK_SEC, min: MIN_LIVENESS_CHECK_SEC, max: MAX_LIVENESS_CHECK_SEC,
-  });
-  const staleEventSec = readClampedIntField({
-    rec: rawRecord, keys: ['stale_event_sec', 'staleEventSec'],
-    fallback: DEFAULT_STALE_EVENT_SEC, min: MIN_STALE_EVENT_SEC, max: MAX_STALE_EVENT_SEC, allowZero: true,
   });
   /** @type {FeishuAppConfig[]} */
   const apps = [];
@@ -169,7 +146,7 @@ export function parseFeishuConfig(input) {
       }
     }
   }
-  return { enabled, ownerOpenIds, allowAllUsers, pingTimeoutSec, livenessCheckSec, staleEventSec, apps };
+  return { enabled, ownerOpenIds, allowAllUsers, pingTimeoutSec, apps };
 }
 
 /** 判断启动阶段是否应自动挂载 ch_feishu。 @param {{ readonly config: import('../../Types.ts').ConfigSnapshot }} input */

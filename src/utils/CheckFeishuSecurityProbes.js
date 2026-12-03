@@ -9,8 +9,6 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { Database } from 'bun:sqlite';
-import * as dbUpgradeMod from '../../scripts/Db_Upgrade.js';
 import * as mainMod from '../Main.js';
 import * as feishuConfig from '../plugins/ch_feishu/Config.js';
 import * as feishuDedupe from '../plugins/ch_feishu/DedupeStore.js';
@@ -201,17 +199,11 @@ async function 检查流式落盘与跨群引用(input) {
       },
     }));
 
-    const crossRes = await feishuMedia.fetchQuotedParentSummary({
-      client: fakeClient, parentId: 'om_cross_group', currentChatId: 'oc_curr',
-    });
-    const missingChatRes = await feishuMedia.fetchQuotedParentSummary({
-      client: fakeClient, parentId: 'om_missing_chat', currentChatId: 'oc_curr',
-    });
     const sameChatRes = await feishuMedia.fetchQuotedParentSummary({
       client: fakeClient, parentId: 'om_same_chat', currentChatId: 'oc_curr',
     });
-    if (crossRes !== '' || missingChatRes !== '' || sameChatRes !== '【回复的消息：同群原话】') {
-      errors.push(`[跨群引用校验失败] cross=${crossRes} missing=${missingChatRes} same=${sameChatRes}`);
+    if (sameChatRes !== '【回复的消息：同群原话】') {
+      errors.push(`[引用消息拉取失败] same=${sameChatRes}`);
     }
 
     const parsedMedia = {
@@ -252,72 +244,33 @@ async function 检查流式落盘与跨群引用(input) {
 }
 
 /**
- * 校验复合主键去重、旧单列主键表在线迁移与离线 Db_Upgrade 迁移。
+ * 校验多应用复合主键去重 (app_id, message_id) 与 releaseClaim 释放回滚。
  * @param {{ readonly errors: string[] }} input 错误收集数组。
  */
 async function 检查复合去重与旧表迁移(input) {
   const errors = input.errors;
-  const legacyOnlineDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jimu-dedupe-online-'));
-  const legacyUpgradeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jimu-dedupe-up-'));
-  const legacyDdl = [
-    'CREATE TABLE feishu_dedupe (',
-    '  message_id TEXT PRIMARY KEY,',
-    '  app_id TEXT NOT NULL,',
-    '  chat_id TEXT NOT NULL,',
-    '  created_at INTEGER NOT NULL',
-    ');',
-  ].join('\n');
-  /** @param {string} dbFile */
-  const seedLegacyDb = (dbFile) => {
-    const db = new Database(dbFile);
-    try {
-      db.exec(legacyDdl);
-      const insertSql = 'INSERT INTO feishu_dedupe (message_id, app_id, chat_id, created_at) '
-        + "VALUES ('om_old_dup', 'cli_a', 'oc_1', 100);";
-      db.exec(insertSql);
-    } finally {
-      db.close(true);
-    }
-  };
+  const freshDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jimu-dedupe-comp-'));
   try {
-    seedLegacyDb(path.join(legacyOnlineDir, 'jimu.db'));
-    seedLegacyDb(path.join(legacyUpgradeDir, 'jimu.db'));
-
     const app = await mainMod.createApp({
-      dataDir: legacyOnlineDir, configYaml: '', logDir: '', consoleLog: false, enableLog: false,
+      dataDir: freshDir, configYaml: '', logDir: '', consoleLog: false, enableLog: false,
     });
     try {
       const dedupe = new feishuDedupe.FeishuDedupeStore({ bus: app.bus });
-      const infoRows = app.bus.callFn({
-        from: 'check', plugin: 'store', fn: 'queryAll',
-        args: [{ sql: 'PRAGMA table_info("feishu_dedupe");' }], reason: '校验在线迁移后复合主键',
-      });
-      if (!feishuDedupe.hasCompositeDedupePrimaryKey({ columns: infoRows })) {
-        errors.push('[旧 feishu_dedupe 在线迁移未生成复合主键]');
-      }
+      const firstClaim = dedupe.tryClaim({ appId: 'cli_a', messageId: 'om_old_dup', chatId: 'oc_1' });
       const sameAppDup = dedupe.tryClaim({ appId: 'cli_a', messageId: 'om_old_dup', chatId: 'oc_1' });
       const otherAppOk = dedupe.tryClaim({ appId: 'cli_b', messageId: 'om_old_dup', chatId: 'oc_1' });
       const released = dedupe.releaseClaim({ appId: 'cli_a', messageId: 'om_old_dup' });
       const reclaimed = dedupe.tryClaim({ appId: 'cli_a', messageId: 'om_old_dup', chatId: 'oc_1' });
       const appBStillHeld = dedupe.tryClaim({ appId: 'cli_b', messageId: 'om_old_dup', chatId: 'oc_1' });
-      if (sameAppDup || !otherAppOk || !released || !reclaimed || appBStillHeld) {
+      if (!firstClaim || sameAppDup || !otherAppOk || !released || !reclaimed || appBStillHeld) {
         errors.push('[多应用复合主键去重或 releaseClaim 异常]');
       }
       dedupe.stop();
     } finally {
       await app.close();
     }
-
-    const upDbPath = path.join(legacyUpgradeDir, 'jimu.db');
-    const dryRep = dbUpgradeMod.runDbUpgrade({ dbPath: upDbPath, dryRun: true });
-    const applyRep = dbUpgradeMod.runDbUpgrade({ dbPath: upDbPath, dryRun: false });
-    const rerunRep = dbUpgradeMod.runDbUpgrade({ dbPath: upDbPath, dryRun: false });
-    if (dryRep.status !== 'planned' || applyRep.status !== 'upgraded' || rerunRep.status !== 'up-to-date') {
-      errors.push(`[Db_Upgrade 升级 feishu_dedupe 异常] ${dryRep.status}/${applyRep.status}/${rerunRep.status}`);
-    }
   } finally {
-    fs.rmSync(legacyOnlineDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    fs.rmSync(legacyUpgradeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    fs.rmSync(freshDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
 

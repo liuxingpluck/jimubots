@@ -43,8 +43,8 @@ export class Bots extends cordis.Service {
     super(ctx, 'bots');
     /** @private @readonly @type {import('../../Bus.ts').Bus} */
     this.bus = config.bus;
-    /** @private @readonly @type {messageMerge.连发合并器} */
-    this.merger = new messageMerge.连发合并器({ windowMs: messageMerge.DEFAULT_MERGE_WINDOW_MS });
+    /** @private @readonly */
+    this.merger = messageMerge.创建连发合并器({ windowMs: messageMerge.DEFAULT_MERGE_WINDOW_MS });
 
     this.bus.callFn({
       from: 'bots',
@@ -80,7 +80,7 @@ export class Bots extends cordis.Service {
     const mergerRef = this.merger;
     this.ctx.effect(() => {
       return () => {
-        mergerRef.close();
+        mergerRef.clear();
       };
     });
   }
@@ -101,7 +101,7 @@ export class Bots extends cordis.Service {
    * @returns {Promise<import('../../Types.ts').MergeOutcome>} 本条所在批次的派发结果。
    */
   receiveMessage(input) {
-    return channelInbox.接收渠道消息({ bus: this.bus, merger: this.merger, input });
+    return channelInbox.接收渠道消息({ bus: this.bus, mergeMessage: this.merger.add, input });
   }
 
   /**

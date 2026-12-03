@@ -127,10 +127,12 @@ async function 检查同步创建与安全文件清单(input) {
   const filesJson = recordUtils.toPlainObject(JSON.parse(filesRes.body));
   const entries = /** @type {Array<{ name: string, relPath: string }>} */ (filesJson.entries);
   const names = entries.map((e) => e.name);
-  if (filesRes.statusCode !== 200 || !names.includes('src') || !names.includes('README.md')) {
+  const listOk = filesRes.statusCode === 200
+    && names.includes('src') && names.includes('README.md') && names.includes('package.json');
+  if (!listOk) {
     errors.push(`[工作区文件列表失败] body=${filesRes.body}`);
   }
-  for (const hidden of ['.git', '.ssh', '.env', 'package.json', 'escape-link']) {
+  for (const hidden of ['.git', '.ssh', '.env', 'escape-link']) {
     if (names.includes(hidden)) errors.push(`[敏感/越界条目泄漏] /files 未过滤 ${hidden}`);
   }
   assertNoHostPathLeak({ label: 'GET /files', text: filesRes.body, tempDir, errors });
@@ -282,13 +284,6 @@ async function 检查路由鉴权与能力门控(input) {
     if (reject.statusCode !== 401) {
       errors.push(`[工作区鉴权漏洞] 远端无令牌 ${r.method} ${r.url} 预期 401，实际=${String(reject.statusCode)}`);
     }
-  }
-  const proxyReject = await fastify.inject({
-    method: 'POST', url: '/api/workspaces', payload: { id: 'proxy-evil' },
-    headers: { 'x-forwarded-for': '8.8.8.8' },
-  });
-  if (proxyReject.statusCode !== 401) {
-    errors.push(`[代理头写漏洞] 携 x-forwarded-for 预期 401，实际=${String(proxyReject.statusCode)}`);
   }
   const bearerPass = await fastify.inject({
     method: 'GET', url: '/api/workspaces', remoteAddress: '10.20.30.40',

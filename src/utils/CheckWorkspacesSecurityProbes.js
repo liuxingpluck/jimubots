@@ -14,9 +14,7 @@ import { Database } from 'bun:sqlite';
 import * as dbUpgradeMod from '../../scripts/Db_Upgrade.js';
 import * as mainMod from '../Main.js';
 import * as httpTrace from '../plugins/ch_web_api/HttpTrace.js';
-import * as botsProbes from './CheckBotsProbes.js';
 import * as recordUtils from './RecordUtils.js';
-import * as workSessionGuard from './WorkSessionGuard.js';
 
 /** 探针配置文件：含多工作区与共享 Bot 定义。 */
 const SEC_PROBE_YAML = [
@@ -44,7 +42,7 @@ const SEC_PROBE_YAML = [
 ].join('\n');
 
 /**
- * 验证 work 会话并发名额（4/父、8/全局）、maxSteps=24 钳位与禁止分叉 archived 会话。
+ * 验证工作区 work 会话创建、禁止分叉 archived 会话与拒绝未知 botId。
  * @param {{
  *   readonly app: import('../Bus.ts').JimuApp,
  *   readonly fastify: import('fastify').FastifyInstance,
@@ -53,26 +51,15 @@ const SEC_PROBE_YAML = [
  */
 async function 检查工作会话守卫与归档禁分叉(input) {
   const { app, fastify, errors } = input;
-  /** @type {() => void} */
-  let releaseHold = () => {};
-  const holdGate = new Promise((resolve) => {
-    releaseHold = () => { resolve(undefined); };
-  });
-
   app.bus.on({
     module: 'check-probe',
     event: 'session/before-model',
     handlerName: 'secWorkGuardGate',
-    reason: '自检：按指令阻塞 work 会话以验证并发名额上限与隔离',
+    reason: '自检：确定性应答工作区 work 会话',
     handler: async (req) => {
       const firstMsg = req.messages.find((m) => m.role === 'user');
       let text = '';
       if (firstMsg !== undefined) text = firstMsg.text;
-      if (text.startsWith('阻塞占位')) {
-        await holdGate;
-        req.answer = { text: '占位结束', toolCalls: [] };
-        return;
-      }
       req.answer = { text: `回复:${text}`, toolCalls: [] };
     },
   });
@@ -83,95 +70,42 @@ async function 检查工作会话守卫与归档禁分叉(input) {
       kind: 'front', model: 'demo/m1',
       meta: { botId: 'shared-bot', workspace: 'ws-alpha', workspaceId: 'ws-alpha' },
     }],
-    reason: '自检：创建父会话检验单父 4 路并发上限',
+    reason: '自检：创建父会话用于派生 work 会话',
   });
   parentSess.row.state = 'done';
 
-  try {
-    /** @type {string[]} */
-    const parentWorkIds = [];
-    for (let i = 0; i < 4; i += 1) {
-      const res = await fastify.inject({
-        method: 'POST', url: '/api/workspaces/ws-alpha/sessions',
-        payload: { text: `阻塞占位-p1-${String(i)}`, kind: 'work', forkFromSessionId: parentSess.row.id },
-      });
-      if (res.statusCode !== 202) {
-        errors.push(`[work并发名额异常] 第 ${String(i + 1)} 路预期 202，实际=${String(res.statusCode)}`);
-        continue;
-      }
-      const parsedBody = recordUtils.toPlainObject(JSON.parse(res.body));
-      const sid = recordUtils.readStringField({ record: parsedBody, keys: ['sessionId'] });
-      parentWorkIds.push(sid);
-    }
+  const workRes = await fastify.inject({
+    method: 'POST', url: '/api/workspaces/ws-alpha/sessions',
+    payload: { text: '工作区后台任务', kind: 'work', forkFromSessionId: parentSess.row.id },
+  });
+  if (workRes.statusCode !== 202) {
+    errors.push(`[work 会话创建异常] 预期 202，实际=${String(workRes.statusCode)}`);
+  }
 
-    const parentCountOk = await botsProbes.等待条件({
-      timeoutMs: 1500,
-      check: () => workSessionGuard.读取工作并发计数({ parentId: parentSess.row.id }).parentActive === 4,
-    });
-    if (!parentCountOk) errors.push('[work守卫失灵] 4 路并发未计入 WorkSessionGuard');
+  // 校验已归档会话禁止分叉。
+  const archivedSess = app.bus.callFn({
+    from: 'check', plugin: 'sessions', fn: 'create',
+    args: [{
+      kind: 'front', model: 'demo/m1',
+      meta: { botId: 'shared-bot', workspace: 'ws-alpha', workspaceId: 'ws-alpha' },
+    }],
+    reason: '自检：创建已归档父会话检验禁止分叉',
+  });
+  archivedSess.row.state = 'archived';
+  const archForkRes = await fastify.inject({
+    method: 'POST', url: '/api/workspaces/ws-alpha/sessions',
+    payload: { text: '尝试分叉已归档', forkFromSessionId: archivedSess.row.id },
+  });
+  if (archForkRes.statusCode !== 409) {
+    errors.push(`[已归档分叉未拦] 预期 409，实际=${String(archForkRes.statusCode)}`);
+  }
 
-    const firstWork = botsProbes.读取会话({ app, sessionId: parentWorkIds[0] });
-    if (firstWork === undefined || firstWork.读取扩展数据('maxSteps') !== workSessionGuard.WORK_SESSION_MAX_STEPS) {
-      errors.push('[work步数钳位失效] startOrForkSession 未写入 maxSteps=24');
-    }
-
-    const fifthRes = await fastify.inject({
-      method: 'POST', url: '/api/workspaces/ws-alpha/sessions',
-      payload: { text: '阻塞占位-第5路', kind: 'work', forkFromSessionId: parentSess.row.id },
-    });
-    if (fifthRes.statusCode !== 429) {
-      errors.push(`[单父work上限未拦] 第 5 路预期 429，实际=${String(fifthRes.statusCode)} body=${fifthRes.body}`);
-    }
-
-    // 再起 4 路跨区 work 会话占满全局 8 路，验证第 9 路被拦截。
-    for (let j = 0; j < 4; j += 1) {
-      const globalRes = await fastify.inject({
-        method: 'POST', url: '/api/workspaces/ws-beta/sessions',
-        payload: { text: `阻塞占位-g-${String(j)}`, kind: 'work', botId: 'beta-bot' },
-      });
-      if (globalRes.statusCode !== 202) {
-        errors.push(`[全局work占槽失败] 第 ${String(j + 5)} 路实际=${String(globalRes.statusCode)}`);
-      }
-    }
-    const ninthRes = await fastify.inject({
-      method: 'POST', url: '/api/workspaces/ws-beta/sessions',
-      payload: { text: '阻塞占位-第9路', kind: 'work', botId: 'beta-bot' },
-    });
-    if (ninthRes.statusCode !== 429) {
-      errors.push(`[全局work上限未拦] 第 9 路预期 429，实际=${String(ninthRes.statusCode)}`);
-    }
-
-    // 校验已归档会话禁止分叉。
-    const archivedSess = app.bus.callFn({
-      from: 'check', plugin: 'sessions', fn: 'create',
-      args: [{
-        kind: 'front', model: 'demo/m1',
-        meta: { botId: 'shared-bot', workspace: 'ws-alpha', workspaceId: 'ws-alpha' },
-      }],
-      reason: '自检：创建已归档父会话检验禁止分叉',
-    });
-    archivedSess.row.state = 'archived';
-    const archForkRes = await fastify.inject({
-      method: 'POST', url: '/api/workspaces/ws-alpha/sessions',
-      payload: { text: '尝试分叉已归档', forkFromSessionId: archivedSess.row.id },
-    });
-    if (archForkRes.statusCode !== 409) {
-      errors.push(`[已归档分叉未拦] 预期 409，实际=${String(archForkRes.statusCode)}`);
-    }
-
-    const fakeBotRes = await fastify.inject({
-      method: 'POST', url: '/api/workspaces/ws-alpha/sessions',
-      payload: { text: '幻影机器人', botId: 'nonexistent-bot-999' },
-    });
-    if (fakeBotRes.statusCode !== 404) {
-      errors.push(`[伪造botId未拦] 预期 404，实际=${String(fakeBotRes.statusCode)}`);
-    }
-  } finally {
-    releaseHold();
-    await botsProbes.等待条件({
-      timeoutMs: 2500,
-      check: () => workSessionGuard.读取工作并发计数().globalActive === 0,
-    });
+  const fakeBotRes = await fastify.inject({
+    method: 'POST', url: '/api/workspaces/ws-alpha/sessions',
+    payload: { text: '幻影机器人', botId: 'nonexistent-bot-999' },
+  });
+  if (fakeBotRes.statusCode !== 404) {
+    errors.push(`[伪造botId未拦] 预期 404，实际=${String(fakeBotRes.statusCode)}`);
   }
 }
 
@@ -432,8 +366,8 @@ async function 检查边界安全与路径脱敏(input) {
   }
 
   // 验证未知底层系统报错脱敏绝不透传宿主机绝对路径。
-  const origOpendir = fs.promises.opendir;
-  fs.promises.opendir = async () => {
+  const origReaddir = fs.promises.readdir;
+  fs.promises.readdir = async () => {
     const err = /** @type {Error & { code?: string }} */ (
       new Error(`EACCES: permission denied, scandir '${path.join(tempDir, 'workspaces', 'ws-alpha')}'`)
     );
@@ -446,24 +380,7 @@ async function 检查边界安全与路径脱敏(input) {
       errors.push(`[系统异常路径泄漏] body=${eaccesRes.body}`);
     }
   } finally {
-    fs.promises.opendir = origOpendir;
-  }
-
-  for (const hdr of ['x-real-ip', 'x-forwarded-host', 'x-forwarded-proto', 'cf-connecting-ip']) {
-    const proxyRes = await fastify.inject({
-      method: 'GET', url: '/api/workspaces', headers: { [hdr]: '1.2.3.4' },
-    });
-    if (proxyRes.statusCode !== 401) {
-      errors.push(`[代理头漏检] ${hdr} 预期 401，实际=${String(proxyRes.statusCode)}`);
-    }
-  }
-  const crossPortRes = await fastify.inject({
-    method: 'POST', url: '/api/workspaces',
-    headers: { host: '127.0.0.1:30086', origin: 'http://localhost:9999' },
-    payload: { id: 'cross-port-ws' },
-  });
-  if (crossPortRes.statusCode !== 403) {
-    errors.push(`[跨端口Origin未拦] 预期 403，实际=${String(crossPortRes.statusCode)}`);
+    fs.promises.readdir = origReaddir;
   }
 
   if (

@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * 积木 AI 会话入站第 0 步入口轨迹探针（供 CheckRuntimeProbes.js 调用）：
- * 验证 POST /api/message/async、POST /api/chat 与 POST /api/workspaces/:id/sessions 产生的
+ * 验证 POST /api/message/async 与 POST /api/workspaces/:id/sessions 产生的
  * logs/sessions/<sessionId>.log 首行必含 [ENTRY] 真实入口端点、相对源码位置与经过函数链，
  * 且绝不暴露任何宿主机绝对路径。
  */
@@ -158,8 +158,8 @@ export async function 检查入站入口轨迹(input) {
 
     const chatRes = await fastify.inject({
       method: 'POST',
-      url: '/api/chat',
-      payload: { message: '入口追踪同步测试', botId: 'chat-bot' },
+      url: '/api/message/async',
+      payload: { text: '入口追踪异步二号测试', botId: 'chat-bot' },
     });
     const chatJson = recordUtils.toPlainObject(JSON.parse(chatRes.body));
     const chatSid = recordUtils.readStringField({ record: chatJson, keys: ['sessionId'] });
@@ -168,9 +168,9 @@ export async function 检查入站入口轨迹(input) {
       fastify,
       sessionId: chatSid,
       tempDir,
-      expectedEndpoint: 'POST /api/chat',
+      expectedEndpoint: 'POST /api/message/async',
       expectedLocPrefix: 'plugins/ch_web_api/SessionRoutes.js:',
-      expectedChainParts: ['SessionRoutes.postChat', 'ChatSubmit.提交连发对话', 'bots.receiveMessage'],
+      expectedChainParts: ['SessionRoutes.postMessageAsync', 'ChatSubmit.提交连发对话', 'bots.receiveMessage'],
       errors: input.errors,
     });
 

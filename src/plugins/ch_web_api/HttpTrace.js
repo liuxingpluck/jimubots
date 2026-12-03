@@ -27,7 +27,6 @@ const SILENT_EXACT_GET_PATHS = new Set([
 const ROUTE_REASON_TABLE = [
   { method: 'GET', prefix: '/api/sessions/', reason: '前端订阅或读取单会话事件流' },
   { method: 'POST', prefix: '/api/message/async', reason: '前端提交异步对话消息' },
-  { method: 'POST', prefix: '/api/chat', reason: '前端发起同步对话请求' },
   { method: 'POST', prefix: '/api/sessions/', reason: '前端操作指定会话生命周期' },
   { method: 'POST', prefix: '/api/sessions', reason: '前端新建会话' },
   { method: 'DELETE', prefix: '/api/sessions/', reason: '前端删除指定会话' },

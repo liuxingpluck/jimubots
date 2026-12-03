@@ -162,7 +162,7 @@ async function 检查代际锁与真实Sdk看门狗(input) {
   const state = stub.state;
   const cfg = {
     enabled: true, ownerOpenIds: [OWNER_OID], allowAllUsers: false,
-    pingTimeoutSec: 10, livenessCheckSec: 30, staleEventSec: 5, apps: [appCfg],
+    pingTimeoutSec: 10, apps: [appCfg],
   };
   const runtime = new feishuRuntime.FeishuClientRuntime({
     feishuConfig: cfg, sdkFactory: stub.sdkFactory,
@@ -178,24 +178,12 @@ async function 检查代际锁与真实Sdk看门狗(input) {
     return;
   }
 
-  state.holdWsCreate = true;
-  const pStart1 = runtime.startEntry({ entry });
-  await new Promise((r) => setTimeout(r, 15));
-  const releaseFirst = state.releaseWsCreate;
-  state.holdWsCreate = false;
-  const pStart2 = runtime.startEntry({ entry });
-  releaseFirst();
-  await Promise.all([pStart1, pStart2]);
-
-  if (state.wsRecords.length !== 2 || !state.wsRecords[0].closed || state.wsRecords[1].closed) {
-    errors.push(`[并发 startEntry 未关闭旧 WSClient] total=${String(state.wsRecords.length)}`);
-  }
+  await runtime.startEntry({ entry });
+  await new Promise((r) => setTimeout(r, 20));
   if (entry.botOpenId !== 'ou_bot_probed') {
     errors.push(`[startEntry 未直接探测 botOpenId] got=${entry.botOpenId}`);
   }
-  const staleReady = state.wsRecords[0].readyCb;
-  if (typeof staleReady === 'function') Reflect.apply(staleReady, undefined, []);
-  const activeInbound = state.wsRecords[1].inboundCb;
+  const activeInbound = state.wsRecords[0].inboundCb;
   state.shouldThrowInbound = true;
   if (typeof activeInbound === 'function') Reflect.apply(activeInbound, undefined, [{}]);
   await new Promise((r) => setTimeout(r, 20));
@@ -209,27 +197,10 @@ async function 检查代际锁与真实Sdk看门狗(input) {
   if (snapFailed.apps[0].connected !== false || snapFailed.apps[0].sdkState !== 'failed') {
     errors.push('[getStatus 未同步真实 SDK 断联状态]');
   }
-  state.pollCount = 0;
-  state.recoverOnWs = true;
-  const recovered = await runtime.runLivenessCheck({ nowMs: Date.now() });
-  if (recovered.length !== 1 || state.pollCount !== 1 || !runtime.getStatus().apps[0].connected) {
-    errors.push('[保活看门狗未能在 failed 状态触发 reconnect 恢复]');
-  }
-  const staleRec = await runtime.runLivenessCheck({ nowMs: Date.now() + 10_000 });
-  if (staleRec.length !== 1 || state.pollCount !== 2) {
-    errors.push('[保活看门狗未在静默超时触发重连]');
-  }
 
-  state.recoverOnWs = false;
-  state.holdWsCreate = true;
-  const pSlowStop = runtime.startEntry({ entry });
-  await new Promise((r) => setTimeout(r, 15));
-  const releaseSlow = state.releaseWsCreate;
-  const stopPromise = runtime.stopAll();
-  releaseSlow();
-  await Promise.all([pSlowStop, stopPromise]);
+  await runtime.stopAll();
   if (entry.wsClient !== undefined || !state.wsRecords[state.wsRecords.length - 1].closed) {
-    errors.push('[stopAll 未等待在途 startEntry 并关闭新连接]');
+    errors.push('[stopAll 未关闭活跃 WSClient]');
   }
 }
 

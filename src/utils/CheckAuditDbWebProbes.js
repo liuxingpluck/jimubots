@@ -12,7 +12,6 @@ import * as path from 'node:path';
 import { Database } from 'bun:sqlite';
 import * as dbUpgradeMod from '../../scripts/Db_Upgrade.js';
 import * as mainMod from '../Main.js';
-import * as devRoutes from '../plugins/ch_web_api/DevRoutes.js';
 import * as botsProbes from './CheckBotsProbes.js';
 import * as configParser from './ConfigParser.js';
 import * as recordUtils from './RecordUtils.js';
@@ -152,22 +151,6 @@ async function 检查索引分页与编辑器和多Bot归属(input) {
     const devSettings = recordUtils.toPlainObject(settingsInner.dev);
     if (devSettings.editorConfigured !== true) {
       errors.push(`[设置字段缺失] 预期 settings.dev.editorConfigured=true：${settingsRes.body}`);
-    }
-
-    const customCmds = devRoutes.解析编辑器启动命令({ editorPath: process.execPath, gotoArg: 'Tools.js:1' });
-    const fallbackWinCmds = devRoutes.解析编辑器启动命令({
-      editorPath: '',
-      gotoArg: 'Tools.js:1',
-      platform: 'win32',
-    });
-    if (
-      customCmds.length !== 1
-      || customCmds[0][0] !== process.execPath
-      || fallbackWinCmds.length !== 2
-      || fallbackWinCmds[0][0] !== 'code'
-      || fallbackWinCmds[1][0] !== 'code.cmd'
-    ) {
-      errors.push('[编辑器命令解析异常] 自定义路径或 code/code.cmd 回退顺序不正确');
     }
 
     const openRes = await fastify.inject({

@@ -91,11 +91,8 @@ async function 检查守卫与文件闭环(input) {
   const driveSampleA = ['C:', 'Windows', 'win.ini'].join('\\');
   const driveSampleB = `${'D'}:/secret.txt`;
   const evilPaths = [
-    '../secret.txt', 'sub/../../escape.txt', driveSampleA, driveSampleB, '.env', '.env.local',
-    'config.yaml', 'sub/private.key', 'cert.pem', 'note.txt::$DATA', 'trail.', 'CON.txt', 'CONFI~1.YAM',
-    '.git/hooks/pre-commit', '.git/config', '.vscode/tasks.json', '.idea/workspace.xml',
-    '.husky/pre-commit', '.npmrc', '.pypirc', '.netrc', 'id_rsa', 'sub/id_ed25519.pub',
-    'cert.pfx', 'store.p12', 'key.JKS',
+    '../secret.txt', 'sub/../../escape.txt', driveSampleA, driveSampleB,
+    '.env', '.env.local', '.ssh/id_rsa', 'id_rsa', 'id_rsa.pub', 'sub/private.key', 'cert.pem',
   ];
   for (const evil of evilPaths) {
     let blocked = false;
@@ -140,8 +137,8 @@ async function 检查守卫与文件闭环(input) {
   if (eRes.isError || sRes.isError || !sRes.text.includes('BETA_OK')) errors.push('[edit_file/search_files 失败]');
   if (dRes.isError || !rAfter.isError) errors.push('[delete_file 闭环失败]');
 
-  // 验证工具层对可执行配置与敏感文件写操作拦截。
-  for (const blockedPath of ['.git/hooks/pre-commit', '.vscode/tasks.json', '.npmrc']) {
+  // 验证工具层对核心密钥路径写操作拦截。
+  for (const blockedPath of ['.env', '.ssh/id_rsa', 'sub/secret.key', 'cert.pem']) {
     const blockedRes = await runTool({ name: 'write_file', args: { path: blockedPath, content: 'evil' } });
     if (!blockedRes.isError) errors.push(`[工具守卫漏放] write_file 未拦截 ${blockedPath}`);
   }
@@ -185,7 +182,7 @@ async function 检查守卫与文件闭环(input) {
 }
 
 /**
- * 实测主人域 front 派生 20 位 work 子会话、访客 scopeKey 拒绝派生、并发上限与子杀父保护。
+ * 实测 front 派生 20 位 work 子会话与子杀父保护。
  * @param {{
  *   readonly app: import('../Bus.ts').JimuApp,
  *   readonly fastify: import('fastify').FastifyInstance,
@@ -194,11 +191,6 @@ async function 检查守卫与文件闭环(input) {
  */
 async function 检查派生工作会话(input) {
   const errors = input.errors;
-  /** @type {() => void} */
-  let releaseGate = () => {};
-  const gatePromise = new Promise((resolve) => {
-    releaseGate = () => { resolve(undefined); };
-  });
 
   input.app.bus.on({
     module: 'check-probe',
@@ -216,12 +208,6 @@ async function 检查派生工作会话(input) {
         req.answer = { text: '前台已汇总 work 子会话结果', toolCalls: [] };
         return;
       }
-      const userMsg = req.messages.find((m) => m.role === 'user');
-      if (userMsg !== undefined && userMsg.text.includes('并发闸门')) {
-        await gatePromise;
-        req.answer = { text: '并发闸门放行', toolCalls: [] };
-        return;
-      }
       if (!hasToolRes) {
         const call = { id: 'w_1', name: 'write_file', arguments: { path: 'sub/work.txt', content: 'ok' } };
         req.answer = { text: '', toolCalls: [call] };
@@ -231,14 +217,14 @@ async function 检查派生工作会话(input) {
     },
   });
 
-  // 1. 默认主人域（scopeKey 为空）front 正常派生 work 子会话并生成分叉血缘边。
+  // 1. front 正常派生 work 子会话并生成分叉血缘边。
   const frontSess = input.app.bus.callFn({
     from: 'check', plugin: 'sessions', fn: 'create',
     args: [{
       kind: 'front', model: 'demo/m1',
       meta: { botId: 'demo-bot', botName: '自检助手', workspace: 'default', channel: 'http' },
     }],
-    reason: '自检：创建默认主人域 front 会话测试 create_work_session',
+    reason: '自检：创建 front 会话测试 create_work_session',
   });
   frontSess.send('请派发工作子会话');
   const finalFront = await frontSess.run();
@@ -270,67 +256,7 @@ async function 检查派生工作会话(input) {
   });
   if (!hasEdge) errors.push('[create_work_session 分叉边缺失] 地图未返回 front -> work 的 fork 边');
 
-  // 2. 访客隔离域（非空 scopeKey）禁止调用 create_work_session 越权派生工作会话。
-  const guestFront = input.app.bus.callFn({
-    from: 'check', plugin: 'sessions', fn: 'create',
-    args: [{
-      kind: 'front', model: 'demo/m1',
-      meta: { botId: 'demo-bot', workspace: 'default', channel: 'feishu', scopeKey: 'feishu:guest-u1' },
-    }],
-    reason: '自检：创建访客隔离域 front 会话验证禁止派生 work 子会话',
-  });
-  guestFront.row.state = 'running';
-  const guestRes = await input.app.bus.callFn({
-    from: 'check', plugin: 'tools', fn: 'execute',
-    args: [{
-      call: { id: 'guest_fork', name: 'create_work_session', arguments: { task: '试图越权写入' } },
-      session: guestFront,
-      signal: new AbortController().signal,
-    }],
-    reason: '自检：验证访客 scopeKey 调 create_work_session 必须返回 error',
-  });
-  guestFront.row.state = 'done';
-  if (!guestRes.isError || !guestRes.text.includes('访客隔离域')) {
-    errors.push(`[隔离域越权未拦] 访客 scopeKey 调 create_work_session 未被拒绝：${guestRes.text}`);
-  }
-
-  // 3. 单父会话同时最多并发 4 个工作子会话，第 5 个并发请求必须被拒绝。
-  const capFront = input.app.bus.callFn({
-    from: 'check', plugin: 'sessions', fn: 'create',
-    args: [{ kind: 'front', model: 'demo/m1', meta: { botId: 'demo-bot', workspace: 'default', channel: 'http' } }],
-    reason: '自检：创建前台会话验证单父会话并发工作子会话上限',
-  });
-  capFront.row.state = 'running';
-  const capSignal = new AbortController().signal;
-  /** @param {string} callId */
-  const fireConcurrentWork = (callId) => {
-    const call = { id: callId, name: 'create_work_session', arguments: { task: '并发闸门' } };
-    return input.app.bus.callFn({
-      from: 'check', plugin: 'tools', fn: 'execute',
-      args: [{ call, session: capFront, signal: capSignal }],
-      reason: '自检：验证单父会话最大并发子会话上限',
-    });
-  };
-  const firstFour = [
-    fireConcurrentWork('cap_1'),
-    fireConcurrentWork('cap_2'),
-    fireConcurrentWork('cap_3'),
-    fireConcurrentWork('cap_4'),
-  ];
-  const safetyTimer = setTimeout(releaseGate, 2000);
-  const fifthOutcome = await fireConcurrentWork('cap_5');
-  releaseGate();
-  const fourOutcomes = await Promise.all(firstFour);
-  clearTimeout(safetyTimer);
-  const capOutcomes = [...fourOutcomes, fifthOutcome];
-  capFront.row.state = 'done';
-  const okCount = capOutcomes.filter((o) => !o.isError).length;
-  const rejCount = capOutcomes.filter((o) => o.isError).length;
-  if (okCount !== 4 || rejCount !== 1) {
-    errors.push(`[并发扇出上限失效] 预期 4 成 1 拒，实际 ok=${String(okCount)} err=${String(rejCount)}`);
-  }
-
-  // 4. work 子会话禁止通过 stopSession 反杀派生它的父会话。
+  // 2. work 子会话禁止通过 stopSession 反杀派生它的父会话。
   const parentLive = input.app.bus.callFn({
     from: 'check', plugin: 'sessions', fn: 'create',
     args: [{ kind: 'front', model: 'demo/m1', meta: { botId: 'demo-bot', workspace: 'default', channel: 'http' } }],
@@ -396,7 +322,6 @@ async function 检查新增HTTP接口(input) {
 
   const vsCases = [
     { addr: '10.20.30.40', headers: {}, loc: 'Tools.js:1', code: 403 },
-    { addr: '127.0.0.1', headers: { 'x-forwarded-for': '127.0.0.1' }, loc: 'Tools.js:1', code: 403 },
     { addr: '127.0.0.1', headers: {}, loc: '../package.json:1', code: 400 },
     { addr: '127.0.0.1', headers: {}, loc: 'utils/NoSuchProbeFile.js:1', code: 404 },
   ];

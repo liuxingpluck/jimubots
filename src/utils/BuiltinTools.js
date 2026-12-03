@@ -1,13 +1,11 @@
 // @ts-check
 /**
  * 积木 AI 内建工具集统一装配模块（归属 tools 骨架服务）：
- * 1. list_dir / read_file / search_files / write_file / edit_file（仅对默认主人域 front/work 开放，拒访客 scopeKey）；
- * 2. delete_file（高危删除仅对默认主人域 work 开放）；
- * 3. create_work_session（仅对默认主人域 front 开放，派生带超时与并发上限管控的 20 位 work 并发子会话）。
+ * 1. list_dir / read_file / search_files / write_file / edit_file（对 front 与 work 开放）；
+ * 2. delete_file（仅对 work 会话开放）；
+ * 3. create_work_session（仅对 front 会话开放，一键派生完整 work 20 位并发子会话）。
  */
 import * as fileToolOps from './FileToolOps.js';
-import * as workspaceGuard from './WorkspaceGuard.js';
-import * as workSessionGuard from './WorkSessionGuard.js';
 
 /** 前台与工作会话共享的只读及安全写入/编辑类型集合。 */
 const SHARED_FILE_SESSION_KINDS = ['front', 'work'];
@@ -39,35 +37,15 @@ function 读取扩展文本(input) {
 }
 
 /**
- * 在校验默认主人域（空 scopeKey）后执行工作区文件操作工具回调。
- * @param {{
- *   readonly input: import('../Types.ts').ToolRunInput,
- *   readonly handler: () => Promise<string> | string,
- * }} params 工具入参与执行回调。
- * @returns {Promise<string> | string} 工具执行产出。
- */
-function 执行主人工作区工具(params) {
-  workspaceGuard.校验主人隔离域({ session: params.input.session });
-  return params.handler();
-}
-
-/**
  * 格式化派生工作子会话执行结束后的摘要文本。
  * 建议英文：formatWorkSummary
- * @param {{
- *   readonly finalRow: import('../Types.ts').SessionRow,
- *   readonly parentId: string,
- * }} input 子会话最终状态行与父会话编号。
+ * @param {{ readonly finalRow: import('../Types.ts').SessionRow, readonly parentId: string }} input 子会话结果与父编号。
  * @returns {string} 结构化摘要文本。
  */
 function 格式化子会话摘要(input) {
-  let summary = input.finalRow.reply.trim();
-  if (summary.length === 0) {
-    summary = '（无文本摘要）';
-  }
-  if (summary.length > MAX_WORK_SUMMARY_CHARS) {
-    summary = `${summary.slice(0, MAX_WORK_SUMMARY_CHARS)}…`;
-  }
+  let summary = input.finalRow.reply.trim();                                    // 子会话执行最终回复正文
+  if (summary.length === 0) summary = '（无文本摘要）';
+  if (summary.length > MAX_WORK_SUMMARY_CHARS) summary = `${summary.slice(0, MAX_WORK_SUMMARY_CHARS)}…`;
   return [
     '工作子会话执行完成：',
     `sessionId: ${input.finalRow.id}`,
@@ -80,78 +58,47 @@ function 格式化子会话摘要(input) {
 }
 
 /**
- * 校验当前会话是否满足主人域、前台类型与并发扇出约束并创建执行 kind='work' 子会话。
- * @param {{
- *   readonly bus: import('../Bus.ts').Bus,
- *   readonly input: import('../Types.ts').ToolRunInput,
- * }} params 总线门面与当前工具执行入参。
- * @returns {Promise<string>} 子工作会话 20 位 ID、状态与执行结果摘要。
+ * 由当前 front 会话一键创建并执行一个完整 kind='work' 20 位并发工作会话。
+ * @param {{ readonly bus: import('../Bus.ts').Bus, readonly input: import('../Types.ts').ToolRunInput }} params 入参。
+ * @returns {Promise<string>} 子工作会话执行摘要。
  */
 async function 执行创建工作会话(params) {
-  const current = params.input.session;
-  if (current.row.kind !== 'front') {
-    throw new Error('仅前台会话可派生工作会话');
-  }
-  workspaceGuard.校验主人隔离域({ session: current });
+  // ==================== 1. 校验会话类型、任务正文与中止信号 ====================
+  const current = params.input.session;                                         // 发起派生的当前前台会话
+  if (current.row.kind !== 'front') throw new Error('仅前台会话可派生工作会话');
+  const rawTask = params.input.args.task;                                       // 待执行任务说明文本
+  if (typeof rawTask !== 'string' || rawTask.trim().length === 0) throw new Error('参数 task 不能为空');
+  if (params.input.signal.aborted) throw new Error('父会话已停止，取消派生工作会话');
 
-  const rawTask = params.input.args.task;
-  if (typeof rawTask !== 'string' || rawTask.trim().length === 0) {
-    throw new Error('参数 task 不能为空');
-  }
-  const taskText = rawTask.trim();
-  if (params.input.signal.aborted) {
-    throw new Error('父会话已停止，取消派生工作会话');
-  }
+  // ==================== 2. 继承上下文元数据并创建 work 子会话 ====================
+  const parentId = current.row.id;                                              // 父会话 20 位唯一编号
+  const botId = 读取扩展文本({ session: current, key: 'botId', fallback: 'default' });
+  const botName = 读取扩展文本({ session: current, key: 'botName', fallback: botId });
+  const workspace = 读取扩展文本({
+    session: current,
+    key: 'workspaceId',
+    fallback: 读取扩展文本({ session: current, key: 'workspace', fallback: 'default' }),
+  });
+  const channel = 读取扩展文本({ session: current, key: 'channel', fallback: 'app' });
+  const childSession = params.bus.callFn({
+    from: 'tools',
+    plugin: 'sessions',
+    fn: 'create',
+    args: [{
+      kind: 'work',
+      model: current.row.model,
+      originBotId: botId,
+      currentBotId: botId,
+      handledBotIds: [botId],
+      meta: { botId, botName, workspace, workspaceId: workspace, channel, forkFromSessionId: parentId },
+    }],
+    reason: '前台会话派生完整 work 20 位并发工作会话并写入 forkFromSessionId 分叉血缘',
+  });
 
-  const parentId = current.row.id;
-  workSessionGuard.申请工作并发名额({ parentId });
-  try {
-    const botId = 读取扩展文本({ session: current, key: 'botId', fallback: 'default' });
-    const botName = 读取扩展文本({ session: current, key: 'botName', fallback: botId });
-    const workspace = 读取扩展文本({
-      session: current,
-      key: 'workspaceId',
-      fallback: 读取扩展文本({ session: current, key: 'workspace', fallback: 'default' }),
-    });
-    const channel = 读取扩展文本({ session: current, key: 'channel', fallback: 'app' });
-
-    /** @type {Record<string, unknown>} */
-    const workMeta = {
-      botId,
-      botName,
-      workspace,
-      workspaceId: workspace,
-      channel,
-      forkFromSessionId: parentId,
-      maxSteps: workSessionGuard.WORK_SESSION_MAX_STEPS,
-    };
-
-    const childSession = params.bus.callFn({
-      from: 'tools',
-      plugin: 'sessions',
-      fn: 'create',
-      args: [
-        {
-          kind: 'work',
-          model: current.row.model,
-          originBotId: botId,
-          currentBotId: botId,
-          handledBotIds: [botId],
-          meta: workMeta,
-        },
-      ],
-      reason: '前台会话派生完整 work 20 位并发工作会话并写入 forkFromSessionId 分叉血缘',
-    });
-
-    childSession.send(taskText);
-    const finalRow = await workSessionGuard.带超时运行工作会话({
-      workSession: childSession,
-      parentSignal: params.input.signal,
-    });
-    return 格式化子会话摘要({ finalRow, parentId });
-  } finally {
-    workSessionGuard.释放工作并发名额({ parentId });
-  }
+  // ==================== 3. 投递任务、运行主循环并汇总结果 ====================
+  childSession.send(rawTask.trim());
+  const finalRow = await childSession.run();                                    // 子会话运行收工后的状态行
+  return 格式化子会话摘要({ finalRow, parentId });
 }
 
 /**
@@ -172,10 +119,7 @@ export function 构造内建工具清单(deps) {
         required: [],
       },
       sessionKinds: SHARED_FILE_SESSION_KINDS,
-      run: (input) => 执行主人工作区工具({
-        input,
-        handler: () => fileToolOps.执行列出目录({ bus, session: input.session, args: input.args, signal: input.signal }),
-      }),
+      run: (input) => fileToolOps.执行列出目录({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {
       name: 'read_file',
@@ -192,10 +136,7 @@ export function 构造内建工具清单(deps) {
       },
       requiredParams: ['path'],
       sessionKinds: SHARED_FILE_SESSION_KINDS,
-      run: (input) => 执行主人工作区工具({
-        input,
-        handler: () => fileToolOps.执行读取文件({ bus, session: input.session, args: input.args, signal: input.signal }),
-      }),
+      run: (input) => fileToolOps.执行读取文件({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {
       name: 'search_files',
@@ -211,15 +152,12 @@ export function 构造内建工具清单(deps) {
       },
       requiredParams: ['query'],
       sessionKinds: SHARED_FILE_SESSION_KINDS,
-      run: (input) => 执行主人工作区工具({
-        input,
-        handler: () => fileToolOps.执行搜索文件({ bus, session: input.session, args: input.args, signal: input.signal }),
-      }),
+      run: (input) => fileToolOps.执行搜索文件({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {
       name: 'write_file',
       owner: 'tools',
-      description: '原子写入或创建工作区纯文本文件（≤1MB，对默认主人域 front 与 work 会话开放）。',
+      description: '原子写入或创建工作区纯文本文件（≤1MB，对 front 与 work 会话开放）。',
       parameters: {
         type: 'object',
         properties: {
@@ -230,15 +168,12 @@ export function 构造内建工具清单(deps) {
       },
       requiredParams: ['path', 'content'],
       sessionKinds: SHARED_FILE_SESSION_KINDS,
-      run: (input) => 执行主人工作区工具({
-        input,
-        handler: () => fileToolOps.执行写入文件({ bus, session: input.session, args: input.args, signal: input.signal }),
-      }),
+      run: (input) => fileToolOps.执行写入文件({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {
       name: 'edit_file',
       owner: 'tools',
-      description: '对工作区纯文本文件执行唯一匹配片段的精确替换（对默认主人域 front 与 work 会话开放）。',
+      description: '对工作区纯文本文件执行唯一匹配片段的精确替换（对 front 与 work 会话开放）。',
       parameters: {
         type: 'object',
         properties: {
@@ -250,15 +185,12 @@ export function 构造内建工具清单(deps) {
       },
       requiredParams: ['path', 'oldText', 'newText'],
       sessionKinds: SHARED_FILE_SESSION_KINDS,
-      run: (input) => 执行主人工作区工具({
-        input,
-        handler: () => fileToolOps.执行编辑文件({ bus, session: input.session, args: input.args, signal: input.signal }),
-      }),
+      run: (input) => fileToolOps.执行编辑文件({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {
       name: 'delete_file',
       owner: 'tools',
-      description: '删除工作区内的普通文件，拒绝删除根目录、目录或符号链接（仅限主人域 work 会话使用）。',
+      description: '删除工作区内的普通文件，拒绝删除根目录、目录或符号链接（仅限 work 会话使用）。',
       parameters: {
         type: 'object',
         properties: { path: { type: 'string', description: '相对工作区根目录的文件路径' } },
@@ -266,10 +198,7 @@ export function 构造内建工具清单(deps) {
       },
       requiredParams: ['path'],
       sessionKinds: WORK_ONLY_SESSION_KINDS,
-      run: (input) => 执行主人工作区工具({
-        input,
-        handler: () => fileToolOps.执行删除文件({ bus, session: input.session, args: input.args, signal: input.signal }),
-      }),
+      run: (input) => fileToolOps.执行删除文件({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {
       name: 'create_work_session',
