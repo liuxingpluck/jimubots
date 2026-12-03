@@ -10,7 +10,10 @@ export type ThemeMode = 'dark-tech' | 'light';
 export type PluginId = 'bots-chat' | 'settings' | 'guide' | 'session-map';
 
 /** 会话生命周期运行状态（与后端 SessionState 严格对齐）。 */
-export type SessionState = 'idle' | 'running' | 'done' | 'stopped' | 'failed';
+export type SessionState = 'idle' | 'running' | 'done' | 'stopped' | 'failed' | 'archived';
+
+/** 执行轨迹抽屉展示视图模式（时间轨迹 / 链路矩阵 / 原始日志）。 */
+export type SessionLogViewMode = 'timeline' | 'matrix' | 'raw';
 
 /** 后端能力门控开关映射表。 */
 export interface ConsoleCapabilities {

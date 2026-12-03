@@ -8,8 +8,26 @@ import * as harnessPrompt from './HarnessPrompt.js';
 /** 两个会话操控工具开放的会话类型。 */
 const TOOL_SESSION_KINDS = ['front', 'work'];
 
+/** 仅前台会话可见的追加消息工具会话类型集合。 */
+const FRONT_ONLY_SESSION_KINDS = ['front'];
+
 /** 未指定停止原因时写入目标会话的默认原因。 */
 const DEFAULT_STOP_REASON = '已被同机器人的新会话停止';
+
+/**
+ * 读取会话字符串型扩展字段（空值回退空串，非字符串抛错拦截）。
+ * 建议英文：readOptionalScopeKey
+ * @param {{ readonly session: import('../../Types.ts').SessionInstance, readonly key: string }} input 会话与键名。
+ * @returns {string} 去除首尾空白后的扩展字符串。
+ */
+function 读取可选隔离域(input) {
+  const raw = input.session.读取扩展数据(input.key);
+  if (raw === undefined || raw === null) return '';
+  if (typeof raw !== 'string') {
+    throw new Error(`会话隔离域字段 ${input.key} 类型非法`);
+  }
+  return raw.trim();
+}
 
 /**
  * 查询同机器人运行中会话：经 bus 调 sessions.listRunning，自动排除当前会话。
@@ -143,4 +161,108 @@ function 执行停止会话(params) {
   }
   target.stop(reason);
   return `已停止：会话 ${targetId}`;
+}
+
+/**
+ * 构造追加消息到指定会话工具定义（仅对 front 会话开放）。
+ * 建议英文：buildAppendToSessionTool
+ * @param {{ readonly bus: import('../../Bus.ts').Bus }} deps 总线依赖。
+ * @returns {import('../../Types.ts').ToolSpec} append_to_session 工具定义。
+ */
+export function 构造追加到会话工具(deps) {
+  return {
+    name: 'append_to_session',
+    owner: 'bots',
+    description: '向同机器人且同隔离域下的指定其他会话追加新用户消息；若目标会话尚未运行（如 done/stopped/idle），'
+      + '自动异步唤醒继续执行。禁止追加给当前会话自身或已归档会话。',
+    parameters: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: '目标 20 位会话 ID' },
+        content: { type: 'string', description: '要追加发送给目标会话的消息正文' },
+      },
+      required: ['sessionId', 'content'],
+    },
+    requiredParams: ['sessionId', 'content'],
+    sessionKinds: FRONT_ONLY_SESSION_KINDS,
+    run: (input) => 执行追加到会话({ bus: deps.bus, input }),
+  };
+}
+
+/**
+ * 执行追加到会话：校验 front 会话、同机器人与 scopeKey 隔离并拒绝自身/archived，按需异步唤醒目标 run()。
+ * 建议英文：runAppendToSession
+ * @param {{
+ *   readonly bus: import('../../Bus.ts').Bus,
+ *   readonly input: import('../../Types.ts').ToolRunInput,
+ * }} params 总线与工具执行入参。
+ * @returns {string} 结构化 JSON 执行回执。
+ */
+function 执行追加到会话(params) {
+  const current = params.input.session;
+  if (current.row.kind !== 'front') {
+    throw new Error('仅前台会话可调用 append_to_session');
+  }
+
+  const args = params.input.args;
+  let targetId = '';
+  if (typeof args.sessionId === 'string') {
+    targetId = args.sessionId.trim();
+  }
+  if (targetId.length === 0) {
+    throw new Error('sessionId 不能为空');
+  }
+  if (targetId === current.row.id) {
+    throw new Error('不能向当前会话自身追加消息');
+  }
+
+  const rawContent = args.content;
+  if (typeof rawContent !== 'string' || rawContent.trim().length === 0) {
+    throw new Error('content 不能为空');
+  }
+
+  const target = params.bus.callFn({
+    from: 'bots',
+    plugin: 'sessions',
+    fn: 'get',
+    args: [targetId],
+    reason: '查找同机器人同隔离域目标会话以追加消息并按需唤醒',
+  });
+  if (target === undefined) {
+    throw new Error(`未找到目标会话：${targetId}`);
+  }
+
+  const currentBotId = harnessPrompt.读取机器人编号({ session: current });
+  const targetBotId = harnessPrompt.读取机器人编号({ session: target });
+  if (targetBotId !== currentBotId) {
+    throw new Error(`禁止跨机器人向会话 ${targetId} 追加消息`);
+  }
+
+  const currentScope = 读取可选隔离域({ session: current, key: 'scopeKey' });
+  const targetScope = 读取可选隔离域({ session: target, key: 'scopeKey' });
+  if (currentScope.length > 0 && currentScope !== targetScope) {
+    throw new Error(`隔离域越权：无权向其他隔离域会话 ${targetId} 追加消息`);
+  }
+  if (target.row.state === 'archived') {
+    throw new Error(`目标会话 ${targetId} 已归档，禁止追加消息`);
+  }
+
+  const wasRunning = target.row.state === 'running';
+  target.appendMessage({ content: rawContent });
+  const queuedCount = target.appendMessages.length;
+  let resumed = false;
+  if (!wasRunning) {
+    resumed = true;
+    void target.run().catch((err) => {
+      console.error(`[bots] append_to_session 异步唤醒会话 ${targetId} 失败：${String(err)}`);
+    });
+  }
+
+  return JSON.stringify({
+    ok: true,
+    sessionId: targetId,
+    state: target.row.state,
+    queuedCount,
+    resumed,
+  });
 }

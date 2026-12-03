@@ -2,10 +2,11 @@
 /**
  * 积木 AI 机器人插件（Cordis Service: bots，模块名 bots）：
  * 1. 监听 session/before-model，按「Harness 基础段 → 积木 AI 覆盖段 → 机器人自定义段 → 同机器人运行中会话段」注入；
- * 2. 向 tools 登记 listRunningSessions / stopSession 两个会话操控工具；
- * 3. 对外提供 1 秒连发合并，合并后只开跑一个会话，窗口外消息各自开新 20 位 ID 会话并发直跑。
+ * 2. 向 tools 登记 listRunningSessions / stopSession / append_to_session 三个会话操控工具；
+ * 3. 对外提供 receiveMessage 统一渠道收件入口与 1 秒连发合并，合并后只开跑一个 20 位 ID 会话并发直跑。
  */
 import * as cordis from 'cordis';
+import * as channelInbox from './ChannelInbox.js';
 import * as harnessPrompt from './HarnessPrompt.js';
 import * as messageMerge from './MessageMerge.js';
 import * as sessionTools from './SessionTools.js';
@@ -15,13 +16,13 @@ export class Bots extends cordis.Service {
   static inject = ['resources', 'sessions', 'tools'];  /** 依赖资源、会话与工具骨架服务 */
 
   /**
-   * 模块自声明能力清单：监听关口一注入提示词，对外只暴露连发合并方法。
+   * 模块自声明能力清单：监听关口一注入提示词，对外暴露统一收件入口与连发合并方法。
    * @type {import('../../Types.ts').ModuleManifest}
    */
   static manifest = {
     name: 'bots',                                                  /** 模块唯一名称 */
     serviceKey: 'bots',                                            /** 挂载到 Cordis 的服务键名 */
-    summary: '注入分段系统提示词与运行中会话感知，登记会话操控工具并提供连发合并',
+    summary: '注入分段系统提示词与运行中会话感知，登记会话操控工具并提供统一渠道收件',
     inject: ['resources', 'sessions', 'tools'],                    /** 前置服务依赖 */
     emits: [],                                                     /** 不主动发出事件 */
     listens: [
@@ -29,6 +30,7 @@ export class Bots extends cordis.Service {
     ],                                                             /** 监听事件清单 */
     exports: [
       { name: '合并连发消息', kind: 'method', description: '1 秒固定窗口内同键碎片合并后只派发一次' },
+      { name: 'receiveMessage', kind: 'method', description: '统一渠道收件入口：1 秒合并并开跑 20 位并发会话' },
     ],                                                             /** 对外服务成员白名单 */
   };
 
@@ -58,6 +60,13 @@ export class Bots extends cordis.Service {
       args: [sessionTools.构造停止会话工具({ bus: this.bus })],
       reason: '初始化：登记 stopSession 会话停止工具',
     });
+    this.bus.callFn({
+      from: 'bots',
+      plugin: 'tools',
+      fn: 'register',
+      args: [sessionTools.构造追加到会话工具({ bus: this.bus })],
+      reason: '初始化：登记 append_to_session 会话追加消息工具',
+    });
     this.bus.on({
       module: 'bots',
       event: 'session/before-model',
@@ -84,6 +93,15 @@ export class Bots extends cordis.Service {
    */
   合并连发消息(input) {
     return this.merger.add(input);
+  }
+
+  /**
+   * 统一渠道收件入口：校验正文与机器人/模型，按渠道+机器人+隔离域+分叉 1 秒合并后开跑 20 位并发会话。
+   * @param {import('../../Types.ts').ReceiveMessageInput} input 渠道收件标准入参。
+   * @returns {Promise<import('../../Types.ts').MergeOutcome>} 本条所在批次的派发结果。
+   */
+  receiveMessage(input) {
+    return channelInbox.接收渠道消息({ bus: this.bus, merger: this.merger, input });
   }
 
   /**

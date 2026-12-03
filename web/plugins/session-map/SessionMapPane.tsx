@@ -166,9 +166,12 @@ export function SessionMapPane(): react.JSX.Element {
     locateSessionInStream({ sessionId: args.sessionId });
   }, [setWorkspaceView, locateSessionInStream]);
 
-  const handleInspectLog = react.useCallback((args: { readonly sessionId: string }): void => {
-    void openSessionLog({ sessionId: args.sessionId });
-  }, [openSessionLog]);
+  const handleInspectLog = react.useCallback(
+    (args: { readonly sessionId: string; readonly viewMode?: 'timeline' | 'matrix' | 'raw' }): void => {
+      void openSessionLog({ sessionId: args.sessionId, viewMode: args.viewMode });
+    },
+    [openSessionLog],
+  );
 
   const handleForkNode = react.useCallback((args: { readonly sessionId: string }): void => {
     selectNode({ sessionId: args.sessionId });

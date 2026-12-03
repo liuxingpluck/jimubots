@@ -23,6 +23,7 @@ import * as sessionsMod from './Sessions.js';
 import * as toolsMod from './Tools.js';
 import type { EventDispatchMode, ModuleManifest, SessionMessage } from './Types.ts';
 import * as botsProbes from './utils/CheckBotsProbes.js';
+import * as appendInboxProbes from './utils/CheckAppendInboxProbes.js';
 import * as p0Probes from './utils/CheckP0Probes.js';
 import * as p1Probes from './utils/CheckP1Probes.js';
 import * as checkProbes from './utils/CheckRuntimeProbes.js';
@@ -373,6 +374,7 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
   await p1Probes.检查超长会话恢复与停机刷盘({ errors });
   await p1Probes.检查模型重试与步数停机({ errors });
   await toolsProbes.检查内建工具与开发路由({ errors, getFastify: resolveWebApiFastify });
+  await appendInboxProbes.检查队列与统一收件({ errors });
 
   // 验证多步工具历史序列化必须保留 assistant.tool_calls。
   const pingCall = { id: 'tc_1', name: 'ping', arguments: { host: 'local' } };

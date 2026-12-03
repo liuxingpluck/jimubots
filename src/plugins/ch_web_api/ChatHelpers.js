@@ -1,7 +1,7 @@
 // @ts-check
 /**
- * 积木 AI HTTP 渠道对话编排与配置脱敏辅助工具（归属 ch_web_api 插件目录）：
- * 负责配置敏感键脱敏、请求鉴权校验以及直开全新 20 位并发 Session（SSE 推流见 SseHub.js）。
+ * 积木 AI HTTP 渠道配置脱敏与请求鉴权辅助工具（归属 ch_web_api 插件目录）：
+ * 负责配置敏感键脱敏、回环 Host / Origin 校验与 HTTP Bearer 鉴权核验。
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -22,9 +22,6 @@ const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 /** 需要校验 Origin 的写请求方法。 */
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
-
-/** 20 位数字会话编号校验正则。 */
-const SESSION_ID20_RE = /^\d{20}$/u;
 
 /**
  * 读取仓根 package.json 版本号（失败回退默认版本号）。
@@ -175,79 +172,4 @@ export function assertSessionRequestAuthorized(input) {
     err.statusCode = 401;
     throw err;
   }
-}
-
-/**
- * 解析目标机器人与模型，每次直接创建全新 20 位并发 Session 实例。
- * 建议英文：prepareChatSession
- * @param {{
- *   readonly bus: import('../../Bus.ts').Bus,
- *   readonly forkFromSessionId?: string,
- *   readonly botId?: string,
- *   readonly model?: string,
- * }} params 总线门面及可选分叉血缘/机器人/模型参数。
- * @returns {{
- *   readonly session: import('../../Types.ts').SessionInstance,
- *   readonly botId: string,
- *   readonly botName: string,
- *   readonly workspace: string,
- * }} 准备就绪的新并发会话及机器人摘要。
- */
-export function 准备对话会话(params) {
-  const bus = params.bus;
-  let cleanForkId = '';
-  if (params.forkFromSessionId !== undefined && SESSION_ID20_RE.test(params.forkFromSessionId.trim())) {
-    cleanForkId = params.forkFromSessionId.trim();
-  }
-
-  const selectedBot = bus.callFn({
-    from: 'ch_web_api',
-    plugin: 'resources',
-    fn: 'pickBot',
-    args: [params.botId],
-    reason: '定位目标机器人配置与默认模型',
-  });
-
-  let botId = 'default';
-  let botName = '默认助手';
-  let workspace = 'default';
-  let activeModel = '';
-  if (selectedBot !== undefined) {
-    botId = selectedBot.id;
-    botName = selectedBot.name;
-    workspace = selectedBot.workspace;
-    activeModel = selectedBot.model;
-  }
-  // 模型解析优先级：显式入参 model > 选中机器人默认 model > 全局 default_model。
-  if (params.model !== undefined && params.model.trim().length > 0) {
-    activeModel = params.model.trim();
-  }
-  if (activeModel.length === 0) {
-    const config = bus.readVal({
-      from: 'ch_web_api',
-      plugin: 'resources',
-      key: 'config',
-      reason: '读取全局 default_model 兜底模型配置',
-    });
-    activeModel = recordUtils.readStringField({ record: config.raw, keys: ['default_model', 'defaultModel'] });
-  }
-  if (activeModel.length === 0) {
-    throw new Error('未指定模型且机器人配置缺少 model 字段');
-  }
-
-  /** @type {Record<string, unknown>} */
-  const baseMeta = { botId, botName, workspace, channel: 'http' };
-  if (cleanForkId.length > 0) {
-    baseMeta.forkFromSessionId = cleanForkId;
-  }
-
-  const session = bus.callFn({
-    from: 'ch_web_api',
-    plugin: 'sessions',
-    fn: 'create',
-    args: [{ model: activeModel, meta: baseMeta }],
-    reason: '每次发消息直接创建全新 20 位并发会话实例',
-  });
-
-  return { session, botId, botName, workspace };
 }

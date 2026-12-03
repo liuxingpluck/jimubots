@@ -43,25 +43,50 @@ export class Session {
     this.row = row;
     /** @readonly @type {import('./Types.ts').SessionMessage[]} */
     this.messages = [];
+    /** @readonly @type {import('./Types.ts').QueuedAppendMessage[]} */
+    this.appendMessages = [];
     /** @private @readonly @type {import('./Bus.ts').Bus} */
     this.bus = bus;
     /** @private @type {AbortController | undefined} */
     this.abortController = undefined;
+    /** @private @type {boolean} */
+    this.stopRequested = false;
     /** @type {number} */
     this.runStartedAt = 0;
   }
 
   /**
-   * 追加一条用户消息并广播 session/new-message 通知。
+   * 统一消息追加入口：校验非已归档状态后将消息顺序压入待搬运队列 appendMessages（运行中绝不直接改写 messages）。
+   * @param {import('./Types.ts').AppendMessageInput} input 待追加消息正文与可选时间戳。
+   */
+  appendMessage(input) {
+    if (this.row.state === 'archived') {
+      throw new Error(`会话 ${this.row.id} 已归档，禁止追加消息`);
+    }
+    if (typeof input !== 'object' || input === null || typeof input.content !== 'string') {
+      throw new Error('追加消息必须提供字符串类型的 content 字段');
+    }
+    let createdAt = Date.now();
+    if (typeof input.createdAt === 'number' && Number.isFinite(input.createdAt)) {
+      createdAt = input.createdAt;
+    }
+    this.appendMessages.push({ role: 'user', content: input.content, createdAt });
+  }
+
+  /**
+   * 兼容追加用户消息入口：委派给 appendMessage，非运行态立即搬运并广播持久化。
    * @param {string} text 用户输入消息文本。
    */
   send(text) {
-    this.bus.runWithSession({
-      sessionId: this.row.id,
-      fn: () => {
-        this.追加消息({ role: 'user', text, timestamp: Date.now() });
-      },
-    });
+    this.appendMessage({ content: text });
+    if (this.row.state !== 'running') {
+      this.bus.runWithSession({
+        sessionId: this.row.id,
+        fn: () => {
+          this.drainAppendMessages();
+        },
+      });
+    }
   }
 
   /**
@@ -69,6 +94,7 @@ export class Session {
    * @param {string} reason 终止原因说明。
    */
   stop(reason) {
+    this.stopRequested = true;
     if (this.abortController !== undefined) {
       this.abortController.abort();
     }
@@ -112,12 +138,16 @@ export class Session {
    * @returns {Promise<import('./Types.ts').SessionRow>} 推进完成后的最终会话状态行快照。
    */
   async run() {
-    // 防止同一会话实例并发重入主循环。
+    // 拦截已归档会话启动，并防止同一会话实例并发重入主循环。
+    if (this.row.state === 'archived') {
+      throw new Error(`会话 ${this.row.id} 已归档，禁止继续运行`);
+    }
     if (this.row.state === 'running') return this.row;
 
     return this.bus.runWithSession({
       sessionId: this.row.id,
       fn: async () => {
+        this.stopRequested = false;
         this.abortController = new AbortController();
         const abortSignal = this.abortController.signal;
         this.runStartedAt = Date.now();
@@ -134,7 +164,7 @@ export class Session {
           return this.row;
         } catch (loopError) {
           // 外部 stop 中止在途请求引发的异常属预期收尾：保持 stopped 状态与停止原因，不改判 failed。
-          if (abortSignal.aborted) return this.row;
+          if (abortSignal.aborted || this.stopRequested) return this.row;
 
           // 捕获主循环未预料异常并收敛为 failed 状态，避免未处理拒绝拖垮进程。
           this.row.reply = recordUtils.getErrorMessage(loopError);
@@ -146,14 +176,30 @@ export class Session {
   }
 
   /**
+   * 一次性将 appendMessages 队列中的待处理消息搬运至正式消息历史并广播持久化事件。
+   * @private
+   * @returns {number} 本次搬运的消息条数。
+   */
+  drainAppendMessages() {
+    if (this.appendMessages.length === 0) return 0;
+
+    const pending = this.appendMessages.splice(0, this.appendMessages.length);
+    for (const item of pending) {
+      this.追加消息({ role: item.role, text: item.content, timestamp: item.createdAt });
+    }
+    return pending.length;
+  }
+
+  /**
    * 执行单步模型推理循环：依次经过 before-model（前置）、call-model（执行）与 after-model（后置），按需分派工具。
    * @private
    * @param {AbortSignal} abortSignal 本轮运行的中止控制信号。
    * @returns {Promise<'continue' | 'halt'>} `'continue'` 继续下一步，`'halt'` 本轮终止。
    */
   async runOneStep(abortSignal) {
-    if (this.row.state !== 'running' || abortSignal.aborted) return 'halt';
+    if (this.stopRequested || this.row.state !== 'running' || abortSignal.aborted) return 'halt';
 
+    this.drainAppendMessages();
     this.row.steps += 1;
     const tools = this.bus.callFn({
       from: 'sessions',
@@ -227,6 +273,10 @@ export class Session {
     const toolCalls = answeredRequest.answer.toolCalls;
     this.追加消息({ role: 'assistant', text: replyText, toolCalls, timestamp: Date.now() });
     if (toolCalls.length === 0) {
+      if (this.appendMessages.length > 0 && !this.stopRequested && !abortSignal.aborted) {
+        return 'continue';
+      }
+
       this.row.reply = replyText;
       this.切换状态('done');
       return 'halt';

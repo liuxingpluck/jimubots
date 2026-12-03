@@ -4,9 +4,22 @@
  */
 import type * as cordis from 'cordis';
 import type * as bunDrizzle from 'drizzle-orm/bun-sqlite';
+import type {
+  MergeMessageInput,
+  MergeOutcome,
+  ReceiveMessageInput,
+  RunningSessionQuery,
+  SessionInstance,
+  SessionMessage,
+  SessionMeta,
+  SessionRow,
+  SessionState,
+  ToolCall,
+  ToolOutcome,
+  CreateSessionOptions,
+} from './SessionTypes.ts';
 
-/** 会话生命周期运行状态（空闲 / 运行中 / 已完成 / 已停止 / 异常失败）。 */
-export type SessionState = 'idle' | 'running' | 'done' | 'stopped' | 'failed';
+export * from './SessionTypes.ts';
 
 /** 暴露给模型声明的工具元数据摘要与入参结构。 */
 export interface ToolSummary {
@@ -24,67 +37,10 @@ export interface ToolCatalogItem {
   readonly owner: string;                        /** 归属注册模块名称（如 tools / bots） */
 }
 
-/** 模型单步请求执行的一次工具调用载荷。 */
-export interface ToolCall {
-  readonly id: string;                            /** 模型生成的工具调用 ID */
-  readonly name: string;                          /** 目标工具名称 */
-  readonly arguments: Record<string, unknown>;    /** 结构化工具入参对象 */
-}
-
-/** 单个工具执行后的统一产出结构（错误收敛为 isError，不拖垮主循环）。 */
-export interface ToolOutcome {
-  text: string;        /** 工具执行输出或错误描述文本 */
-  isError: boolean;    /** 工具执行是否失败 */
-}
-
-/** 会话内存与持久化共享的单条结构化消息记录。 */
-export interface SessionMessage {
-  readonly role: 'user' | 'assistant' | 'toolResult';    /** 消息发送角色 */
-  readonly text: string;                                 /** 消息正文或工具输出文本 */
-  readonly toolCalls?: readonly ToolCall[];              /** 助手消息发起的工具调用列表 */
-  readonly toolCallId?: string;                          /** 工具结果关联的工具调用 ID */
-  readonly isError?: boolean;                            /** 工具结果是否表示执行报错 */
-  readonly timestamp: number;                            /** 消息写入毫秒时间戳 */
-}
-
 /** 单步模型推理产出的文本回复与待执行工具调用清单。 */
 export interface ModelAnswer {
   text: string;             /** 模型本步产出的自然语言回复 */
   toolCalls: ToolCall[];    /** 模型请求继续执行的工具调用列表 */
-}
-
-/** 供各插件自由扩展会话元数据的键值容器。 */
-export interface SessionMeta {
-  [key: string]: unknown;    /** 插件自定义扩展键值对 */
-}
-
-/** 单场会话的核心状态行快照。 */
-export interface SessionRow {
-  readonly id: string;      /** 会话唯一 ID */
-  readonly kind: string;    /** 会话类型（如 front / work） */
-  model: string;            /** 当前绑定的模型标识 */
-  state: SessionState;      /** 当前会话运行状态 */
-  steps: number;            /** 已累计执行的模型推理步数 */
-  reply: string;            /** 最近一轮最终回复或终止原因 */
-  meta: SessionMeta;        /** 插件自由扩展的键值数据 */
-}
-
-/** 从外部恢复会话状态的可选种子数据。 */
-export interface SessionSeed {
-  readonly state?: SessionState;                    /** 从历史恢复的初始状态 */
-  readonly steps?: number;                          /** 已完成的累计步数 */
-  readonly reply?: string;                          /** 历史最终回复文本 */
-  readonly messages?: readonly SessionMessage[];    /** 历史消息轨迹切片 */
-  readonly meta?: Record<string, unknown>;          /** 历史插件扩展元数据快照 */
-}
-
-/** 创建新会话或从历史种子恢复会话的可选参数。 */
-export interface CreateSessionOptions {
-  readonly id?: string;                         /** 指定会话 ID（省略则生成 20 位时间有序 ID） */
-  readonly kind?: string;                       /** 会话类型（默认 front） */
-  readonly model?: string;                      /** 覆盖使用的模型标识 */
-  readonly meta?: Record<string, unknown>;      /** 初始插件扩展元数据 */
-  readonly seed?: SessionSeed;                  /** 从外部恢复会话状态的种子数据 */
 }
 
 /** 单个上游模型供应商配置项（完整兼容现有 config.yaml）。 */
@@ -176,24 +132,6 @@ export interface ModuleManifest {
   readonly emits: readonly EventEmitSpec[];          /** 本模块会发出的事件及投递语义清单 */
   readonly listens: readonly EventListenSpec[];      /** 本模块监听的事件与响应方法清单 */
   readonly exports: readonly ServiceExportSpec[];    /** 允许外部模块调用的服务成员白名单 */
-}
-
-/** 写入会话扩展数据入参。 */
-export interface SessionExtraDataInput {
-  readonly key: string;       /** 扩展数据键名 */
-  readonly value: unknown;    /** 可序列化的扩展数据 */
-}
-
-/** 单场会话对外暴露的运行接口契约。 */
-export interface SessionInstance {
-  readonly row: SessionRow;                           /** 当前会话状态行快照 */
-  readonly messages: SessionMessage[];                /** 会话内存消息历史 */
-  readonly runStartedAt: number;                      /** 最近一次进入 running 的毫秒时间戳（从未运行为 0） */
-  send(text: string): void;                           /** 追加用户消息并广播通知 */
-  stop(reason: string): void;                         /** 主动喊停本轮会话 */
-  读取扩展数据<T = unknown>(key: string): T | undefined;    /** 读取扩展数据（建议英文：getExtraData） */
-  写入扩展数据(input: SessionExtraDataInput): void;         /** 写入扩展数据（建议英文：setExtraData） */
-  run(): Promise<SessionRow>;                         /** 推进会话主循环直到收工或终止 */
 }
 
 /** 模型调用三段式（before-model / call-model / after-model）流转的对话请求载荷。 */
@@ -459,36 +397,10 @@ export interface SessionsApi {
   getLogPath(sessionId: string): string;                         /** 查询指定会话的切片日志绝对路径 */
 }
 
-/** 同机器人运行中会话查询条件。 */
-export interface RunningSessionQuery {
-  readonly botId: string;        /** 机器人 ID */
-  readonly excludeId: string;    /** 需排除的会话 ID（通常为当前会话） */
-  readonly scopeKey?: string;    /** 可选隔离域键（如渠道+发言人，防多租户/群访客串看或停他人会话） */
-}
-
-/** 连发合并派发后真正开跑的单轮会话句柄。 */
-export interface MergedTurn {
-  readonly session: SessionInstance;          /** 合并后开跑的会话实例 */
-  readonly runResult: Promise<SessionRow>;    /** 会话主循环收工承诺 */
-}
-
-/** 单条碎片消息在窗口收口后得到的结果。 */
-export interface MergeOutcome {
-  readonly turn: MergedTurn;    /** 同批共享的会话句柄 */
-  readonly index: number;       /** 本条在批次内的到达序号（0 起） */
-  readonly count: number;       /** 本批合并的碎片总条数 */
-}
-
-/** 提交一条待合并碎片消息的入参。 */
-export interface MergeMessageInput {
-  readonly key: string;                                        /** 合并分组键 */
-  readonly text: string;                                       /** 本条消息正文 */
-  readonly dispatch: (text: string) => Promise<MergedTurn>;    /** 窗口收口后用合并文本开跑会话 */
-}
-
 /** Bots 对外暴露的服务接口（与 manifest.exports 严格一致）。 */
 export interface BotsApi {
-  合并连发消息(input: MergeMessageInput): Promise<MergeOutcome>;    /** 合并连发消息（建议英文：mergeMessage） */
+  合并连发消息(input: MergeMessageInput): Promise<MergeOutcome>;              /** 合并连发消息（建议英文：mergeMessage） */
+  receiveMessage(input: ReceiveMessageInput): Promise<MergeOutcome>;    /** 统一渠道收件入口 */
 }
 
 /** ModelRunner 对外暴露的服务接口（纯事件驱动，无外部可调成员）。 */

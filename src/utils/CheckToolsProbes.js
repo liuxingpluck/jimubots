@@ -8,7 +8,7 @@ import * as recordUtils from './RecordUtils.js';
 import * as workspaceGuard from './WorkspaceGuard.js';
 
 /**
- * 实测 Tools 初始化自带 7 个内建工具 + bots 2 个工具 = 9 个，且 front/work 权限精确隔离。
+ * 实测 Tools 初始化自带 7 个内建工具 + bots 3 个工具 = 10 个，且 front/work 权限精确隔离。
  * @param {{ readonly app: import('../Bus.ts').JimuApp, readonly errors: string[] }} input 应用句柄与错误收集数组。
  */
 async function 检查工具清单与隔离(input) {
@@ -16,8 +16,8 @@ async function 检查工具清单与隔离(input) {
   const allTools = input.app.bus.callFn({
     from: 'check', plugin: 'tools', fn: 'listAll', args: [], reason: '自检：核验全部已注册工具清单',
   });
-  if (allTools.length !== 9) {
-    errors.push(`[工具总数异常] 预期 9 个已注册工具，实际=${String(allTools.length)}`);
+  if (allTools.length !== 10) {
+    errors.push(`[工具总数异常] 预期 10 个已注册工具，实际=${String(allTools.length)}`);
   }
   const frontNames = input.app.bus.callFn({
     from: 'check', plugin: 'tools', fn: 'listForKind', args: ['front'], reason: '自检：核验 front 工具可见性',
@@ -26,26 +26,52 @@ async function 检查工具清单与隔离(input) {
     from: 'check', plugin: 'tools', fn: 'listForKind', args: ['work'], reason: '自检：核验 work 工具可见性',
   }).map((item) => item.name);
 
-  for (const name of ['list_dir', 'read_file', 'search_files', 'create_work_session']) {
+  for (const name of [
+    'list_dir', 'read_file', 'search_files', 'write_file', 'edit_file', 'create_work_session', 'append_to_session',
+  ]) {
     if (!frontNames.includes(name)) errors.push(`[front 权限缺失] 应包含 ${name}`);
   }
+  if (frontNames.includes('delete_file')) {
+    errors.push('[front 越权] 不应包含 delete_file');
+  }
   for (const name of ['write_file', 'edit_file', 'delete_file']) {
-    if (frontNames.includes(name)) errors.push(`[front 越权] 不应包含 ${name}`);
     if (!workNames.includes(name)) errors.push(`[work 权限缺失] 应包含 ${name}`);
   }
-  if (workNames.includes('create_work_session')) {
-    errors.push('[work 权限隔离失败] work 会话不应暴露 create_work_session');
+  for (const frontOnlyName of ['create_work_session', 'append_to_session']) {
+    if (workNames.includes(frontOnlyName)) {
+      errors.push(`[work 权限隔离失败] work 会话不应暴露 ${frontOnlyName}`);
+    }
   }
 
   const frontSess = botsProbes.创建会话({ app: input.app, botId: 'demo-bot', channel: 'cli' });
+  frontSess.写入扩展数据({ key: 'workspace', value: 'default' });
   frontSess.row.state = 'running';
-  const denyCall = { id: 'deny_w', name: 'write_file', arguments: { path: 'x.txt', content: 'no' } };
-  const denyWrite = await input.app.bus.callFn({
+  const signal = new AbortController().signal;
+  const writeCall = { id: 'front_w', name: 'write_file', arguments: { path: 'front-ok.txt', content: 'v1' } };
+  const allowWrite = await input.app.bus.callFn({
     from: 'check', plugin: 'tools', fn: 'execute',
-    args: [{ call: denyCall, session: frontSess, signal: new AbortController().signal }],
-    reason: '自检：验证 front 会话禁止执行 write_file',
+    args: [{ call: writeCall, session: frontSess, signal }],
+    reason: '自检：验证 front 会话具备 write_file 能力',
   });
-  if (!denyWrite.isError) errors.push('[工具权限未拦] front 会话执行 write_file 必须返回 isError=true');
+  const editCall = {
+    id: 'front_e', name: 'edit_file', arguments: { path: 'front-ok.txt', oldText: 'v1', newText: 'v2' },
+  };
+  const allowEdit = await input.app.bus.callFn({
+    from: 'check', plugin: 'tools', fn: 'execute',
+    args: [{ call: editCall, session: frontSess, signal }],
+    reason: '自检：验证 front 会话具备 edit_file 能力',
+  });
+  if (allowWrite.isError || allowEdit.isError) {
+    errors.push(`[front 写编辑权限失败] writeErr=${String(allowWrite.isError)} editErr=${String(allowEdit.isError)}`);
+  }
+  const denyCall = { id: 'deny_d', name: 'delete_file', arguments: { path: 'front-ok.txt' } };
+  const denyDelete = await input.app.bus.callFn({
+    from: 'check', plugin: 'tools', fn: 'execute',
+    args: [{ call: denyCall, session: frontSess, signal }],
+    reason: '自检：验证 front 会话禁止执行 delete_file',
+  });
+  frontSess.row.state = 'done';
+  if (!denyDelete.isError) errors.push('[工具权限未拦] front 会话执行 delete_file 必须返回 isError=true');
 }
 
 /**
@@ -360,7 +386,7 @@ async function 检查新增HTTP接口(input) {
 
   const toolsRes = await input.fastify.inject({ method: 'GET', url: '/api/tools' });
   const toolsJson = recordUtils.toPlainObject(JSON.parse(toolsRes.body));
-  if (toolsRes.statusCode !== 200 || !Array.isArray(toolsJson.tools) || toolsJson.tools.length !== 9) {
+  if (toolsRes.statusCode !== 200 || !Array.isArray(toolsJson.tools) || toolsJson.tools.length !== 10) {
     errors.push(`[GET /api/tools 异常] status=${String(toolsRes.statusCode)} body=${toolsRes.body}`);
   }
   if (!httpTrace.是否静默轮询请求({ method: 'GET', pathname: '/api/models' })

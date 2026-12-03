@@ -22,7 +22,10 @@ export interface MapInspectorProps {
   readonly onClose: () => void;                                              /** 关闭右侧检查面板回调 */
   readonly onSelectNode: (input: { readonly sessionId: string }) => void;    /** 跳转到指定节点回调 */
   readonly onLocateChat: (input: { readonly sessionId: string }) => void;    /** 定位到对话流视图回调 */
-  readonly onInspectLog: (input: { readonly sessionId: string }) => void;    /** 打开执行轨迹抽屉回调 */
+  readonly onInspectLog: (input: {
+    readonly sessionId: string;
+    readonly viewMode?: types.SessionLogViewMode;
+  }) => void;                                                                /** 打开执行轨迹抽屉回调 */
   readonly onStopSession: (input: { readonly sessionId: string }) => void;   /** 停止运行中会话回调 */
   readonly onForkSubmitted: (input: {
     readonly newSessionId: string;
@@ -205,9 +208,16 @@ export function MapInspector(props: MapInspectorProps): react.JSX.Element | null
         <antd.Button
           size="small"
           icon={<antdIcons.ProfileOutlined />}
-          onClick={() => props.onInspectLog({ sessionId: node.id })}
+          onClick={() => props.onInspectLog({ sessionId: node.id, viewMode: 'timeline' })}
         >
           查看 Timeline 轨迹
+        </antd.Button>
+        <antd.Button
+          size="small"
+          icon={<antdIcons.TableOutlined />}
+          onClick={() => props.onInspectLog({ sessionId: node.id, viewMode: 'matrix' })}
+        >
+          链路矩阵
         </antd.Button>
         {node.state === 'running' && (
           <antd.Button

@@ -39,6 +39,7 @@ const STATE_BADGE_MAP: Readonly<
   done: { label: '已完成', mod: 'done' },
   stopped: { label: '已停止', mod: 'stopped' },
   failed: { label: '失败', mod: 'failed' },
+  archived: { label: '已归档', mod: 'archived' },
 };
 
 /**

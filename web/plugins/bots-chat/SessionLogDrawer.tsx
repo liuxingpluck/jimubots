@@ -8,6 +8,7 @@ import * as react from 'react';
 import * as apiClient from '../../core/ApiClient.ts';
 import type * as types from '../../core/Types.ts';
 import * as chatStoreMod from '../../stores/ChatStore.ts';
+import * as traceMatrixView from './TraceMatrixView.tsx';
 import * as stepCards from './TraceStepCards.tsx';
 import * as traceParser from './TraceTimelineParser.ts';
 
@@ -52,7 +53,6 @@ function resolveSessionModel(input: {
  */
 export function SessionLogDrawer(): react.JSX.Element {
   const { message: antdMsg } = antd.App.useApp();
-  const [viewMode, setViewMode] = react.useState<'timeline' | 'raw'>('timeline');
   const [expandedIds, setExpandedIds] = react.useState<Record<string, true>>({});
   const [payloadModal, setPayloadModal] = react.useState<{
     readonly title: string;
@@ -61,11 +61,13 @@ export function SessionLogDrawer(): react.JSX.Element {
 
   const open = chatStoreMod.useChatStore((state) => state.logDrawerOpen);
   const sessionId = chatStoreMod.useChatStore((state) => state.logTargetSessionId);
+  const viewMode = chatStoreMod.useChatStore((state) => state.logViewMode);
   const logLines = chatStoreMod.useChatStore((state) => state.logLines);
   const loadingLog = chatStoreMod.useChatStore((state) => state.loadingLog);
   const logError = chatStoreMod.useChatStore((state) => state.logError);
   const timelineEntries = chatStoreMod.useChatStore((state) => state.timelineEntries);
   const runningTurns = chatStoreMod.useChatStore((state) => state.runningTurns);
+  const setLogViewMode = chatStoreMod.useChatStore((state) => state.setLogViewMode);
   const refreshSessionLog = chatStoreMod.useChatStore((state) => state.refreshSessionLog);
   const closeSessionLog = chatStoreMod.useChatStore((state) => state.closeSessionLog);
 
@@ -154,6 +156,10 @@ export function SessionLogDrawer(): react.JSX.Element {
     modalTitle = `载荷快照：${payloadModal.title}`;
     modalText = payloadModal.text;
   }
+  let drawerSize = 560;
+  if (viewMode === 'matrix') {
+    drawerSize = 860;
+  }
 
   return (
     <antd.Drawer
@@ -165,7 +171,7 @@ export function SessionLogDrawer(): react.JSX.Element {
         </div>
       }
       placement="right"
-      size={560}
+      size={drawerSize}
       open={open}
       onClose={closeSessionLog}
       extra={
@@ -175,11 +181,12 @@ export function SessionLogDrawer(): react.JSX.Element {
             value={viewMode}
             options={[
               { label: '时间轨迹', value: 'timeline' },
+              { label: '链路矩阵', value: 'matrix' },
               { label: '原始日志', value: 'raw' },
             ]}
             onChange={(val) => {
-              if (val === 'timeline' || val === 'raw') {
-                setViewMode(val);
+              if (val === 'timeline' || val === 'matrix' || val === 'raw') {
+                setLogViewMode({ viewMode: val });
               }
             }}
           />
@@ -231,6 +238,14 @@ export function SessionLogDrawer(): react.JSX.Element {
           <div className="jb-trace-timeline">
             <antd.Timeline items={timelineItems} />
           </div>
+        )}
+
+        {logLines.length > 0 && viewMode === 'matrix' && (
+          <traceMatrixView.TraceMatrixView
+            nodes={traceNodes}
+            onInspectPayload={inspectPayload}
+            onOpenLocation={handleOpenLocation}
+          />
         )}
 
         {logLines.length > 0 && viewMode === 'raw' && (

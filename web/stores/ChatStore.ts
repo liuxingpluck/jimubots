@@ -26,6 +26,7 @@ export interface ChatStoreState {
   readonly errorMessage: string;                                            /** 最近一次对话错误提示 */
   readonly logDrawerOpen: boolean;                                          /** 右侧执行轨迹日志抽屉开关 */
   readonly logTargetSessionId: string;                                      /** 日志抽屉当前查看的 20 位会话 ID */
+  readonly logViewMode: types.SessionLogViewMode;                           /** 执行轨迹抽屉当前展示视图 */
   readonly logPath: string;                                                 /** 服务端切片日志磁盘绝对路径 */
   readonly logLines: readonly string[];                                     /** 当前加载的执行轨迹日志行列表 */
   readonly loadingLog: boolean;                                             /** 是否正在拉取会话执行轨迹日志 */
@@ -51,7 +52,11 @@ export interface ChatStoreState {
   }) => Promise<void>;                                                      /** 独立手动停止指定 20 位运行中会话 */
   readonly openSessionLog: (input: {
     readonly sessionId: string;
+    readonly viewMode?: types.SessionLogViewMode;
   }) => Promise<void>;                                                      /** 点击消息打开并加载对应会话轨迹日志 */
+  readonly setLogViewMode: (input: {
+    readonly viewMode: types.SessionLogViewMode;
+  }) => void;                                                               /** 切换执行轨迹抽屉视图模式 */
   readonly refreshSessionLog: (input?: {
     readonly silent?: boolean;
   }) => Promise<void>;                                                      /** 刷新当前抽屉中的会话轨迹日志 */
@@ -74,6 +79,7 @@ export const useChatStore = zustand.create<ChatStoreState>(
       errorMessage: '',
       logDrawerOpen: false,
       logTargetSessionId: '',
+      logViewMode: 'timeline',
       logPath: '',
       logLines: [],
       loadingLog: false,
@@ -266,11 +272,25 @@ export const useChatStore = zustand.create<ChatStoreState>(
         });
       },
 
+      /** 切换执行轨迹抽屉展示视图模式（时间轨迹 / 链路矩阵 / 原始日志）。 */
+      setLogViewMode(input): void {
+        storeMiddleware.runWithStateMeta({
+          storeName: 'ChatStore',
+          action: 'setLogViewMode',
+          reason: `切换执行轨迹视图为 ${input.viewMode}`,
+          fn: () => set({ logViewMode: input.viewMode }),
+        });
+      },
+
       /** 点击消息打开右侧抽屉并拉取对应 20 位会话完整服务端执行日志。 */
       async openSessionLog(input): Promise<void> {
         const cleanId = input.sessionId.trim();
         if (cleanId.length === 0) return;
 
+        let nextViewMode: types.SessionLogViewMode = 'timeline';
+        if (input.viewMode !== undefined) {
+          nextViewMode = input.viewMode;
+        }
         storeMiddleware.runWithStateMeta({
           storeName: 'ChatStore',
           action: 'openSessionLog',
@@ -279,6 +299,7 @@ export const useChatStore = zustand.create<ChatStoreState>(
             set({
               logDrawerOpen: true,
               logTargetSessionId: cleanId,
+              logViewMode: nextViewMode,
               logPath: '',
               logLines: [],
               loadingLog: true,

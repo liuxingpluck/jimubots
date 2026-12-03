@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   kind        TEXT    NOT NULL,                       -- 会话类型（front / back）
   channel     TEXT    NOT NULL,                       -- 来源渠道标识（http / cli / feishu）
   model       TEXT    NOT NULL,                       -- 当前会话绑定的模型标识
-  state       TEXT    NOT NULL,                       -- 运行状态（idle / running / done / stopped / failed）
+  state       TEXT    NOT NULL,                       -- 运行状态（idle / running / done / stopped / failed / archived）
   steps       INTEGER NOT NULL,                       -- 已推进的推理轮次数
   reply       TEXT    NOT NULL,                       -- 最近一次最终回复或中止说明
   meta_json   TEXT    NOT NULL,                       -- 序列化后的扩展元数据 JSON
@@ -136,6 +136,7 @@ function parseOptionalSessionState(rawState) {
     || rawState === 'done'
     || rawState === 'stopped'
     || rawState === 'failed'
+    || rawState === 'archived'
   ) {
     return rawState;
   }

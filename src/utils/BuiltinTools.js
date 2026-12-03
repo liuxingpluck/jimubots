@@ -1,16 +1,16 @@
 // @ts-check
 /**
  * 积木 AI 内建工具集统一装配模块（归属 tools 骨架服务）：
- * 1. list_dir / read_file / search_files（对 front 与 work 开放只读工作区能力）；
- * 2. write_file / edit_file / delete_file（仅对 work 开放工作区改写能力）；
+ * 1. list_dir / read_file / search_files / write_file / edit_file（对 front 与 work 开放工作区读写与编辑能力）；
+ * 2. delete_file（高危删除仅对 work 开放）；
  * 3. create_work_session（仅对默认主人域 front 开放，派生带超时与并发上限管控的 20 位 work 并发子会话）。
  */
 import * as fileToolOps from './FileToolOps.js';
 
-/** 前台与工作会话共享的只读可见类型集合。 */
-const READONLY_SESSION_KINDS = ['front', 'work'];
+/** 前台与工作会话共享的只读及安全写入/编辑类型集合。 */
+const SHARED_FILE_SESSION_KINDS = ['front', 'work'];
 
-/** 仅完整工作会话可见的写入/编辑/删除类型集合。 */
+/** 仅完整工作会话可见的高危删除类型集合。 */
 const WORK_ONLY_SESSION_KINDS = ['work'];
 
 /** 仅前台会话可见的派发工作会话类型集合。 */
@@ -214,7 +214,7 @@ export function 构造内建工具清单(deps) {
         properties: { path: { type: 'string', description: '可选：相对工作区根目录的目录路径（默认 .）' } },
         required: [],
       },
-      sessionKinds: READONLY_SESSION_KINDS,
+      sessionKinds: SHARED_FILE_SESSION_KINDS,
       run: (input) => fileToolOps.执行列出目录({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {
@@ -231,7 +231,7 @@ export function 构造内建工具清单(deps) {
         required: ['path'],
       },
       requiredParams: ['path'],
-      sessionKinds: READONLY_SESSION_KINDS,
+      sessionKinds: SHARED_FILE_SESSION_KINDS,
       run: (input) => fileToolOps.执行读取文件({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {
@@ -247,13 +247,13 @@ export function 构造内建工具清单(deps) {
         required: ['query'],
       },
       requiredParams: ['query'],
-      sessionKinds: READONLY_SESSION_KINDS,
+      sessionKinds: SHARED_FILE_SESSION_KINDS,
       run: (input) => fileToolOps.执行搜索文件({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {
       name: 'write_file',
       owner: 'tools',
-      description: '原子写入或创建工作区纯文本文件（≤1MB，仅限 work 会话使用）。',
+      description: '原子写入或创建工作区纯文本文件（≤1MB，对 front 与 work 会话开放）。',
       parameters: {
         type: 'object',
         properties: {
@@ -263,13 +263,13 @@ export function 构造内建工具清单(deps) {
         required: ['path', 'content'],
       },
       requiredParams: ['path', 'content'],
-      sessionKinds: WORK_ONLY_SESSION_KINDS,
+      sessionKinds: SHARED_FILE_SESSION_KINDS,
       run: (input) => fileToolOps.执行写入文件({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {
       name: 'edit_file',
       owner: 'tools',
-      description: '对工作区纯文本文件执行唯一匹配片段的精确替换（仅限 work 会话使用）。',
+      description: '对工作区纯文本文件执行唯一匹配片段的精确替换（对 front 与 work 会话开放）。',
       parameters: {
         type: 'object',
         properties: {
@@ -280,7 +280,7 @@ export function 构造内建工具清单(deps) {
         required: ['path', 'oldText', 'newText'],
       },
       requiredParams: ['path', 'oldText', 'newText'],
-      sessionKinds: WORK_ONLY_SESSION_KINDS,
+      sessionKinds: SHARED_FILE_SESSION_KINDS,
       run: (input) => fileToolOps.执行编辑文件({ bus, session: input.session, args: input.args, signal: input.signal }),
     },
     {

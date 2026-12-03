@@ -5,7 +5,7 @@
  */
 
 /** 终态会话状态集合。 */
-const TERMINAL_STATES = new Set(['done', 'stopped', 'failed']);
+const TERMINAL_STATES = new Set(['done', 'stopped', 'failed', 'archived']);
 
 /** SSE 心跳保活周期毫秒数。 */
 const SSE_HEARTBEAT_MS = 20_000;
@@ -13,7 +13,7 @@ const SSE_HEARTBEAT_MS = 20_000;
 /**
  * 单会话 SSE 首次建连推流所需的会话状态快照结构。
  * @typedef {Object} SseInitialSnapshot
- * @property {string} state 当前会话运行状态（idle / running / done / stopped / failed）。
+ * @property {string} state 当前会话运行状态（idle / running / done / stopped / failed / archived）。
  * @property {number} steps 已累计执行的模型推理步数。
  * @property {string} reply 最近一轮回复文本或终止原因说明。
  * @property {string} botId 关联机器人配置 ID。

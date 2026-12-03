@@ -17,6 +17,7 @@ export const INSPECTOR_STATUS_MAP: Readonly<
   done: { color: 'success', label: '已完成' },
   stopped: { color: 'warning', label: '已停止' },
   failed: { color: 'error', label: '失败' },
+  archived: { color: 'default', label: '已归档' },
 };
 
 /**
