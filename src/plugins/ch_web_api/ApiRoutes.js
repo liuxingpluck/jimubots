@@ -170,7 +170,7 @@ export function 注册系统与配置路由(deps) {
     let prefs = {};
     if (row !== undefined && typeof row.value_json === 'string') {
       try {
-        prefs = recordUtils.转为普通对象(JSON.parse(row.value_json));
+        prefs = recordUtils.toPlainObject(JSON.parse(row.value_json));
       } catch {
         prefs = {};
       }
@@ -180,8 +180,8 @@ export function 注册系统与配置路由(deps) {
 
   app.patch('/api/auth/preferences', async (req) => {
     assertAuthorized({ bus, req });
-    const body = recordUtils.转为普通对象(req.body);
-    const patchPrefs = recordUtils.转为普通对象(body.preferences);
+    const body = recordUtils.toPlainObject(req.body);
+    const patchPrefs = recordUtils.toPlainObject(body.preferences);
     const existingRow = bus.callFn({
       from: 'ch_web_api',
       plugin: 'store',
@@ -192,7 +192,7 @@ export function 注册系统与配置路由(deps) {
     let merged = {};
     if (existingRow !== undefined && typeof existingRow.value_json === 'string') {
       try {
-        merged = recordUtils.转为普通对象(JSON.parse(existingRow.value_json));
+        merged = recordUtils.toPlainObject(JSON.parse(existingRow.value_json));
       } catch {
         merged = {};
       }
@@ -258,7 +258,7 @@ export function 注册系统与配置路由(deps) {
 
   app.post('/api/client-logs', async (req, reply) => {
     assertAuthorized({ bus, req });
-    const body = recordUtils.转为普通对象(req.body);
+    const body = recordUtils.toPlainObject(req.body);
     if (!Array.isArray(body.entries)) {
       await reply.code(400).send({ ok: false, error: 'entries 必须为数组' });
       return;
@@ -268,7 +268,7 @@ export function 注册系统与配置路由(deps) {
     /** @type {string[]} */
     const lines = [];
     for (const rawItem of bounded) {
-      if (!recordUtils.是否普通对象(rawItem)) {
+      if (!recordUtils.isPlainObject(rawItem)) {
         continue;
       }
       lines.push(traceClientLog.格式化前端日志行({ entry: rawItem, maxLineLength: MAX_CLIENT_LOG_LINE_LENGTH }));
@@ -291,7 +291,7 @@ export function 注册系统与配置路由(deps) {
 
   app.get('/api/logs/payload/:date/:file', async (req, reply) => {
     assertAuthorized({ bus, req });
-    const paramsObj = recordUtils.转为普通对象(req.params);
+    const paramsObj = recordUtils.toPlainObject(req.params);
     const datePart = recordUtils.readStringField({ record: paramsObj, keys: ['date'] });
     const filePart = recordUtils.readStringField({ record: paramsObj, keys: ['file'] });
     if (!/^\d{8}$/u.test(datePart) || !/^[A-Za-z0-9_-]{4,80}\.json$/u.test(filePart)) {

@@ -1,13 +1,12 @@
 /**
  * 积木 AI 对话插件主视图组件：
- * 桌面端呈现左侧（机器人列表 + 会话列表）与右侧暗黑科技风对话舞台双栏布局，
- * 挂载移动端侧栏抽屉与点击消息展开的单会话完整执行轨迹日志抽屉。
+ * 桌面端呈现左侧「机器人」列表与右侧统一连续聊天流双栏布局（无冗余左侧会话列表），
+ * 挂载移动端机器人抽屉与点击消息展开的单会话完整执行轨迹日志抽屉。
  */
 import * as antd from 'antd';
 import * as react from 'react';
 import * as botSidebar from './BotSidebar.tsx';
 import * as chatPane from './ChatPane.tsx';
-import * as sessionList from './SessionList.tsx';
 import * as sessionLogDrawer from './SessionLogDrawer.tsx';
 
 /** 对话视图组件属性。 */
@@ -24,21 +23,19 @@ export interface BotsChatViewProps {
 export function BotsChatView(props: BotsChatViewProps): react.JSX.Element {
   return (
     <div className="jb-workspace">
-      <aside className="jb-sidebar" aria-label="机器人与会话侧边栏">
+      <aside className="jb-sidebar" aria-label="机器人侧边栏">
         <botSidebar.BotSidebar />
-        <sessionList.SessionList />
       </aside>
 
       <antd.Drawer
-        title="机器人与历史会话"
+        title="机器人列表"
         placement="left"
-        size={312}
+        size={288}
         open={props.mobileSidebarOpen}
         onClose={props.onCloseMobileSidebar}
         styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', height: '100%' } }}
       >
         <botSidebar.BotSidebar onAfterSelect={props.onCloseMobileSidebar} />
-        <sessionList.SessionList onAfterSelect={props.onCloseMobileSidebar} />
       </antd.Drawer>
 
       <chatPane.ChatPane />

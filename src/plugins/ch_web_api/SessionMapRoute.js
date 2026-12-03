@@ -28,7 +28,7 @@ export function 注册会话地图路由(deps) {
 
   deps.app.get('/api/sessions/map', async (req) => {
     chatHelpers.assertSessionRequestAuthorized({ bus, req });
-    const queryObj = recordUtils.转为普通对象(req.query);
+    const queryObj = recordUtils.toPlainObject(req.query);
     const botId = recordUtils.readStringField({ record: queryObj, keys: ['botId'] });
     let limit = DEFAULT_MAP_LIMIT;
     const parsedLimit = Number(queryObj.limit);

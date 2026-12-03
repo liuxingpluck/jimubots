@@ -31,7 +31,7 @@ export function SessionMapPane(): react.JSX.Element {
   const bots = botStoreMod.useBotStore((state) => state.bots);
   const selectedBotId = botStoreMod.useBotStore((state) => state.selectedBotId);
   const runningTurns = chatStoreMod.useChatStore((state) => state.runningTurns);
-  const selectChatSession = chatStoreMod.useChatStore((state) => state.selectSession);
+  const locateSessionInStream = chatStoreMod.useChatStore((state) => state.locateSessionInStream);
   const openSessionLog = chatStoreMod.useChatStore((state) => state.openSessionLog);
   const stopSessionById = chatStoreMod.useChatStore((state) => state.stopSessionById);
   const refreshTick = uiStoreMod.useUiStore((state) => state.refreshTick);
@@ -163,8 +163,8 @@ export function SessionMapPane(): react.JSX.Element {
 
   const handleLocateChat = react.useCallback((args: { readonly sessionId: string }): void => {
     setWorkspaceView({ view: 'chat' });
-    void selectChatSession({ sessionId: args.sessionId });
-  }, [setWorkspaceView, selectChatSession]);
+    locateSessionInStream({ sessionId: args.sessionId });
+  }, [setWorkspaceView, locateSessionInStream]);
 
   const handleInspectLog = react.useCallback((args: { readonly sessionId: string }): void => {
     void openSessionLog({ sessionId: args.sessionId });

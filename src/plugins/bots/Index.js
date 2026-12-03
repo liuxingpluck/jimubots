@@ -108,11 +108,6 @@ export class Bots extends cordis.Service {
       request.system.push(bot.systemPrompt.trim());
     }
 
-    const rawForkContext = session.读取扩展数据('forkContext');
-    if (typeof rawForkContext === 'string' && rawForkContext.trim().length > 0) {
-      request.system.push(rawForkContext.trim());
-    }
-
     if (session.row.kind !== 'front' && session.row.kind !== 'work') return;
 
     const others = sessionTools.查询同机器人运行中会话({ bus: this.bus, session });

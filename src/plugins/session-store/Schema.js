@@ -39,6 +39,19 @@ export const messagesTable = sqliteCore.sqliteTable('messages', {
   timestamp: sqliteCore.integer('timestamp').notNull(),           /** 消息写入毫秒时间戳 */
 });
 
+/** 机器人统一连续聊天消息表（主键为 20 位时间有序消息 ID）。 */
+export const botMessagesTable = sqliteCore.sqliteTable('bot_messages', {
+  id: sqliteCore.text('id').primaryKey(),                         /** 20 位时间有序聊天消息 ID */
+  botId: sqliteCore.text('bot_id').notNull(),                     /** 所属机器人 ID */
+  sessionId: sqliteCore.text('session_id').notNull().default(''), /** 关联执行的 20 位并发会话 ID */
+  sender: sqliteCore.text('sender').notNull().default('user'),    /** 发言人标识 */
+  role: sqliteCore.text('role').notNull(),                        /** 消息角色（user / assistant / toolResult / system） */
+  channel: sqliteCore.text('channel').notNull().default('web'),   /** 来源渠道（web / feishu / cli） */
+  content: sqliteCore.text('content').notNull().default(''),      /** 消息正文内容 */
+  createdAt: sqliteCore.integer('created_at').notNull(),          /** 毫秒时间戳 */
+  extJson: sqliteCore.text('ext_json').notNull().default('{}'),   /** 预留扩展字段 JSON */
+});
+
 /** sessions 表幂等建表 DDL（每列附对齐 SQL 中文注释，预留 ext_json 扩展列）。 */
 export const SESSIONS_CREATE_SQL = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -73,10 +86,25 @@ CREATE TABLE IF NOT EXISTS messages (
   timestamp       INTEGER NOT NULL                    -- 消息写入毫秒时间戳
 );`.trim();
 
+/** bot_messages 表幂等建表 DDL（每列附对齐 SQL 中文注释，预留 ext_json 扩展列）。 */
+export const BOT_MESSAGES_CREATE_SQL = `
+CREATE TABLE IF NOT EXISTS bot_messages (
+  id           TEXT    PRIMARY KEY,                    -- 20 位时间有序聊天消息 ID
+  bot_id       TEXT    NOT NULL,                       -- 所属机器人 ID
+  session_id   TEXT    NOT NULL DEFAULT '',            -- 关联执行的 20 位并发会话 ID
+  sender       TEXT    NOT NULL DEFAULT 'user',        -- 发言人标识（如 user / assistant / 渠道发言人）
+  role         TEXT    NOT NULL,                       -- 消息角色（user / assistant / toolResult / system）
+  channel      TEXT    NOT NULL DEFAULT 'web',         -- 来源渠道（web / feishu / cli）
+  content      TEXT    NOT NULL DEFAULT '',            -- 消息正文内容
+  created_at   INTEGER NOT NULL,                       -- 毫秒时间戳
+  ext_json     TEXT    NOT NULL DEFAULT '{}'           -- 预留扩展字段 JSON（如 toolCalls / toolCallId 等）
+);`.trim();
+
 /** 会话与消息表加速查询索引 DDL 列表。 */
 export const SESSION_INDEXES_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_sessions_bot_updated ON sessions (bot_id, id DESC);',
   'CREATE INDEX IF NOT EXISTS idx_messages_session_seq ON messages (session_id, seq ASC, id ASC);',
+  'CREATE INDEX IF NOT EXISTS idx_bot_messages_bot_time ON bot_messages(bot_id, id);',
 ];
 
 /**
@@ -97,6 +125,46 @@ export function 读取扩展文本(input) {
 }
 
 /**
+ * 解析关联会话状态文本为联合枚举（未知值返回 undefined）。
+ * @param {unknown} rawState 原始状态值。
+ * @returns {import('../../Types.ts').SessionState | undefined} 会话运行状态或 undefined。
+ */
+function parseOptionalSessionState(rawState) {
+  if (
+    rawState === 'idle'
+    || rawState === 'running'
+    || rawState === 'done'
+    || rawState === 'stopped'
+    || rawState === 'failed'
+  ) {
+    return rawState;
+  }
+  return undefined;
+}
+
+/**
+ * 安全解析 JSON 字符串为 ToolCall 数组。
+ * @param {unknown} rawJson JSON 字符串。
+ * @returns {import('../../Types.ts').ToolCall[] | undefined} 工具调用列表或 undefined。
+ */
+function parseToolCallsJson(rawJson) {
+  if (typeof rawJson !== 'string' || rawJson.trim().length === 0) return undefined;
+
+  /** @type {import('../../Types.ts').ToolCall[] | undefined} */
+  let parsedList;
+  try {
+    /** @type {unknown} */
+    const decoded = JSON.parse(rawJson);
+    if (Array.isArray(decoded) && decoded.length > 0) {
+      parsedList = /** @type {import('../../Types.ts').ToolCall[]} */ (decoded);
+    }
+  } catch {
+    parsedList = undefined;
+  }
+  return parsedList;
+}
+
+/**
  * 转为会话摘要：将数据库查询出的 sessions 表记录行转换为 StoredSessionSummary 结构。
  * @param {typeof sessionsTable.$inferSelect} dbRow Drizzle 查询出的会话记录。
  * @returns {import('../../Types.ts').StoredSessionSummary} 规整后的会话摘要对象。
@@ -108,23 +176,14 @@ export function buildSessionSummary(dbRow) {
     try {
       /** @type {unknown} */
       const decoded = JSON.parse(dbRow.metaJson);
-      parsedMeta = recordUtils.转为普通对象(decoded);
+      parsedMeta = recordUtils.toPlainObject(decoded);
     } catch {
-      // 损坏或非对象 JSON 兜底回落为空扩展字典，防止历史查询整页失败。
       parsedMeta = {};
     }
   }
 
-  /** @type {import('../../Types.ts').SessionState} */
-  let state = 'idle';
-  if (
-    dbRow.state === 'running'
-    || dbRow.state === 'done'
-    || dbRow.state === 'stopped'
-    || dbRow.state === 'failed'
-  ) {
-    state = dbRow.state;
-  }
+  let state = parseOptionalSessionState(dbRow.state);
+  if (state === undefined) state = 'idle';
 
   return {
     id: dbRow.id,                  /** 20 位会话唯一 ID */
@@ -151,32 +210,13 @@ export function buildSessionSummary(dbRow) {
 export function buildSessionMessage(msgRow) {
   /** @type {'user' | 'assistant' | 'toolResult'} */
   let role = 'user';
-  if (msgRow.role === 'assistant' || msgRow.role === 'toolResult') {
-    role = msgRow.role;
-  }
+  if (msgRow.role === 'assistant' || msgRow.role === 'toolResult') role = msgRow.role;
 
-  /** @type {import('../../Types.ts').ToolCall[] | undefined} */
-  let toolCalls;
-  if (msgRow.toolCallsJson.length > 0) {
-    try {
-      /** @type {unknown} */
-      const decoded = JSON.parse(msgRow.toolCallsJson);
-      if (Array.isArray(decoded) && decoded.length > 0) {
-        toolCalls = /** @type {import('../../Types.ts').ToolCall[]} */ (decoded);
-      }
-    } catch {
-      toolCalls = undefined;
-    }
-  }
-
+  const toolCalls = parseToolCallsJson(msgRow.toolCallsJson);
   let toolCallId;
-  if (msgRow.toolCallId.length > 0) {
-    toolCallId = msgRow.toolCallId;
-  }
+  if (msgRow.toolCallId.length > 0) toolCallId = msgRow.toolCallId;
   let isError;
-  if (role === 'toolResult') {
-    isError = msgRow.isError === 1;
-  }
+  if (role === 'toolResult') isError = msgRow.isError === 1;
 
   return {
     role,                        /** 消息发送角色 */
@@ -185,5 +225,94 @@ export function buildSessionMessage(msgRow) {
     toolCallId,                  /** 可选关联工具调用 ID */
     isError,                     /** 可选工具失败标识 */
     timestamp: msgRow.timestamp, /** 消息时间戳 */
+  };
+}
+
+/**
+ * 规整机器人聊天记录来源渠道名称（将内部 http/app 映射为 web）。
+ * @param {string} rawChannel 原始渠道字符串。
+ * @returns {string} 规整后的渠道标识（web / feishu / cli 等）。
+ */
+export function normalizeBotChannel(rawChannel) {
+  const clean = rawChannel.trim();
+  if (clean.length === 0 || clean === 'http' || clean === 'app') return 'web';
+
+  return clean;
+}
+
+/**
+ * 将消息扩展字段（toolCalls / toolCallId / isError）序列化为 bot_messages.ext_json。
+ * @param {import('../../Types.ts').SessionMessage} message 结构化消息对象。
+ * @returns {string} JSON 字符串。
+ */
+export function buildMessageExtJson(message) {
+  /** @type {Record<string, unknown>} */
+  const ext = {};
+  if (message.toolCalls !== undefined && message.toolCalls.length > 0) ext.toolCalls = message.toolCalls;
+  if (message.toolCallId !== undefined && message.toolCallId.length > 0) ext.toolCallId = message.toolCallId;
+  if (message.role === 'toolResult' || message.isError === true) ext.isError = message.isError === true;
+  if (Object.keys(ext).length === 0) return '{}';
+
+  return JSON.stringify(ext);
+}
+
+/**
+ * 统一从 bot_messages 或兼容别名列（sessions JOIN messages）构建 BotChatMessage 对象。
+ * @param {Record<string, unknown>} row SQL 查询结果行。
+ * @returns {import('../../Types.ts').BotChatMessage} 规整后的聊天流消息记录。
+ */
+export function buildBotChatMessage(row) {
+  /** @type {'user' | 'assistant' | 'toolResult' | 'system'} */
+  let role = 'user';
+  if (row.role === 'assistant' || row.role === 'toolResult' || row.role === 'system') role = row.role;
+
+  let toolCalls = parseToolCallsJson(row.tool_calls_json);
+  let toolCallId;
+  const rawLegacyCallId = recordUtils.readStringField({ record: row, keys: ['tool_call_id'] });
+  if (rawLegacyCallId.length > 0) toolCallId = rawLegacyCallId;
+  let isError;
+  if (role === 'toolResult' && row.is_error !== undefined) isError = Number(row.is_error) === 1;
+
+  if (typeof row.ext_json === 'string' && row.ext_json.trim().length > 0) {
+    try {
+      /** @type {unknown} */
+      const decoded = JSON.parse(row.ext_json);
+      const extObj = recordUtils.toPlainObject(decoded);
+      if (Array.isArray(extObj.toolCalls) && extObj.toolCalls.length > 0) {
+        toolCalls = /** @type {import('../../Types.ts').ToolCall[]} */ (extObj.toolCalls);
+      }
+      if (typeof extObj.toolCallId === 'string' && extObj.toolCallId.length > 0) toolCallId = extObj.toolCallId;
+      if (typeof extObj.isError === 'boolean') isError = extObj.isError;
+    } catch {
+      // 忽略损坏的 ext_json，保留基础消息展示
+    }
+  }
+
+  let sessionSteps;
+  if (typeof row.session_steps === 'number' && Number.isFinite(row.session_steps)) sessionSteps = row.session_steps;
+  let sessionModel;
+  if (typeof row.session_model === 'string' && row.session_model.trim().length > 0) {
+    sessionModel = row.session_model.trim();
+  }
+  let content = '';
+  if (typeof row.content === 'string') content = row.content;
+  let createdAt = 0;
+  if (typeof row.created_at === 'number' && Number.isFinite(row.created_at)) createdAt = row.created_at;
+
+  return {
+    id: recordUtils.readStringField({ record: row, keys: ['id'] }),
+    botId: recordUtils.readStringField({ record: row, keys: ['bot_id'] }),
+    sessionId: recordUtils.readStringField({ record: row, keys: ['session_id'] }),
+    sender: recordUtils.readStringField({ record: row, keys: ['sender'] }),
+    role,
+    channel: normalizeBotChannel(recordUtils.readStringField({ record: row, keys: ['channel'] })),
+    content,
+    createdAt,
+    toolCalls,
+    toolCallId,
+    isError,
+    sessionState: parseOptionalSessionState(row.session_state),
+    sessionSteps,
+    sessionModel,
   };
 }

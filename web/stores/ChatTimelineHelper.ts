@@ -1,6 +1,7 @@
 /**
- * 积木 AI 聊天流条目组装与并发回合更新纯函数辅助模块：
- * 负责将后端 SessionDetail 轨迹转为 Virtuoso 流条目，并在多会话并发跑时精确局部更新对应回合。
+ * 积木 AI 机器人统一连续聊天流条目组装与并发回合更新纯函数辅助模块：
+ * 负责将后端 GET /api/bots/:botId/messages 返回的历史连续聊天记录转为 Virtuoso 流条目，
+ * 并在多会话并发跑时精确局部更新对应 20 位并发回合。
  */
 import type * as types from '../core/Types.ts';
 
@@ -28,93 +29,177 @@ export function readErrorText(input: { readonly err: unknown }): string {
 }
 
 /**
- * 将历史会话详情转换为带 1 行原提问引用的 Virtuoso 消息流条目数组。
- * @param input 包含会话详情对象的入参。
- * @returns 规范化后的流条目数组。
+ * 将后端机器人统一连续聊天记录转换为 Virtuoso 消息流条目与待接管 running 回合元数据。
+ * @param input 连续聊天记录数组与当前机器人标识信息。
+ * @returns 规范化流条目列表与活跃运行态字典。
  */
-export function buildEntriesFromDetail(input: {
-  readonly detail: types.SessionDetail;
-}): readonly types.ChatStreamEntry[] {
-  const detail = input.detail;
+export function buildEntriesFromBotMessages(input: {
+  readonly messages: readonly types.BotChatMessage[];
+  readonly botId: string;
+  readonly botName: string;
+}): {
+  readonly entries: readonly types.ChatStreamEntry[];
+  readonly runningTurns: Readonly<Record<string, types.RunningTurnMeta>>;
+} {
   const out: types.ChatStreamEntry[] = [];
-  let lastUserPrompt = '';
-  let lastRole = '';
-
-  for (let idx = 0; idx < detail.transcript.length; idx += 1) {
-    const msg = detail.transcript[idx];
-    if (msg === undefined) {
-      continue;
+  const lastPromptBySession = new Map<string, string>();
+  const msgCountBySession = new Map<string, number>();
+  const lastRoleBySession = new Map<string, string>();
+  const sessionInfoById = new Map<
+    string,
+    {
+      readonly state: types.SessionState | undefined;
+      readonly steps: number | undefined;
+      readonly model: string | undefined;
+      readonly updatedAt: number;
     }
-    lastRole = msg.role;
+  >();
+  const orderedSessionIds: string[] = [];
+
+  for (const msg of input.messages) {
+    const sid = msg.sessionId;
+    if (sid.length > 0) {
+      let prevCount = 0;
+      const existingCount = msgCountBySession.get(sid);
+      if (existingCount !== undefined) {
+        prevCount = existingCount;
+      }
+      msgCountBySession.set(sid, prevCount + 1);
+      lastRoleBySession.set(sid, msg.role);
+      if (!sessionInfoById.has(sid)) {
+        orderedSessionIds.push(sid);
+      }
+      sessionInfoById.set(sid, {
+        state: msg.sessionState,
+        steps: msg.sessionSteps,
+        model: msg.sessionModel,
+        updatedAt: msg.createdAt,
+      });
+    }
+
     if (msg.role === 'user') {
-      if (msg.text.trim().length > 0) {
-        lastUserPrompt = msg.text;
+      if (sid.length > 0 && msg.content.trim().length > 0) {
+        lastPromptBySession.set(sid, msg.content);
       }
       out.push({
-        id: `${detail.id}-u-${String(idx)}-${String(msg.timestamp)}`,
-        sessionId: detail.id,
+        id: msg.id,
+        sessionId: sid,
         role: 'user',
-        text: msg.text,
-        timestamp: msg.timestamp,
+        text: msg.content,
+        timestamp: msg.createdAt,
+        turnState: msg.sessionState,
+        steps: msg.sessionSteps,
+        sessionModel: msg.sessionModel,
+        channel: msg.channel,
+        sender: msg.sender,
       });
       continue;
     }
 
+    let entryRole: types.ChatStreamRole = 'assistant';
+    if (msg.role === 'toolResult') {
+      entryRole = 'toolResult';
+    }
     let replyOrigin: string | undefined;
-    if (msg.role === 'assistant' && lastUserPrompt.trim().length > 0) {
-      replyOrigin = lastUserPrompt;
+    if (entryRole === 'assistant' && sid.length > 0) {
+      const originPrompt = lastPromptBySession.get(sid);
+      if (originPrompt !== undefined && originPrompt.trim().length > 0) {
+        replyOrigin = originPrompt;
+      }
     }
     out.push({
-      id: `${detail.id}-${msg.role}-${String(idx)}-${String(msg.timestamp)}`,
-      sessionId: detail.id,
-      role: msg.role,
-      text: msg.text,
-      timestamp: msg.timestamp,
+      id: msg.id,
+      sessionId: sid,
+      role: entryRole,
+      text: msg.content,
+      timestamp: msg.createdAt,
       toolCalls: msg.toolCalls,
       toolCallId: msg.toolCallId,
       isError: msg.isError,
       replyToText: replyOrigin,
-      turnState: detail.state,
-      steps: detail.steps,
+      turnState: msg.sessionState,
+      steps: msg.sessionSteps,
+      sessionModel: msg.sessionModel,
+      channel: msg.channel,
+      sender: msg.sender,
     });
   }
 
-  if (detail.state === 'running') {
-    out.push({
-      id: `run-${detail.id}`,
-      sessionId: detail.id,
-      role: 'running-turn',
-      text: detail.reply,
-      timestamp: detail.updatedAt,
-      replyToText: lastUserPrompt,
-      turnState: 'running',
-      steps: detail.steps,
-    });
-    return out;
-  }
-
-  if ((detail.state === 'stopped' || detail.state === 'failed') && lastRole === 'user') {
-    let noticeText = '已停止生成';
-    if (detail.reply.trim().length > 0) {
-      noticeText = detail.reply.trim();
+  const runningTurns: Record<string, types.RunningTurnMeta> = {};
+  for (const sid of orderedSessionIds) {
+    const info = sessionInfoById.get(sid);
+    if (info === undefined) {
+      continue;
     }
-    if (detail.state === 'failed' && detail.reply.trim().length === 0) {
-      noticeText = '执行失败';
+    let promptText = '';
+    const savedPrompt = lastPromptBySession.get(sid);
+    if (savedPrompt !== undefined) {
+      promptText = savedPrompt;
     }
-    out.push({
-      id: `${detail.id}-tail-status`,
-      sessionId: detail.id,
-      role: 'assistant',
-      text: noticeText,
-      timestamp: detail.updatedAt,
-      replyToText: lastUserPrompt,
-      turnState: detail.state,
-      steps: detail.steps,
-      isError: detail.state === 'failed',
-    });
+
+    if (info.state === 'running') {
+      let stepNum = 0;
+      if (info.steps !== undefined) {
+        stepNum = info.steps;
+      }
+      let modelStr = '';
+      if (info.model !== undefined) {
+        modelStr = info.model;
+      }
+      let baseLen = 0;
+      const counted = msgCountBySession.get(sid);
+      if (counted !== undefined) {
+        baseLen = counted;
+      }
+      const runEntryId = `run-${sid}`;
+      out.push({
+        id: runEntryId,
+        sessionId: sid,
+        role: 'running-turn',
+        text: '',
+        timestamp: info.updatedAt,
+        replyToText: promptText,
+        turnState: 'running',
+        steps: stepNum,
+        sessionModel: modelStr,
+      });
+      runningTurns[sid] = {
+        sessionId: sid,
+        botId: input.botId,
+        botName: input.botName,
+        model: modelStr,
+        state: 'running',
+        steps: stepNum,
+        liveReplyPreview: '',
+        promptText,
+        entryId: runEntryId,
+        baseTranscriptLen: baseLen,
+        startedAt: info.updatedAt,
+      };
+      continue;
+    }
+
+    if ((info.state === 'stopped' || info.state === 'failed') && lastRoleBySession.get(sid) === 'user') {
+      let noticeText = '已停止生成';
+      if (info.state === 'failed') {
+        noticeText = '执行失败';
+      }
+      out.push({
+        id: `${sid}-tail-status`,
+        sessionId: sid,
+        role: 'assistant',
+        text: noticeText,
+        timestamp: info.updatedAt,
+        replyToText: promptText,
+        turnState: info.state,
+        steps: info.steps,
+        sessionModel: info.model,
+        isError: info.state === 'failed',
+      });
+    }
   }
 
-  return out;
+  return { entries: out, runningTurns };
 }
 
 /**
@@ -127,10 +212,15 @@ export function bindSessionIdToEntries(input: {
   readonly userEntryId: string;
   readonly runEntryId: string;
   readonly sessionId: string;
+  readonly model?: string;
 }): readonly types.ChatStreamEntry[] {
   return input.entries.map((item) => {
     if (item.id === input.userEntryId || item.id === input.runEntryId) {
-      return { ...item, sessionId: input.sessionId };
+      let nextModel = item.sessionModel;
+      if (input.model !== undefined && input.model.trim().length > 0) {
+        nextModel = input.model.trim();
+      }
+      return { ...item, sessionId: input.sessionId, sessionModel: nextModel };
     }
     return item;
   });
@@ -174,12 +264,17 @@ export function patchRunningEntryByFrame(input: {
   return input.entries.map((item) => {
     if (item.id !== input.runEntryId) return item;
 
+    let nextModel = item.sessionModel;
+    if (input.frame.model !== undefined && input.frame.model.trim().length > 0) {
+      nextModel = input.frame.model.trim();
+    }
     return {
       ...item,
       sessionId: input.frame.sessionId,
       text: input.frame.reply,
       steps: input.frame.steps,
       turnState: input.frame.state,
+      sessionModel: nextModel,
     };
   });
 }
@@ -226,6 +321,7 @@ export function finalizeRunningEntryFromDetail(input: {
       replyToText: replyOrigin,
       turnState: detail.state,
       steps: detail.steps,
+      sessionModel: detail.model,
     });
   }
 
@@ -249,6 +345,7 @@ export function finalizeRunningEntryFromDetail(input: {
       replyToText: input.promptText,
       turnState: detail.state,
       steps: detail.steps,
+      sessionModel: detail.model,
       isError: detail.state === 'failed',
     });
   }

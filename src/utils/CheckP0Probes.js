@@ -6,9 +6,9 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import * as chatArchive from '../plugins/ch_web_api/ChatArchive.js';
 import * as chatHelpers from '../plugins/ch_web_api/ChatHelpers.js';
 import * as modelRunnerMod from '../plugins/model-runner/Index.js';
+import * as botChatArchive from '../plugins/session-store/ChatArchive.js';
 import * as botsProbes from './CheckBotsProbes.js';
 import * as recordUtils from './RecordUtils.js';
 
@@ -26,7 +26,7 @@ function 统计用户段数(input) {
 }
 
 /**
- * 检查聊天归档：按天路径与标题格式、30 条并发写不丢且有序、CLI 不落盘、恶意 botId 被拒绝。
+ * 检查聊天归档：按天路径与标题格式、30 条并发写不丢且有序、全渠道统一归档至 bots/<botId>/chats/、恶意 botId 被拒绝。
  * 建议英文：checkChatArchive
  * @param {{ readonly errors: string[] }} input 错误收集数组。
  * @returns {Promise<void>} 校验完成承诺。
@@ -35,27 +35,38 @@ export async function 检查聊天归档(input) {
   const errors = input.errors;
   const probe = await botsProbes.创建探针应用({ prefix: 'jimu-chat-archive-', withWeb: true });
   try {
-    const webRoot = path.join(probe.tempDir, 'channels', 'web');
+    const botsRoot = path.join(probe.tempDir, 'bots');
     const webSession = botsProbes.创建会话({ app: probe.app, botId: 'demo-bot', channel: 'http' });
     const total = 30;
     for (let index = 0; index < total; index += 1) {
       webSession.send(`归档并发第${String(index)}条`);
     }
     const cliSession = botsProbes.创建会话({ app: probe.app, botId: 'cli-only-bot', channel: 'cli' });
-    cliSession.send('CLI 消息不应归档');
+    cliSession.send('CLI 消息统一归档到 Bot 目录');
     const evilSession = botsProbes.创建会话({ app: probe.app, botId: '../evil', channel: 'http' });
     evilSession.send('恶意路径不应落盘');
 
-    const archiveFile = chatArchive.解析归档路径({ rootDir: webRoot, botId: 'demo-bot', timestamp: Date.now() });
-    if (!/[\\/]demo-bot[\\/]\d{4}-\d{2}-\d{2}\.md$/u.test(archiveFile)) {
-      errors.push(`[归档路径违例] 应为 channels/web/demo-bot/YYYY-MM-DD.md，实际：${archiveFile}`);
+    const nowMs = Date.now();
+    const archiveFile = botChatArchive.resolveArchivePath({
+      rootDir: botsRoot,
+      botId: 'demo-bot',
+      timestamp: nowMs,
+    });
+    const cliArchiveFile = botChatArchive.resolveArchivePath({
+      rootDir: botsRoot,
+      botId: 'cli-only-bot',
+      timestamp: nowMs,
+    });
+    if (!/[\\/]bots[\\/]demo-bot[\\/]chats[\\/]\d{4}-\d{2}-\d{2}\.md$/u.test(archiveFile)) {
+      errors.push(`[归档路径违例] 应为 bots/demo-bot/chats/YYYY-MM-DD.md，实际：${archiveFile}`);
     }
     const allWritten = await botsProbes.等待条件({
       timeoutMs: 3000,
-      check: () => 统计用户段数({ filePath: archiveFile }) === total,
+      check: () => 统计用户段数({ filePath: archiveFile }) === total
+        && 统计用户段数({ filePath: cliArchiveFile }) === 1,
     });
     if (!allWritten) {
-      errors.push(`[归档丢行] 3 秒内未写满 ${String(total)} 条用户消息`);
+      errors.push(`[归档丢行] 3 秒内未写满 ${String(total)} 条 Web 消息及 1 条 CLI 消息`);
     }
     if (fs.existsSync(archiveFile)) {
       const text = fs.readFileSync(archiveFile, 'utf8');
@@ -72,14 +83,14 @@ export async function 检查聊天归档(input) {
         lastPos = pos;
       }
     }
-    if (fs.existsSync(path.join(webRoot, 'cli-only-bot'))) {
-      errors.push('[渠道过滤失效] CLI 会话不应写入 channels/web/');
+    if (fs.existsSync(path.join(probe.tempDir, 'channels', 'web'))) {
+      errors.push('[冗余目录残留] 不应再生成旧 channels/web/ 归档目录');
     }
-    if (fs.existsSync(path.join(probe.tempDir, 'channels', 'evil'))) {
-      errors.push('[路径穿越] 恶意 botId ../evil 逃出了 channels/web/');
+    if (fs.existsSync(path.join(probe.tempDir, 'evil')) || fs.existsSync(path.join(botsRoot, 'evil'))) {
+      errors.push('[路径穿越] 恶意 botId ../evil 逃出了 bots/ 根目录');
     }
     for (const botId of ['..', '../evil', 'a/b', 'a\\b', 'C:', 'x\u0000y', '']) {
-      if (chatArchive.解析归档路径({ rootDir: webRoot, botId, timestamp: Date.now() }).length > 0) {
+      if (botChatArchive.resolveArchivePath({ rootDir: botsRoot, botId, timestamp: nowMs }).length > 0) {
         errors.push(`[路径穿越] 恶意 botId ${JSON.stringify(botId)} 未被拒绝`);
       }
     }
@@ -283,7 +294,7 @@ async function 检查合并回执契约(input) {
     if (res.statusCode !== 202) {
       errors.push(`[合并回执异常] 预期 HTTP 202，实际 ${String(res.statusCode)}`);
     }
-    bodies.push(recordUtils.转为普通对象(JSON.parse(res.body)));
+    bodies.push(recordUtils.toPlainObject(JSON.parse(res.body)));
   }
 
   const mergedBodies = bodies.filter((item) => item.merged === true);
@@ -383,16 +394,13 @@ export function 检查单调编号与配置脱敏(input) {
 export async function 检查会话地图与分叉血缘(input) {
   const errors = input.errors;
   const probe = await botsProbes.创建探针应用({ prefix: 'jimu-p0-map-', withWeb: true });
-  /** @type {Map<string, string[]>} */
-  const capturedSystem = new Map();
   try {
     probe.app.bus.on({
       module: 'check-probe',
       event: 'session/before-model',
       handlerName: 'answerSessionMapProbe',
-      reason: '自检：确定性应答以验证会话地图与分叉继承上下文',
+      reason: '自检：确定性应答以验证会话地图与分叉血缘图谱',
       handler: (request) => {
-        capturedSystem.set(request.session.row.id, [...request.system]);
         const hasToolRes = request.messages.some((msg) => msg.role === 'toolResult');
         const userMsg = request.messages.find((msg) => msg.role === 'user');
         let userText = '';
@@ -429,7 +437,7 @@ export async function 检查会话地图与分叉血缘(input) {
       url: '/api/message/async',
       payload: { text: '母会话：请对比方案A与方案B', bot: 'demo-bot' },
     });
-    const bodyA = recordUtils.转为普通对象(JSON.parse(resA.body));
+    const bodyA = recordUtils.toPlainObject(JSON.parse(resA.body));
     const rootId = recordUtils.readStringField({ record: bodyA, keys: ['sessionId'] });
     if (resA.statusCode !== 202 || !/^\d{20}$/u.test(rootId)) {
       errors.push(`[地图探针] 母会话提交失败：${resA.body}`);
@@ -442,7 +450,7 @@ export async function 检查会话地图与分叉血缘(input) {
       url: '/api/message/async',
       payload: { text: '并发兄弟会话：同步检查性能指标', bot: 'demo-bot' },
     });
-    const bodyB = recordUtils.转为普通对象(JSON.parse(resB.body));
+    const bodyB = recordUtils.toPlainObject(JSON.parse(resB.body));
     const siblingId = recordUtils.readStringField({ record: bodyB, keys: ['sessionId'] });
 
     const bothDone = await botsProbes.等待条件({
@@ -478,7 +486,7 @@ export async function 检查会话地图与分叉血缘(input) {
       url: '/api/message/async',
       payload: { text: '分叉追问：展开方案B实施步骤', bot: 'demo-bot', forkFromSessionId: rootId },
     });
-    const forkBody = recordUtils.转为普通对象(JSON.parse(forkRes.body));
+    const forkBody = recordUtils.toPlainObject(JSON.parse(forkRes.body));
     const forkId = recordUtils.readStringField({ record: forkBody, keys: ['sessionId'] });
     if (forkRes.statusCode !== 202 || !/^\d{20}$/u.test(forkId) || forkId === rootId) {
       errors.push(`[分叉提交失败] 预期生成全新 20 位会话，实际：${forkRes.body}`);
@@ -500,19 +508,13 @@ export async function 检查会话地图与分叉血缘(input) {
     if (rootBeforeFork !== undefined && rootBeforeFork.messages.length !== rootMsgCountBefore) {
       errors.push('[分叉隔离违例] 分叉操作不应修改原会话消息历史');
     }
-    const forkSystem = capturedSystem.get(forkId);
-    const hasInheritedAnchor = forkSystem !== undefined
-      && forkSystem.some((part) => part.includes(rootId) && part.includes('已分析方案A与方案B'));
-    if (!hasInheritedAnchor) {
-      errors.push('[分叉继承失效] 分叉新会话系统提示词未继承原会话上下文锚点');
-    }
 
     const mapRes = await fastify.inject({ method: 'GET', url: '/api/sessions/map?botId=demo-bot&limit=120' });
     if (mapRes.statusCode !== 200) {
       errors.push(`[地图接口失败] GET /api/sessions/map 状态码=${String(mapRes.statusCode)}`);
       return;
     }
-    const mapJson = recordUtils.转为普通对象(JSON.parse(mapRes.body));
+    const mapJson = recordUtils.toPlainObject(JSON.parse(mapRes.body));
     const rawNodes = mapJson.nodes;
     const rawEdges = mapJson.edges;
     if (!Array.isArray(rawNodes) || !Array.isArray(rawEdges)) {
@@ -522,17 +524,17 @@ export async function 检查会话地图与分叉血缘(input) {
 
     const typedNodes = /** @type {readonly unknown[]} */ (rawNodes);
     const typedEdges = /** @type {readonly unknown[]} */ (rawEdges);
-    const rootNode = typedNodes.find((item) => recordUtils.转为普通对象(item).id === rootId);
-    const siblingNode = typedNodes.find((item) => recordUtils.转为普通对象(item).id === siblingId);
-    const forkNode = typedNodes.find((item) => recordUtils.转为普通对象(item).id === forkId);
+    const rootNode = typedNodes.find((item) => recordUtils.toPlainObject(item).id === rootId);
+    const siblingNode = typedNodes.find((item) => recordUtils.toPlainObject(item).id === siblingId);
+    const forkNode = typedNodes.find((item) => recordUtils.toPlainObject(item).id === forkId);
     if (rootNode === undefined || siblingNode === undefined || forkNode === undefined) {
       errors.push(`[地图节点缺失] 预期包含 ${rootId} / ${siblingId} / ${forkId}`);
       return;
     }
 
-    const rootObj = recordUtils.转为普通对象(rootNode);
-    const siblingObj = recordUtils.转为普通对象(siblingNode);
-    const forkObj = recordUtils.转为普通对象(forkNode);
+    const rootObj = recordUtils.toPlainObject(rootNode);
+    const siblingObj = recordUtils.toPlainObject(siblingNode);
+    const forkObj = recordUtils.toPlainObject(forkNode);
     if (rootObj.concurrentGroup !== siblingObj.concurrentGroup) {
       const pair = `${String(rootObj.concurrentGroup)} vs ${String(siblingObj.concurrentGroup)}`;
       errors.push(`[并发波次分组失效] 间隔 1.1s 的会话应同波次：${pair}`);
@@ -545,7 +547,7 @@ export async function 检查会话地图与分叉血缘(input) {
     }
 
     const hasForkEdge = typedEdges.some((item) => {
-      const edge = recordUtils.转为普通对象(item);
+      const edge = recordUtils.toPlainObject(item);
       return edge.kind === 'fork' && edge.source === rootId && edge.target === forkId;
     });
     if (!hasForkEdge) {

@@ -36,22 +36,20 @@ export function generateId20(now = new Date()) {
 
 /**
  * 判断未知值是否为普通键值对象（排除 null 与数组）。
- * 建议英文：isPlainObject
  * @param {unknown} value 待检测的未知值。
  * @returns {value is Record<string, unknown>} 为普通对象时返回 true。
  */
-export function 是否普通对象(value) {
+export function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**
  * 安全将未知值规整为普通键值对象（非对象返回空对象）。
- * 建议英文：toRecord
  * @param {unknown} value 待规整的未知值。
  * @returns {Record<string, unknown>} 普通键值对象。
  */
-export function 转为普通对象(value) {
-  if (是否普通对象(value)) return value;
+export function toPlainObject(value) {
+  if (isPlainObject(value)) return value;
 
   return {};
 }
@@ -99,8 +97,19 @@ export function getErrorMessage(error) {
 }
 
 /**
+ * 识别同步返回或 PromiseLike 异步对象（鸭子类型检查 then 方法）。
+ * @param {unknown} value 待检测的执行结果值。
+ * @returns {value is PromiseLike<unknown>} 具有可调用 then 方法时返回 true。
+ */
+function isPromiseLike(value) {
+  if (value === null) return false;
+  if (typeof value !== 'object' && typeof value !== 'function') return false;
+
+  return typeof Reflect.get(value, 'then') === 'function';
+}
+
+/**
  * 统一观察同步或 PromiseLike 异步执行结果并回调结束钩子，原样透传返回值与异常。
- * 建议英文：observeExecution
  * @template T
  * @param {{
  *   readonly runner: () => T,
@@ -108,22 +117,35 @@ export function getErrorMessage(error) {
  * }} input 待执行动作回调与结束钩子。
  * @returns {T} 原样返回值或 Promise。
  */
-export function 观察执行结果(input) {
+export function observeExecution(input) {
   try {
     const raw = input.runner();
-    // 按鸭子类型识别 PromiseLike 异步结果：异步挂接 .then 回调，同步立即执行 onDone。
-    const isAsync = (typeof raw === 'object' || typeof raw === 'function')
-      && raw !== null && typeof (/** @type {{ readonly then?: unknown }} */ (raw)).then === 'function';
-    if (isAsync) {
-      const promise = /** @type {PromiseLike<unknown>} */ (/** @type {unknown} */ (raw));
-      return /** @type {T} */ (promise.then(
-        (resolved) => { input.onDone(resolved); return resolved; },
-        (/** @type {unknown} */ err) => { input.onDone(undefined, getErrorMessage(err)); throw err; },
-      ));
+    if (!isPromiseLike(raw)) {
+      input.onDone(raw);
+      return raw;
     }
 
-    input.onDone(raw);
-    return raw;
+    /**
+     * 处理异步承诺正常兑现并转发原值。
+     * @param {unknown} resolved 异步兑现结果。
+     * @returns {unknown} 原样返回兑现值。
+     */
+    const onFulfilled = (resolved) => {
+      input.onDone(resolved);
+      return resolved;
+    };
+    /**
+     * 处理异步承诺拒绝并原样重抛异常。
+     * @param {unknown} err 异步拒绝原因。
+     * @returns {never} 始终重抛原异常。
+     */
+    const onRejected = (err) => {
+      input.onDone(undefined, getErrorMessage(err));
+      throw err;
+    };
+    /** @type {unknown} */
+    const observed = raw.then(onFulfilled, onRejected);
+    return /** @type {T} */ (observed);
   } catch (syncError) {
     input.onDone(undefined, getErrorMessage(syncError));
     throw syncError;

@@ -135,14 +135,14 @@ export function buildOpenAiTools(tools) {
  * @returns {import('../../Types.ts').ModelAnswer} 结构化的文本回复与工具调用清单。
  */
 export function parseOpenAiResponse(rawJson) {
-  const root = recordUtils.转为普通对象(rawJson);
+  const root = recordUtils.toPlainObject(rawJson);
   /** @type {unknown[]} */
   let choices = [];
   if (Array.isArray(root.choices)) {
     choices = root.choices;
   }
-  const firstChoice = recordUtils.转为普通对象(choices[0]);
-  const message = recordUtils.转为普通对象(firstChoice.message);
+  const firstChoice = recordUtils.toPlainObject(choices[0]);
+  const message = recordUtils.toPlainObject(firstChoice.message);
 
   let replyText = '';
   if (typeof message.content === 'string') {
@@ -159,8 +159,8 @@ export function parseOpenAiResponse(rawJson) {
     if (typeof rawItem !== 'object' || rawItem === null) {
       continue;
     }
-    const item = recordUtils.转为普通对象(rawItem);
-    const fn = recordUtils.转为普通对象(item.function);
+    const item = recordUtils.toPlainObject(rawItem);
+    const fn = recordUtils.toPlainObject(item.function);
     let toolName = '';
     if (typeof fn.name === 'string') {
       toolName = fn.name;
@@ -175,7 +175,7 @@ export function parseOpenAiResponse(rawJson) {
       try {
         /** @type {unknown} */
         const decoded = JSON.parse(fn.arguments);
-        if (!recordUtils.是否普通对象(decoded)) {
+        if (!recordUtils.isPlainObject(decoded)) {
           throw new Error(`模型返回的工具调用 ${toolName} 参数不是 JSON 对象`);
         }
         parsedArgs = decoded;

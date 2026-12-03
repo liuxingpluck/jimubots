@@ -18,29 +18,30 @@ const LIVE_LOG_POLL_MS = 1500;
 const MAX_PAYLOAD_PREVIEW_CHARS = 65_536;
 
 /**
- * 从当前已加载详情、会话摘要列表或运行中元信息解析目标会话实际使用的模型标识。
- * @param input 会话编号、详情快照、摘要列表与运行中回合表。
+ * 从当前连续聊天流条目或运行中元信息解析目标会话实际使用的模型标识。
+ * @param input 会话编号、连续消息流条目与运行中回合表。
  * @returns 模型标识字符串（未知返回空串）。
  */
 function resolveSessionModel(input: {
   readonly sessionId: string;
-  readonly activeDetail: types.SessionDetail | undefined;
-  readonly sessions: readonly types.SessionSummary[];
+  readonly timelineEntries: readonly types.ChatStreamEntry[];
   readonly runningTurns: Readonly<Record<string, types.RunningTurnMeta>>;
 }): string {
   if (input.sessionId.length === 0) return '';
 
-  if (input.activeDetail !== undefined && input.activeDetail.id === input.sessionId) {
-    if (input.activeDetail.model.trim().length > 0) return input.activeDetail.model.trim();
-  }
-
-  const matchedSummary = input.sessions.find((item) => item.id === input.sessionId);
-  if (matchedSummary !== undefined && matchedSummary.model.trim().length > 0) {
-    return matchedSummary.model.trim();
-  }
   const activeRun = input.runningTurns[input.sessionId];
   if (activeRun !== undefined && typeof activeRun.model === 'string' && activeRun.model.trim().length > 0) {
     return activeRun.model.trim();
+  }
+  const matchedEntry = input.timelineEntries.find((item) => {
+    return (
+      item.sessionId === input.sessionId
+      && typeof item.sessionModel === 'string'
+      && item.sessionModel.trim().length > 0
+    );
+  });
+  if (matchedEntry !== undefined && matchedEntry.sessionModel !== undefined) {
+    return matchedEntry.sessionModel.trim();
   }
   return '';
 }
@@ -63,16 +64,15 @@ export function SessionLogDrawer(): react.JSX.Element {
   const logLines = chatStoreMod.useChatStore((state) => state.logLines);
   const loadingLog = chatStoreMod.useChatStore((state) => state.loadingLog);
   const logError = chatStoreMod.useChatStore((state) => state.logError);
-  const activeDetail = chatStoreMod.useChatStore((state) => state.activeDetail);
-  const sessions = chatStoreMod.useChatStore((state) => state.sessions);
+  const timelineEntries = chatStoreMod.useChatStore((state) => state.timelineEntries);
   const runningTurns = chatStoreMod.useChatStore((state) => state.runningTurns);
   const refreshSessionLog = chatStoreMod.useChatStore((state) => state.refreshSessionLog);
   const closeSessionLog = chatStoreMod.useChatStore((state) => state.closeSessionLog);
 
   const isTargetRunning = sessionId.length > 0 && runningTurns[sessionId] !== undefined;
   const sessionModel = react.useMemo(() => {
-    return resolveSessionModel({ sessionId, activeDetail, sessions, runningTurns });
-  }, [sessionId, activeDetail, sessions, runningTurns]);
+    return resolveSessionModel({ sessionId, timelineEntries, runningTurns });
+  }, [sessionId, timelineEntries, runningTurns]);
   const traceNodes = react.useMemo(() => traceParser.parseTraceTimeline({ lines: logLines }), [logLines]);
 
   react.useEffect(() => {

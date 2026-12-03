@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * 积木 AI HTTP 渠道会话与对话路由注册模块（归属 ch_web_api 插件目录）：
- * 提供会话列表、详情、消息流、SSE 实时推流、停止、同步对话与异步对话提交接口。
+ * 提供机器人统一连续聊天流（/api/bots/:botId/messages）、会话列表、详情、消息流、SSE 推流、停止及对话提交接口。
  */
 import * as fs from 'node:fs/promises';
 import * as recordUtils from '../../utils/RecordUtils.js';
@@ -16,6 +16,9 @@ const MAX_SESSION_LOG_BYTES = 512 * 1024;
 
 /** 分叉来源 20 位会话编号严格校验正则。 */
 const FORK_SESSION_ID_RE = /^\d{20}$/u;
+
+/** 默认返回机器人连续聊天消息条数上限。 */
+const DEFAULT_BOT_MESSAGES_LIMIT = 200;
 
 /**
  * 仅读取日志文件尾部指定字节窗口并按行切分，防止超大日志文件占满内存。
@@ -128,7 +131,55 @@ function buildMemorySessionSnapshot(memSession) {
 }
 
 /**
- * 注册会话列表、详情、消息列表、SSE 推送、停止以及对话提交路由。
+ * 把内存中活跃 running 会话的最新 state/steps/model 合并进机器人聊天消息列表。
+ * @param {{
+ *   readonly bus: import('../../Bus.ts').Bus,
+ *   readonly messages: readonly import('../../Types.ts').BotChatMessage[],
+ * }} input 总线与持久化消息列表。
+ * @returns {import('../../Types.ts').BotChatMessage[]} 合并运行态后的聊天消息列表。
+ */
+function mergeLiveSessionStateIntoBotMessages(input) {
+  /** @type {Map<string, import('../../Types.ts').SessionInstance | undefined>} */
+  const memById = new Map();
+  /** @type {import('../../Types.ts').BotChatMessage[]} */
+  const out = [];
+
+  for (const msg of input.messages) {
+    let sessionState = msg.sessionState;
+    let sessionSteps = msg.sessionSteps;
+    let sessionModel = msg.sessionModel;
+
+    if (msg.sessionId.length > 0) {
+      if (!memById.has(msg.sessionId)) {
+        const memSession = input.bus.callFn({
+          from: 'ch_web_api',
+          plugin: 'sessions',
+          fn: 'get',
+          args: [msg.sessionId],
+          reason: '合并内存中活跃并发会话状态至机器人连续聊天流',
+        });
+        memById.set(msg.sessionId, memSession);
+      }
+      const liveMem = memById.get(msg.sessionId);
+      if (liveMem !== undefined && (liveMem.row.state === 'running' || sessionState === undefined)) {
+        sessionState = liveMem.row.state;
+        sessionSteps = liveMem.row.steps;
+        sessionModel = liveMem.row.model;
+      }
+    }
+
+    out.push({
+      ...msg,
+      sessionState,
+      sessionSteps,
+      sessionModel,
+    });
+  }
+  return out;
+}
+
+/**
+ * 注册机器人统一聊天流、会话查询、详情、消息列表、SSE 推送、停止以及对话提交路由。
  * 建议英文：registerSessionAndChatRoutes
  * @param {{
  *   readonly app: import('fastify').FastifyInstance,
@@ -141,9 +192,36 @@ export function 注册会话与对话路由(deps) {
   const app = deps.app;
   const bus = deps.bus;
 
+  app.get('/api/bots/:botId/messages', async (req, reply) => {
+    chatHelpers.assertSessionRequestAuthorized({ bus, req });
+    const paramsObj = recordUtils.toPlainObject(req.params);
+    const botId = recordUtils.readStringField({ record: paramsObj, keys: ['botId'] });
+    if (botId.length === 0) {
+      await reply.code(400).send({ ok: false, error: 'botId 不能为空' });
+      return;
+    }
+
+    const queryObj = recordUtils.toPlainObject(req.query);
+    let limit = DEFAULT_BOT_MESSAGES_LIMIT;
+    const parsedLimit = Number(queryObj.limit);
+    if (Number.isInteger(parsedLimit) && parsedLimit > 0) {
+      limit = Math.min(parsedLimit, 500);
+    }
+
+    const storedMessages = await bus.callFn({
+      from: 'ch_web_api',
+      plugin: 'sessionStore',
+      fn: 'listBotMessages',
+      args: [{ botId, limit }],
+      reason: '按时间升序查询机器人统一连续聊天消息流',
+    });
+    const messages = mergeLiveSessionStateIntoBotMessages({ bus, messages: storedMessages });
+    await reply.code(200).send({ ok: true, botId, count: messages.length, messages });
+  });
+
   app.get('/api/sessions', async (req) => {
     chatHelpers.assertSessionRequestAuthorized({ bus, req });
-    const queryObj = recordUtils.转为普通对象(req.query);
+    const queryObj = recordUtils.toPlainObject(req.query);
     const botId = readOptionalString({ body: queryObj, key: 'botId' });
     let limit = 100;
     const parsedLimit = Number(queryObj.limit);
@@ -163,7 +241,7 @@ export function 注册会话与对话路由(deps) {
 
   app.get('/api/sessions/:id', async (req, reply) => {
     chatHelpers.assertSessionRequestAuthorized({ bus, req });
-    const paramsObj = recordUtils.转为普通对象(req.params);
+    const paramsObj = recordUtils.toPlainObject(req.params);
     const sessionId = recordUtils.readStringField({ record: paramsObj, keys: ['id'] });
     if (sessionId.length === 0) {
       await reply.code(400).send({ ok: false, error: 'sessionId 不能为空' });
@@ -209,7 +287,7 @@ export function 注册会话与对话路由(deps) {
 
   app.get('/api/sessions/:id/messages', async (req, reply) => {
     chatHelpers.assertSessionRequestAuthorized({ bus, req });
-    const paramsObj = recordUtils.转为普通对象(req.params);
+    const paramsObj = recordUtils.toPlainObject(req.params);
     const sessionId = recordUtils.readStringField({ record: paramsObj, keys: ['id'] });
     if (sessionId.length === 0) {
       await reply.code(400).send({ ok: false, error: 'sessionId 不能为空' });
@@ -228,7 +306,7 @@ export function 注册会话与对话路由(deps) {
 
   app.get('/api/sessions/:id/log', async (req, reply) => {
     chatHelpers.assertSessionRequestAuthorized({ bus, req });
-    const paramsObj = recordUtils.转为普通对象(req.params);
+    const paramsObj = recordUtils.toPlainObject(req.params);
     const sessionId = recordUtils.readStringField({ record: paramsObj, keys: ['id'] });
     if (!SAFE_SESSION_ID_RE.test(sessionId)) {
       await reply.code(400).send({ ok: false, error: '无效的 sessionId' });
@@ -261,7 +339,7 @@ export function 注册会话与对话路由(deps) {
 
   app.get('/api/sessions/:id/events', async (req, reply) => {
     chatHelpers.assertSessionRequestAuthorized({ bus, req });
-    const paramsObj = recordUtils.转为普通对象(req.params);
+    const paramsObj = recordUtils.toPlainObject(req.params);
     const sessionId = recordUtils.readStringField({ record: paramsObj, keys: ['id'] });
     if (sessionId.length === 0) {
       await reply.code(400).send({ ok: false, error: 'sessionId 不能为空' });
@@ -337,7 +415,7 @@ export function 注册会话与对话路由(deps) {
 
   app.post('/api/sessions/:id/stop', async (req, reply) => {
     chatHelpers.assertSessionRequestAuthorized({ bus, req });
-    const paramsObj = recordUtils.转为普通对象(req.params);
+    const paramsObj = recordUtils.toPlainObject(req.params);
     const sessionId = recordUtils.readStringField({ record: paramsObj, keys: ['id'] });
     const memSession = bus.callFn({
       from: 'ch_web_api',
@@ -360,7 +438,7 @@ export function 注册会话与对话路由(deps) {
 
   app.post('/api/chat', async (req, reply) => {
     chatHelpers.assertSessionRequestAuthorized({ bus, req });
-    const body = recordUtils.转为普通对象(req.body);
+    const body = recordUtils.toPlainObject(req.body);
     const messageText = recordUtils.readStringField({ record: body, keys: ['message', 'text'] });
     if (messageText.length === 0) {
       await reply.code(400).send({ ok: false, error: 'message 不能为空' });
@@ -370,7 +448,6 @@ export function 注册会话与对话路由(deps) {
     const outcome = await chatSubmit.提交连发对话({
       bus,
       text: messageText,
-      sessionId: readOptionalString({ body, key: 'sessionId' }),
       botId: readOptionalBotId(body),
       model: readOptionalString({ body, key: 'model' }),
     });
@@ -393,7 +470,7 @@ export function 注册会话与对话路由(deps) {
 
   app.post('/api/message', async (req, reply) => {
     chatHelpers.assertSessionRequestAuthorized({ bus, req });
-    const body = recordUtils.转为普通对象(req.body);
+    const body = recordUtils.toPlainObject(req.body);
     const messageText = recordUtils.readStringField({ record: body, keys: ['text', 'message'] });
     if (messageText.length === 0) {
       await reply.code(400).send({ ok: false, error: 'text 不能为空' });
@@ -403,7 +480,6 @@ export function 注册会话与对话路由(deps) {
     const outcome = await chatSubmit.提交连发对话({
       bus,
       text: messageText,
-      sessionId: readOptionalString({ body, key: 'sessionId' }),
       botId: readOptionalBotId(body),
       model: readOptionalString({ body, key: 'model' }),
     });
@@ -434,7 +510,7 @@ export function 注册会话与对话路由(deps) {
 
   app.post('/api/message/async', async (req, reply) => {
     chatHelpers.assertSessionRequestAuthorized({ bus, req });
-    const body = recordUtils.转为普通对象(req.body);
+    const body = recordUtils.toPlainObject(req.body);
     const messageText = recordUtils.readStringField({ record: body, keys: ['text', 'message'] });
     if (messageText.length === 0) {
       await reply.code(400).send({ ok: false, error: 'text 不能为空' });
@@ -456,7 +532,6 @@ export function 注册会话与对话路由(deps) {
     const outcome = await chatSubmit.提交连发对话({
       bus,
       text: messageText,
-      sessionId: readOptionalString({ body, key: 'sessionId' }),
       forkFromSessionId: cleanForkId,
       botId: readOptionalBotId(body),
       model: readOptionalString({ body, key: 'model' }),

@@ -1,8 +1,8 @@
 /**
  * 积木 AI 单条对话消息气泡与无多余框线通透流渲染组件：
- * 1. 助手回复沿用 web_old 无多余框线透明流质感，展示 1 行 | 回复：<原提问>；
- * 2. 支持任意消息右键「引用回复 / 复制全文」与底部轻量引用按钮；
- * 3. 点击任意消息可展开右侧单会话完整执行轨迹日志抽屉。
+ * 1. 助手回复沿用暗黑科技风通透流质感，展示 1 行 | 回复：<原提问>；
+ * 2. 每条消息与回复底栏均清晰关联对应 20 位并发会话「会话 #后8位 · 轨迹」，一键展开右侧执行堆栈；
+ * 3. 支持右键「引用回复 / 复制全文」及地图跳转高亮标记。
  */
 import * as antdIcons from '@ant-design/icons';
 import * as antd from 'antd';
@@ -20,6 +20,7 @@ export interface MessageBubbleProps {
   readonly entry: types.ChatStreamEntry;                                    /** 规范化聊天流条目 */
   readonly botName: string;                                                 /** 当前机器人展示名 */
   readonly isLogSelected: boolean;                                          /** 当前条目是否正打开轨迹日志 */
+  readonly isLocated?: boolean;                                             /** 是否被会话地图定位高亮 */
   readonly onQuote: (quote: types.QuotedMessageRef) => void;                /** 右键或点击引用消息回调 */
   readonly onInspectLog: (input: { readonly sessionId: string }) => void;   /** 点击打开右侧轨迹日志回调 */
   readonly onStopSession: (input: { readonly sessionId: string }) => void;  /** 点击独立终止会话回调 */
@@ -92,6 +93,7 @@ export function MessageBubble(props: MessageBubbleProps): react.JSX.Element {
         entry={entry}
         botName={props.botName}
         isLogSelected={props.isLogSelected}
+        isLocated={props.isLocated}
         onInspectLog={props.onInspectLog}
         onStopSession={props.onStopSession}
       />
@@ -104,6 +106,7 @@ export function MessageBubble(props: MessageBubbleProps): react.JSX.Element {
         entry={entry}
         clockStr={clockStr}
         isLogSelected={props.isLogSelected}
+        isLocated={props.isLocated}
         onInspect={handleInspect}
       />
     );
@@ -126,6 +129,7 @@ export function MessageBubble(props: MessageBubbleProps): react.JSX.Element {
       <div
         className="jb-turn jb-turn--user jb-turn--inspectable"
         data-log-selected={props.isLogSelected}
+        data-located={props.isLocated === true}
         onClick={handleInspect}
       >
         <quoteHelper.MessageContextMenuWrapper
@@ -144,17 +148,19 @@ export function MessageBubble(props: MessageBubbleProps): react.JSX.Element {
           <span>·</span>
           <span>{clockStr}</span>
           {hasSid && (
-            <button
-              type="button"
-              className="jb-turn__foot-btn"
-              onClick={(ev) => {
-                ev.stopPropagation();
-                props.onInspectLog({ sessionId: entry.sessionId });
-              }}
-            >
-              <antdIcons.ProfileOutlined />
-              <span>日志</span>
-            </button>
+            <antd.Tooltip title={`点击查看关联会话 ${entry.sessionId} 完整执行轨迹`}>
+              <button
+                type="button"
+                className="jb-turn__foot-btn"
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  props.onInspectLog({ sessionId: entry.sessionId });
+                }}
+              >
+                <antdIcons.ProfileOutlined />
+                <span>会话 #{entry.sessionId.slice(-8)} · 轨迹</span>
+              </button>
+            </antd.Tooltip>
           )}
           <button
             type="button"
@@ -188,6 +194,7 @@ export function MessageBubble(props: MessageBubbleProps): react.JSX.Element {
     <div
       className="jb-turn jb-turn--assistant jb-turn--inspectable"
       data-log-selected={props.isLogSelected}
+      data-located={props.isLocated === true}
       onClick={handleInspect}
     >
       <quoteHelper.MessageContextMenuWrapper
@@ -205,21 +212,6 @@ export function MessageBubble(props: MessageBubbleProps): react.JSX.Element {
               {entry.turnState === 'failed' && <antd.Tag color="error">失败</antd.Tag>}
             </span>
             <span className="jb-assistant-card__meta">
-              {hasSid && (
-                <antd.Tooltip title="点击查看此 20 位会话完整执行轨迹日志">
-                  <button
-                    type="button"
-                    className="jb-turn__foot-btn"
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      props.onInspectLog({ sessionId: entry.sessionId });
-                    }}
-                  >
-                    <antdIcons.ProfileOutlined />
-                    <span>{entry.sessionId.slice(-8)} 轨迹</span>
-                  </button>
-                </antd.Tooltip>
-              )}
               {entry.text.trim().length > 0 && (
                 <antd.Tooltip title="引用回复">
                   <antd.Button
@@ -271,7 +263,21 @@ export function MessageBubble(props: MessageBubbleProps): react.JSX.Element {
         <span>{props.botName}</span>
         <span>·</span>
         <span>{clockStr}</span>
-        {hasSid && <span>· 点击查看完整轨迹日志</span>}
+        {hasSid && (
+          <antd.Tooltip title={`点击查看关联会话 ${entry.sessionId} 完整执行轨迹`}>
+            <button
+              type="button"
+              className="jb-turn__foot-btn"
+              onClick={(ev) => {
+                ev.stopPropagation();
+                props.onInspectLog({ sessionId: entry.sessionId });
+              }}
+            >
+              <antdIcons.ProfileOutlined />
+              <span>会话 #{entry.sessionId.slice(-8)} · 轨迹</span>
+            </button>
+          </antd.Tooltip>
+        )}
       </div>
     </div>
   );

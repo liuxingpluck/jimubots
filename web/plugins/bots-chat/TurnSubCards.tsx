@@ -1,6 +1,6 @@
 /**
  * 积木 AI 并发运行态条与工具回执条子组件：
- * 从 MessageBubble 拆出并发 Spin+独立终止行与工具输出卡片，确保单文件行数清爽易读。
+ * 从 MessageBubble 拆出并发 Spin+独立终止行与工具输出卡片，清晰关联 20 位并发会话轨迹。
  */
 import * as antdIcons from '@ant-design/icons';
 import * as antd from 'antd';
@@ -13,6 +13,7 @@ export interface RunningTurnCardProps {
   readonly entry: types.ChatStreamEntry;                                     /** 运行中流条目 */
   readonly botName: string;                                                  /** 当前机器人展示名 */
   readonly isLogSelected: boolean;                                           /** 是否已选中打开轨迹日志 */
+  readonly isLocated?: boolean;                                              /** 是否处于地图定位高亮状态 */
   readonly onInspectLog: (input: { readonly sessionId: string }) => void;    /** 查看实时轨迹日志回调 */
   readonly onStopSession: (input: { readonly sessionId: string }) => void;   /** 独立终止该会话回调 */
 }
@@ -22,11 +23,12 @@ export interface ToolResultCardProps {
   readonly entry: types.ChatStreamEntry;                                     /** 工具回执流条目 */
   readonly clockStr: string;                                                 /** 本地时钟文本 */
   readonly isLogSelected: boolean;                                           /** 是否已选中打开轨迹日志 */
+  readonly isLocated?: boolean;                                              /** 是否处于地图定位高亮状态 */
   readonly onInspect: () => void;                                            /** 点击整行看轨迹日志回调 */
 }
 
 /**
- * 渲染单条并发运行中会话条（内置 Spin 转圈、步数预览、查看轨迹与独立「终止」按钮）。
+ * 渲染单条并发运行中会话条（内置 Spin 转圈、步数预览、关联会话轨迹与独立「终止」按钮）。
  * @param props 运行态条目及停止/查日志回调。
  * @returns 运行中对话条 JSX 元素。
  */
@@ -47,6 +49,7 @@ export function RunningTurnCard(props: RunningTurnCardProps): react.JSX.Element 
     <div
       className="jb-turn jb-turn--assistant jb-turn--inspectable"
       data-log-selected={props.isLogSelected}
+      data-located={props.isLocated === true}
       onClick={() => {
         if (hasSid) {
           props.onInspectLog({ sessionId: entry.sessionId });
@@ -63,11 +66,6 @@ export function RunningTurnCard(props: RunningTurnCardProps): react.JSX.Element 
         </div>
         <div className="jb-running-turn__actions">
           {hasSid && (
-            <span className="jb-mono-chip" title="点击整行查看实时执行轨迹日志">
-              {entry.sessionId.slice(-8)}
-            </span>
-          )}
-          {hasSid && (
             <antd.Button
               size="small"
               type="text"
@@ -77,7 +75,7 @@ export function RunningTurnCard(props: RunningTurnCardProps): react.JSX.Element 
                 props.onInspectLog({ sessionId: entry.sessionId });
               }}
             >
-              轨迹
+              会话 #{entry.sessionId.slice(-8)} · 轨迹
             </antd.Button>
           )}
           {hasSid && (
@@ -100,12 +98,13 @@ export function RunningTurnCard(props: RunningTurnCardProps): react.JSX.Element 
 }
 
 /**
- * 渲染单条工具执行回执卡片（继承透明流头部风格与日志点击联动）。
+ * 渲染单条工具执行回执卡片（继承透明流头部风格与 20 位并发会话日志联动）。
  * @param props 工具回执数据与时钟属性。
  * @returns 工具结果 JSX 元素。
  */
 export function ToolResultCard(props: ToolResultCardProps): react.JSX.Element {
   const entry = props.entry;
+  const hasSid = entry.sessionId.length > 0;
   let toolClass = 'jb-tool-pill';
   let statusBadge = '工具返回';
   if (entry.isError === true) {
@@ -121,6 +120,7 @@ export function ToolResultCard(props: ToolResultCardProps): react.JSX.Element {
     <div
       className="jb-turn jb-turn--assistant jb-turn--inspectable"
       data-log-selected={props.isLogSelected}
+      data-located={props.isLocated === true}
       onClick={props.onInspect}
     >
       <div className="jb-assistant-card">
@@ -130,6 +130,12 @@ export function ToolResultCard(props: ToolResultCardProps): react.JSX.Element {
             <span>{statusBadge}{callIdPart}</span>
           </span>
           <span className="jb-assistant-card__meta">
+            {hasSid && (
+              <span className="jb-turn__foot-btn">
+                <antdIcons.ProfileOutlined />
+                <span>会话 #{entry.sessionId.slice(-8)} · 轨迹</span>
+              </span>
+            )}
             <span>{props.clockStr}</span>
           </span>
         </div>

@@ -236,10 +236,10 @@ async function 检查派生工作会话(input) {
   }
 
   const mapRes = await input.fastify.inject({ method: 'GET', url: '/api/sessions/map?botId=demo-bot' });
-  const mapJson = recordUtils.转为普通对象(JSON.parse(mapRes.body));
+  const mapJson = recordUtils.toPlainObject(JSON.parse(mapRes.body));
   const rawEdges = mapJson.edges;
   const hasEdge = Array.isArray(rawEdges) && rawEdges.some((item) => {
-    const edge = recordUtils.转为普通对象(item);
+    const edge = recordUtils.toPlainObject(item);
     return edge.kind === 'fork' && edge.source === frontSess.row.id && edge.target === childId;
   });
   if (!hasEdge) errors.push('[create_work_session 分叉边缺失] 地图未返回 front -> work 的 fork 边');
@@ -353,13 +353,13 @@ async function 检查新增HTTP接口(input) {
   if (modelsRes.statusCode !== 200 || modelsRes.body.includes('apiKey') || modelsRes.body.includes('proxy')) {
     errors.push(`[GET /api/models 异常或泄漏敏感字段] status=${String(modelsRes.statusCode)}`);
   }
-  const modelsJson = recordUtils.转为普通对象(JSON.parse(modelsRes.body));
+  const modelsJson = recordUtils.toPlainObject(JSON.parse(modelsRes.body));
   if (!Array.isArray(modelsJson.models) || !modelsRes.body.includes('demo/m1')) {
     errors.push('[GET /api/models 缺少 demo/m1 模型选项]');
   }
 
   const toolsRes = await input.fastify.inject({ method: 'GET', url: '/api/tools' });
-  const toolsJson = recordUtils.转为普通对象(JSON.parse(toolsRes.body));
+  const toolsJson = recordUtils.toPlainObject(JSON.parse(toolsRes.body));
   if (toolsRes.statusCode !== 200 || !Array.isArray(toolsJson.tools) || toolsJson.tools.length !== 9) {
     errors.push(`[GET /api/tools 异常] status=${String(toolsRes.statusCode)} body=${toolsRes.body}`);
   }

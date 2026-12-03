@@ -1,6 +1,6 @@
 /**
  * 积木 AI 并发多会话实时 SSE 流管理器：
- * 按 sessionId 维护 fetch 流式 SSE 与降级轮询取消句柄，限制活跃长连接并发上限并支持断流重连与终态落盘。
+ * 按 sessionId 维护 fetch 流式 SSE 与降级轮询取消句柄，限制活跃长连接并发上限并支持断流重连与终态原地替换。
  */
 import * as apiClient from '../core/ApiClient.ts';
 import * as sseClient from '../core/SseClient.ts';
@@ -106,22 +106,18 @@ export function closeAllStreams(): void {
 
 /** 挂载并发单会话 SSE 推流所需的 Store 读取与更新回调契约。 */
 export interface AttachConcurrentStreamInput {
-  readonly sessionId: string;
-  readonly botId: string;
-  readonly runEntryId: string;
-  readonly promptText: string;
-  readonly baseTranscriptLen: number;
-  readonly getTimelineEntries: () => readonly types.ChatStreamEntry[];
-  readonly getRunningTurns: () => Readonly<Record<string, types.RunningTurnMeta>>;
-  readonly getActiveSessionId: () => string;
-  readonly getSelectedBotId: () => string;
+  readonly sessionId: string;                                                /** 20 位并发会话 ID */
+  readonly botId: string;                                                    /** 所属机器人 ID */
+  readonly runEntryId: string;                                               /** 运行占位行 ID */
+  readonly promptText: string;                                               /** 本轮提问原文 */
+  readonly baseTranscriptLen: number;                                        /** 已存在消息条数起点 */
+  readonly getTimelineEntries: () => readonly types.ChatStreamEntry[];       /** 读取当前流条目回调 */
+  readonly getRunningTurns: () => Readonly<Record<string, types.RunningTurnMeta>>; /** 读取运行态字典回调 */
   readonly updateChatState: (patch: {
     readonly timelineEntries?: readonly types.ChatStreamEntry[];
     readonly runningTurns?: Readonly<Record<string, types.RunningTurnMeta>>;
-    readonly activeDetail?: types.SessionDetail;
     readonly errorMessage?: string;
-  }) => void;
-  readonly reloadSessions: (input: { readonly botId: string; readonly silent?: boolean }) => Promise<void>;
+  }) => void;                                                                /** 局部更新 Store 状态回调 */
 }
 
 /**
@@ -155,7 +151,7 @@ function hasRunEntry(input: {
 }
 
 /**
- * 当运行占位已被切走清除时，顺手清理残留的 runningTurns 记录以防后续发送被误判并发。
+ * 当运行占位已被切走清除时，顺手清理残留的 runningTurns 记录以防后续计数残留。
  * @param args 包含挂载配置的包装对象。
  * @returns 无返回值。
  */
@@ -266,6 +262,7 @@ function startPollingFallback(args: { readonly attach: AttachConcurrentStreamInp
             botName: detail.botName,
             steps: detail.steps,
             reply: detail.reply,
+            model: detail.model,
             updatedAt: detail.updatedAt,
           },
         });
@@ -294,7 +291,7 @@ function startPollingFallback(args: { readonly attach: AttachConcurrentStreamInp
 }
 
 /**
- * 为指定并发会话挂载独立 SSE 实时流（超出上限自动降级轮询），仅更新该会话所属条目与终态记录。
+ * 为指定并发会话挂载独立 SSE 实时流（超出上限自动降级轮询），仅局部替换该会话条目而不重置连续历史。
  * @param input 会话元信息与状态读写回调。
  * @returns 无返回值。
  */
@@ -350,7 +347,7 @@ export function attachConcurrentSessionStream(input: AttachConcurrentStreamInput
 }
 
 /**
- * 回合结束或断流重试耗尽时回查服务端详情，局部替换对应运行条目并广播结束事件。
+ * 回合结束或断流重试耗尽时回查服务端详情，原地替换对应运行条目并广播结束事件。
  * @param args 挂载配置、兜底状态与错误文案。
  * @returns 同步完成承诺。
  */
@@ -386,18 +383,11 @@ async function finalizeSessionTurn(args: {
         runningTurns: input.getRunningTurns(),
         sessionId: input.sessionId,
       });
-      const isActiveSession = input.getActiveSessionId() === detail.id;
       storeMiddleware.runWithStateMeta({
         storeName: 'ChatStore',
         action: 'sseDoneSync',
-        reason: `会话 ${input.sessionId} 结束（${detail.state}），局部替换消息轨迹`,
-        fn: () => {
-          if (isActiveSession) {
-            input.updateChatState({ timelineEntries: nextEntries, runningTurns: nextRunning, activeDetail: detail });
-            return;
-          }
-          input.updateChatState({ timelineEntries: nextEntries, runningTurns: nextRunning });
-        },
+        reason: `会话 ${input.sessionId} 结束（${detail.state}），原地替换正式回复`,
+        fn: () => input.updateChatState({ timelineEntries: nextEntries, runningTurns: nextRunning }),
       });
     }
   } catch (err: unknown) {
@@ -432,9 +422,6 @@ async function finalizeSessionTurn(args: {
     }
   }
 
-  if (input.getSelectedBotId() === input.botId) {
-    await input.reloadSessions({ botId: input.botId, silent: true });
-  }
   webBusMod.webBus.emit({
     from: 'ChatStore',
     event: 'session/completed',

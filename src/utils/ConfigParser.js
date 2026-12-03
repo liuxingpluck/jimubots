@@ -13,7 +13,7 @@ import * as recordUtils from './RecordUtils.js';
  * @returns {Record<string, import('../Types.ts').ProviderConfig>} 规整后的供应商映射表。
  */
 export function parseProviders(rawProviders) {
-  if (!recordUtils.是否普通对象(rawProviders)) return {};
+  if (!recordUtils.isPlainObject(rawProviders)) return {};
 
   /** @type {Record<string, import('../Types.ts').ProviderConfig>} */
   const providers = {};
@@ -23,7 +23,7 @@ export function parseProviders(rawProviders) {
     if (
       providerId.length === 0
       || recordUtils.RESERVED_PROTO_KEYS.has(providerId)
-      || !recordUtils.是否普通对象(entry)
+      || !recordUtils.isPlainObject(entry)
     ) {
       continue;
     }
@@ -68,7 +68,7 @@ export function parseBots(rawBots) {
   /** @type {import('../Types.ts').BotConfig[]} */
   const bots = [];
   for (const item of rawBots) {
-    if (!recordUtils.是否普通对象(item)) {
+    if (!recordUtils.isPlainObject(item)) {
       continue;
     }
     const botName = recordUtils.readStringField({ record: item, keys: ['name', 'id'] });
@@ -121,7 +121,7 @@ export function parsePlugins(rawPlugins) {
       plugins.push({ name: item.trim(), config: {} });
       continue;
     }
-    if (!recordUtils.是否普通对象(item)) {
+    if (!recordUtils.isPlainObject(item)) {
       continue;
     }
     const name = recordUtils.readStringField({ record: item, keys: ['name'] });
@@ -130,7 +130,7 @@ export function parsePlugins(rawPlugins) {
     }
     /** @type {Record<string, unknown>} */
     let pluginConfig = {};
-    if (recordUtils.是否普通对象(item.config)) {
+    if (recordUtils.isPlainObject(item.config)) {
       pluginConfig = item.config;
     }
     plugins.push({ name, config: pluginConfig });
@@ -146,7 +146,7 @@ export function parsePlugins(rawPlugins) {
 export function parseConfigYaml(yamlText) {
   /** @type {unknown} */
   const parsed = yaml.parse(yamlText);
-  const rawRecord = recordUtils.转为普通对象(parsed);
+  const rawRecord = recordUtils.toPlainObject(parsed);
   return {
     providers: parseProviders(rawRecord.providers),    /** 上游模型供应商映射表 */
     bots: parseBots(rawRecord.bots),                   /** 机器人配置清单 */

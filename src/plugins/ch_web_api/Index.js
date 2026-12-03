@@ -8,7 +8,6 @@ import * as cordis from 'cordis';
 import * as fastifyMod from 'fastify';
 import * as apiRoutes from './ApiRoutes.js';
 import * as catalogRoutes from './CatalogRoutes.js';
-import * as chatArchive from './ChatArchive.js';
 import * as chatHelpers from './ChatHelpers.js';
 import * as devRoutes from './DevRoutes.js';
 import * as httpTrace from './HttpTrace.js';
@@ -47,7 +46,6 @@ export class WebApiChannel extends cordis.Service {
     inject: ['resources', 'tools', 'sessions', 'sessionStore', 'store', 'bots'], /** 前置服务依赖 */
     emits: [],                                                                 /** 本渠道不主动发业务事件 */
     listens: [
-      { event: 'session/new-message', handler: 'archiveWebChat', description: 'Web 渠道消息按天追加写入可读归档' },
       { event: 'session/change', handler: 'pushSseSessionChange', description: '会话状态变更时向 SSE 客户端推帧' },
     ],                                                                         /** 监听事件清单 */
     exports: [
@@ -85,9 +83,6 @@ export class WebApiChannel extends cordis.Service {
     this.baseUrl = `http://${this.host}:${String(this.port)}`;
     /** @private @readonly @type {sseHubMod.WebSseHub} */
     this.sseHub = new sseHubMod.WebSseHub();
-    /** @private @readonly @type {chatArchive.网页聊天归档} */
-    this.chatArchive = new chatArchive.网页聊天归档({ bus: this.bus });
-    this.chatArchive.start();
     /** @private @readonly @type {string | undefined} */
     this.webDistDir = staticServe.findWebDir();
     /** @private @readonly @type {string} */
@@ -156,12 +151,10 @@ export class WebApiChannel extends cordis.Service {
 
     const sseHubRef = this.sseHub;
     const fastifyRef = this.app;
-    const archiveRef = this.chatArchive;
     this.ctx.effect(() => {
       return async () => {
         sseHubRef.closeAll();
         await fastifyRef.close();
-        await archiveRef.close();
       };
     });
   }

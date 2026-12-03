@@ -170,7 +170,7 @@ export class Bus {
     const argsSummary = traceSummary.提炼入参摘要(params.args);
     const startMs = performance.now();
     const typedFn = fnRef as (...args: readonly unknown[]) => unknown;
-    return recordUtils.观察执行结果({
+    return recordUtils.observeExecution({
       runner: () => Reflect.apply(typedFn, serviceObj, params.args),
       onDone: (result, error) => {
         if (!this.enableLog || this.silentStorage.getStore() === true) return;
@@ -336,7 +336,7 @@ export class Bus {
         });
       };
       // 用观察包装记录 [HANDLE] 耗时并原样透传返回值，绝不干扰 first 语义短路判断。
-      const observed = recordUtils.观察执行结果({
+      const observed = recordUtils.observeExecution({
         runner: invokeHandler,
         onDone: (result, error) => {
           const ms = traceFormat.formatElapsedMs(startMs);

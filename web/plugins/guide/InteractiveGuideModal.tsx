@@ -16,14 +16,14 @@ export const GUIDE_STEPS: readonly types.GuideStepItem[] = [
     id: 'select-bot',
     title: '1. 选定对话机器人',
     summary: '左侧「机器人」列表展示 config.yaml 中配置的全部助手、绑定模型与默认工作区。',
-    actionHint: '点击左侧任意机器人即可切换上下文，BotStore 会自动刷新对应的历史会话。',
+    actionHint: '点击左侧任意机器人即可切换上下文，并直接加载该机器人的完整连续聊天记录。',
     targetLabel: '我已了解选机器人',
   },
   {
     id: 'send-first-chat',
-    title: '2. 发起首句异步对话',
-    summary: '新会话在首句发送后由后端生成 20 位时间有序编号，经 SSE 实时流推送进度与回复。',
-    actionHint: '在底部输入框按 Enter 提交（Shift+Enter 换行），生成期间可随时点红色「停止生成」。',
+    title: '2. 在连续聊天流中发消息',
+    summary: '每条消息直接在连续聊天区底部追加，后端自动生成独立 20 位并发会话并通过 SSE 实时推送回复。',
+    actionHint: '在底部输入框按 Enter 立即连发（Shift+Enter 换行），点击消息下方「会话 #后8位 · 轨迹」可查看执行堆栈。',
     targetLabel: '标记此步已完成',
   },
   {

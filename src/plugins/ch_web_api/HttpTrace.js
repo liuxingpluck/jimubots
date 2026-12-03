@@ -61,6 +61,7 @@ export function 是否静默轮询请求(input) {
   if (SILENT_EXACT_GET_PATHS.has(input.pathname)) return true;
   if (input.pathname.startsWith('/assets/')) return true;
   if (input.pathname.startsWith('/api/logs/payload/')) return true;
+  if (input.pathname.startsWith('/api/bots/') && input.pathname.endsWith('/messages')) return true;
   if (input.pathname.startsWith('/api/sessions/') && input.pathname.endsWith('/log')) return true;
   if (input.pathname.startsWith('/api/sessions/') && !input.pathname.endsWith('/events')) return true;
 
@@ -87,11 +88,11 @@ function getHttpReason(input) {
  * @returns {string} 合法会话编号，未携带时返回空串。
  */
 function readHttpSessionId(req) {
-  const paramsObj = recordUtils.转为普通对象(req.params);
+  const paramsObj = recordUtils.toPlainObject(req.params);
   const fromParam = recordUtils.readStringField({ record: paramsObj, keys: ['id', 'sessionId'] });
   if (SAFE_SID_RE.test(fromParam)) return fromParam;
 
-  const bodyObj = recordUtils.转为普通对象(req.body);
+  const bodyObj = recordUtils.toPlainObject(req.body);
   const fromBody = recordUtils.readStringField({ record: bodyObj, keys: ['sessionId'] });
   if (SAFE_SID_RE.test(fromBody)) return fromBody;
 

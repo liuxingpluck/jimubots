@@ -69,7 +69,7 @@ function AppShell(): react.JSX.Element {
       ]);
       const activeBotId = await botStore.loadBots({ silent: true });
       if (activeBotId.length > 0) {
-        await chatStoreMod.useChatStore.getState().loadSessions({ botId: activeBotId, silent: true });
+        await chatStoreMod.useChatStore.getState().loadBotMessages({ botId: activeBotId, silent: true });
       }
     };
     void bootstrap();
@@ -131,7 +131,7 @@ function AppShell(): react.JSX.Element {
         ]);
         const botId = await botStore.loadBots({ silent: true });
         if (botId.length > 0) {
-          await chatStoreMod.useChatStore.getState().loadSessions({ botId, silent: true });
+          await chatStoreMod.useChatStore.getState().loadBotMessages({ botId, silent: true });
         }
       }
     } finally {
@@ -148,7 +148,7 @@ function AppShell(): react.JSX.Element {
             size="small"
             className="jb-topbar__mobile-trigger"
             icon={<antdIcons.MenuOutlined />}
-            aria-label="打开机器人与会话抽屉"
+            aria-label="打开机器人列表抽屉"
             onClick={() => setMobileSidebarOpen(true)}
           />
           <div className="jb-topbar__brand">
@@ -176,7 +176,7 @@ function AppShell(): react.JSX.Element {
             </antd.Button>
           </antd.Tooltip>
 
-          <antd.Tooltip title="刷新服务状态、机器人与会话列表">
+          <antd.Tooltip title="刷新服务状态、机器人与连续对话流">
             <antd.Button
               size="small"
               icon={<antdIcons.ReloadOutlined />}

@@ -375,11 +375,36 @@ export interface SessionMessagesQuery {
   readonly limit?: number;       /** 可选返回条数上限 */
 }
 
+/** 机器人统一连续聊天流查询入参。 */
+export interface BotMessagesQuery {
+  readonly botId: string;     /** 目标机器人 ID */
+  readonly limit?: number;    /** 可选返回条数上限（默认 200） */
+}
+
+/** 机器人统一连续聊天流单条消息记录（兼容历史会话回填与活跃态合并）。 */
+export interface BotChatMessage {
+  readonly id: string;                                              /** 20 位时间有序聊天消息 ID */
+  readonly botId: string;                                           /** 所属机器人 ID */
+  readonly sessionId: string;                                       /** 关联执行的 20 位并发会话 ID */
+  readonly sender: string;                                          /** 发言人标识（如 user / assistant / 渠道发言人） */
+  readonly role: 'user' | 'assistant' | 'toolResult' | 'system';    /** 消息角色 */
+  readonly channel: string;                                         /** 来源渠道（web / feishu / cli） */
+  readonly content: string;                                         /** 消息正文内容 */
+  readonly createdAt: number;                                       /** 毫秒时间戳 */
+  readonly toolCalls?: readonly ToolCall[];                         /** 可选助手工具调用列表 */
+  readonly toolCallId?: string;                                     /** 可选工具结果关联 ID */
+  readonly isError?: boolean;                                       /** 可选工具结果是否报错 */
+  readonly sessionState?: SessionState;                             /** 关联并发会话当前状态 */
+  readonly sessionSteps?: number;                                   /** 关联并发会话累计推理步数 */
+  readonly sessionModel?: string;                                   /** 关联并发会话模型标识 */
+}
+
 /** SessionStore 会话持久化插件对外接口。 */
 export interface SessionStoreApi {
   listRecentSessions(query?: SessionListQuery): Promise<StoredSessionSummary[]>;            /** 列出最近会话：查询最近摘要 */
   getSessionDetail(query: SessionDetailQuery): Promise<StoredSessionDetail | undefined>;    /** 读取会话详情：读取详情与轨迹 */
   getSessionMessages(query: SessionMessagesQuery): Promise<SessionMessage[]>;               /** 读取会话消息：按序读取消息 */
+  listBotMessages(query: BotMessagesQuery): Promise<BotChatMessage[]>;                      /** 查询机器人聊天流：返回连续聊天记录 */
 }
 
 /** HTTP 渠道插件（ch_web_api）对外暴露的服务接口。 */

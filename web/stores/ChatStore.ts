@@ -1,30 +1,28 @@
 /**
- * 积木 AI 会话列表与多会话并发实时对话状态切片（Zustand 5）：
- * 1. 支持不阻塞输入框的无限连发，每条并发消息自动生成独立 20 位会话并挂载独立 SSE 流；
- * 2. 支持单条运行中消息的独立手动停止；
- * 3. 支持点击任意消息打开右侧抽屉拉取展示该 20 位会话完整执行轨迹日志。
+ * 积木 AI 机器人统一连续聊天流与并发执行会话状态切片（Zustand 5）：
+ * 1. 切换或选中机器人时加载该机器人完整连续历史聊天记录（GET ./api/bots/:botId/messages）；
+ * 2. 支持不阻塞输入框的无限连发，每条跨秒消息开跑独立 20 位并发会话并原地替换回复，绝不清屏重置历史；
+ * 3. 支持按 sessionId 滚动定位高亮消息与右侧打开 AntD Timeline 执行轨迹日志抽屉。
  */
 import * as zustand from 'zustand';
 import * as apiClient from '../core/ApiClient.ts';
 import * as storeMiddleware from '../core/StoreMiddleware.ts';
 import type * as types from '../core/Types.ts';
-import * as webBusMod from '../core/WebBus.ts';
 import * as botStoreMod from './BotStore.ts';
 import * as dispatchHelper from './ChatDispatchHelper.ts';
 import * as streamHelper from './ChatStreamHelper.ts';
 import * as timelineHelper from './ChatTimelineHelper.ts';
 import * as logHelper from './SessionLogHelper.ts';
 
-/** 会话与并发消息流状态切片接口定义。 */
+/** 机器人连续聊天流与并发会话日志状态切片接口定义。 */
 export interface ChatStoreState {
-  readonly sessions: readonly types.SessionSummary[];                       /** 当前机器人的历史会话摘要列表 */
-  readonly activeSessionId: string;                                         /** 最近激活或选中的 20 位会话 ID */
-  readonly activeDetail: types.SessionDetail | undefined;                   /** 最近激活会话的详情快照 */
+  readonly activeBotId: string;                                             /** 当前连续聊天流归属机器人 ID */
   readonly timelineEntries: readonly types.ChatStreamEntry[];               /** 主聊天流展示条目数组 */
   readonly runningTurns: Readonly<Record<string, types.RunningTurnMeta>>;   /** 当前并发运行中的会话状态字典 */
   readonly pendingDispatches: number;                                       /** 尚未拿到 202 会话编号的派发计数 */
-  readonly loadingSessions: boolean;                                        /** 是否正在拉取历史会话列表 */
-  readonly loadingDetail: boolean;                                          /** 是否正在加载单个历史会话详情 */
+  readonly loadingMessages: boolean;                                        /** 是否正在加载机器人连续聊天历史 */
+  readonly highlightedSessionId: string;                                    /** 会话地图定位跳转高亮的 20 位会话 ID */
+  readonly locateTick: number;                                              /** 每次触发定位跳转自增计数（驱动滚动） */
   readonly errorMessage: string;                                            /** 最近一次对话错误提示 */
   readonly logDrawerOpen: boolean;                                          /** 右侧执行轨迹日志抽屉开关 */
   readonly logTargetSessionId: string;                                      /** 日志抽屉当前查看的 20 位会话 ID */
@@ -32,14 +30,15 @@ export interface ChatStoreState {
   readonly logLines: readonly string[];                                     /** 当前加载的执行轨迹日志行列表 */
   readonly loadingLog: boolean;                                             /** 是否正在拉取会话执行轨迹日志 */
   readonly logError: string;                                                /** 读取执行轨迹日志失败文案 */
-  readonly loadSessions: (input: {
+  readonly loadBotMessages: (input: {
     readonly botId: string;
+    readonly limit?: number;
     readonly silent?: boolean;
-  }) => Promise<void>;                                                      /** 刷新指定机器人最近会话列表 */
-  readonly selectSession: (input: {
+  }) => Promise<void>;                                                      /** 加载并同步指定机器人的全部连续聊天记录 */
+  readonly clearForBotSwitch: (input: { readonly botId: string }) => void;  /** 切换机器人时重置旧流并准备加载新流 */
+  readonly locateSessionInStream: (input: {
     readonly sessionId: string;
-  }) => Promise<void>;                                                      /** 打开历史会话并按需续连运行中 SSE */
-  readonly startNewSession: () => void;                                     /** 重置进入全新空白对话窗口 */
+  }) => void;                                                               /** 在连续聊天流中滚动并高亮指定会话消息 */
   readonly sendMessage: (input: {
     readonly botId: string;
     readonly botName: string;
@@ -60,19 +59,18 @@ export interface ChatStoreState {
   readonly disposeStream: () => void;                                       /** 卸载并关闭全部活跃 SSE 流连接 */
 }
 
-/** 全局并发会话与日志观察 Store 实例。 */
+/** 全局连续聊天流与并发日志 Store 实例。 */
 export const useChatStore = zustand.create<ChatStoreState>(
   storeMiddleware.withStateLogging<ChatStoreState>({
     storeName: 'ChatStore',
     creator: (set, get) => ({
-      sessions: [],
-      activeSessionId: '',
-      activeDetail: undefined,
+      activeBotId: '',
       timelineEntries: [],
       runningTurns: {},
       pendingDispatches: 0,
-      loadingSessions: false,
-      loadingDetail: false,
+      loadingMessages: false,
+      highlightedSessionId: '',
+      locateTick: 0,
       errorMessage: '',
       logDrawerOpen: false,
       logTargetSessionId: '',
@@ -81,143 +79,145 @@ export const useChatStore = zustand.create<ChatStoreState>(
       loadingLog: false,
       logError: '',
 
-      /** 刷新当前选中机器人的最近会话摘要列表。 */
-      async loadSessions(input): Promise<void> {
-        if (input.botId.trim().length === 0) return;
-
-        const silent = input.silent === true;
-        storeMiddleware.runWithStateMeta({
-          storeName: 'ChatStore',
-          action: 'loadSessions',
-          reason: `拉取机器人 ${input.botId} 最近会话`,
-          fn: () => set({ loadingSessions: true }),
-        });
-        try {
-          const list = await apiClient.fetchSessions({ botId: input.botId, limit: 100, silent });
-          storeMiddleware.runWithStateMeta({
-            storeName: 'ChatStore',
-            action: 'loadSessions',
-            reason: '更新机器人历史会话列表',
-            fn: () => set({ sessions: list, loadingSessions: false }),
-          });
-        } catch (err: unknown) {
-          storeMiddleware.runWithStateMeta({
-            storeName: 'ChatStore',
-            action: 'loadSessions',
-            reason: '拉取历史会话失败',
-            fn: () => set({ loadingSessions: false, errorMessage: timelineHelper.readErrorText({ err }) }),
-          });
-        }
-      },
-
-      /** 切换到指定历史会话并载入完整虚拟流轨迹。 */
-      async selectSession(input): Promise<void> {
-        const cleanId = input.sessionId.trim();
-        if (cleanId.length === 0) return;
-
+      /** 切换机器人前清理旧 SSE 流并重置加载视图。 */
+      clearForBotSwitch(input): void {
+        const cleanBotId = input.botId.trim();
         dispatchHelper.bumpViewEpoch();
         streamHelper.closeAllStreams();
         storeMiddleware.runWithStateMeta({
           storeName: 'ChatStore',
-          action: 'selectSession',
-          reason: `打开历史会话 ${cleanId}`,
+          action: 'clearForBotSwitch',
+          reason: `切换至机器人 ${cleanBotId} 连续聊天流`,
           fn: () =>
             set({
-              activeSessionId: cleanId,
-              loadingDetail: true,
-              runningTurns: {},
-              pendingDispatches: 0,
-              errorMessage: '',
-            }),
-        });
-        webBusMod.webBus.emit({
-          from: 'ChatStore',
-          event: 'session/selected',
-          payload: { sessionId: cleanId },
-          reason: '通知会话切换事件',
-        });
-
-        try {
-          const detail = await apiClient.fetchSessionDetail({ sessionId: cleanId });
-          if (get().activeSessionId !== cleanId) return;
-
-          const entries = timelineHelper.buildEntriesFromDetail({ detail });
-          const nextRunning: Record<string, types.RunningTurnMeta> = {};
-          if (detail.state === 'running') {
-            nextRunning[cleanId] = {
-              sessionId: cleanId,
-              botId: detail.botId,
-              botName: detail.botName,
-              model: detail.model,
-              state: detail.state,
-              steps: detail.steps,
-              liveReplyPreview: detail.reply,
-              promptText: '',
-              entryId: `run-${cleanId}`,
-              baseTranscriptLen: detail.transcript.length,
-              startedAt: detail.updatedAt,
-            };
-          }
-
-          storeMiddleware.runWithStateMeta({
-            storeName: 'ChatStore',
-            action: 'selectSession',
-            reason: '渲染历史会话消息轨迹完成',
-            fn: () =>
-              set({
-                activeDetail: detail,
-                timelineEntries: entries,
-                runningTurns: nextRunning,
-                loadingDetail: false,
-              }),
-          });
-
-          if (detail.state === 'running') {
-            streamHelper.attachConcurrentSessionStream({
-              sessionId: cleanId,
-              botId: detail.botId,
-              runEntryId: `run-${cleanId}`,
-              promptText: '',
-              baseTranscriptLen: detail.transcript.length,
-              getTimelineEntries: () => get().timelineEntries,
-              getRunningTurns: () => get().runningTurns,
-              getActiveSessionId: () => get().activeSessionId,
-              getSelectedBotId: () => botStoreMod.useBotStore.getState().selectedBotId,
-              updateChatState: (patch) => set(patch),
-              reloadSessions: (args) => get().loadSessions(args),
-            });
-          }
-        } catch (err: unknown) {
-          storeMiddleware.runWithStateMeta({
-            storeName: 'ChatStore',
-            action: 'selectSession',
-            reason: '加载历史会话详情失败',
-            fn: () => set({ loadingDetail: false, errorMessage: timelineHelper.readErrorText({ err }) }),
-          });
-        }
-      },
-
-      /** 清空当前展示进入新建空白会话窗口。 */
-      startNewSession(): void {
-        dispatchHelper.bumpViewEpoch();
-        streamHelper.closeAllStreams();
-        storeMiddleware.runWithStateMeta({
-          storeName: 'ChatStore',
-          action: 'startNewSession',
-          reason: '新建空白对话窗口',
-          fn: () =>
-            set({
-              activeSessionId: '',
-              activeDetail: undefined,
+              activeBotId: cleanBotId,
               timelineEntries: [],
               runningTurns: {},
               pendingDispatches: 0,
+              loadingMessages: true,
+              highlightedSessionId: '',
               errorMessage: '',
             }),
         });
       },
 
-      /** 非阻塞并发提交对话消息，正在运行中再次发送或分叉时生成全新独立 20 位 ID 会话并发推进。 */
+      /** 加载指定机器人的连续聊天流并自动接管活跃 running 并发会话 SSE。 */
+      async loadBotMessages(input): Promise<void> {
+        const cleanBotId = input.botId.trim();
+        if (cleanBotId.length === 0) return;
+
+        const silent = input.silent === true;
+        const isSwitchingBot = get().activeBotId !== cleanBotId;
+        if (!isSwitchingBot && silent && get().pendingDispatches > 0) return;
+
+        if (isSwitchingBot) {
+          dispatchHelper.bumpViewEpoch();
+          streamHelper.closeAllStreams();
+          storeMiddleware.runWithStateMeta({
+            storeName: 'ChatStore',
+            action: 'loadBotMessages',
+            reason: `切换机器人 ${cleanBotId} 并加载连续聊天记录`,
+            fn: () =>
+              set({
+                activeBotId: cleanBotId,
+                timelineEntries: [],
+                runningTurns: {},
+                pendingDispatches: 0,
+                loadingMessages: true,
+                highlightedSessionId: '',
+                errorMessage: '',
+              }),
+          });
+        }
+        if (!isSwitchingBot && !silent) {
+          storeMiddleware.runWithStateMeta({
+            storeName: 'ChatStore',
+            action: 'loadBotMessages',
+            reason: `刷新机器人 ${cleanBotId} 连续聊天记录`,
+            fn: () => set({ loadingMessages: true, errorMessage: '' }),
+          });
+        }
+
+        try {
+          const messages = await apiClient.fetchBotMessages({
+            botId: cleanBotId,
+            limit: input.limit,
+            silent,
+          });
+          const selectedBotId = botStoreMod.useBotStore.getState().selectedBotId;
+          if (selectedBotId.length > 0 && selectedBotId !== cleanBotId) return;
+
+          const matchedBot = botStoreMod.useBotStore.getState().bots.find((item) => item.id === cleanBotId);
+          let botName = cleanBotId;
+          if (matchedBot !== undefined && matchedBot.name.trim().length > 0) {
+            botName = matchedBot.name;
+          }
+          const built = timelineHelper.buildEntriesFromBotMessages({
+            messages,
+            botId: cleanBotId,
+            botName,
+          });
+
+          streamHelper.closeAllStreams();
+          storeMiddleware.runWithStateMeta({
+            storeName: 'ChatStore',
+            action: 'loadBotMessages',
+            reason: `已载入机器人 ${cleanBotId} 共 ${String(messages.length)} 条连续消息`,
+            fn: () =>
+              set({
+                activeBotId: cleanBotId,
+                timelineEntries: built.entries,
+                runningTurns: built.runningTurns,
+                loadingMessages: false,
+                errorMessage: '',
+              }),
+          });
+
+          for (const turn of Object.values(built.runningTurns)) {
+            streamHelper.attachConcurrentSessionStream({
+              sessionId: turn.sessionId,
+              botId: cleanBotId,
+              runEntryId: turn.entryId,
+              promptText: turn.promptText,
+              baseTranscriptLen: turn.baseTranscriptLen,
+              getTimelineEntries: () => get().timelineEntries,
+              getRunningTurns: () => get().runningTurns,
+              updateChatState: (patch) => set(patch),
+            });
+          }
+        } catch (err: unknown) {
+          const selectedBotId = botStoreMod.useBotStore.getState().selectedBotId;
+          if (selectedBotId.length > 0 && selectedBotId !== cleanBotId) return;
+
+          storeMiddleware.runWithStateMeta({
+            storeName: 'ChatStore',
+            action: 'loadBotMessages',
+            reason: '加载机器人连续聊天记录失败',
+            fn: () => set({ loadingMessages: false, errorMessage: timelineHelper.readErrorText({ err }) }),
+          });
+        }
+      },
+
+      /** 在连续聊天流中滚动并高亮对应 20 位并发会话的消息。 */
+      locateSessionInStream(input): void {
+        const cleanId = input.sessionId.trim();
+        if (cleanId.length === 0) return;
+
+        const hasMatch = get().timelineEntries.some((item) => item.sessionId === cleanId);
+        storeMiddleware.runWithStateMeta({
+          storeName: 'ChatStore',
+          action: 'locateSessionInStream',
+          reason: `在连续对话流中滚动定位并高亮会话 ${cleanId}`,
+          fn: () => set((prev) => ({ highlightedSessionId: cleanId, locateTick: prev.locateTick + 1 })),
+        });
+        if (!hasMatch && get().activeBotId.length > 0) {
+          void get().loadBotMessages({ botId: get().activeBotId, limit: 500, silent: true }).then(() => {
+            set((prev) => ({ highlightedSessionId: cleanId, locateTick: prev.locateTick + 1 }));
+          });
+        }
+      },
+
+      /** 非阻塞并发提交对话消息，直接在连续聊天流底部追加并生成独立 20 位并发会话。 */
       async sendMessage(input): Promise<string | undefined> {
         let activeModel = '';
         if (input.model !== undefined && input.model.trim().length > 0) {
@@ -246,11 +246,9 @@ export const useChatStore = zustand.create<ChatStoreState>(
           model: optionalModel,
           text: input.text,
           forkFromSessionId: input.forkFromSessionId,
-          getSelectedBotId: () => botStoreMod.useBotStore.getState().selectedBotId,
           getSnapshot: () => get(),
           setPatch: (updater) => set(updater),
           patchDirect: (patch) => set(patch),
-          reloadSessions: (args) => get().loadSessions(args),
         });
       },
 

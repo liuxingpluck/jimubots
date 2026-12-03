@@ -114,6 +114,24 @@ export interface SessionSummary {
   readonly updatedAt: number;                 /** 会话最近更新毫秒时间戳 */
 }
 
+/** GET /api/bots/:botId/messages 返回的机器人连续聊天流单条消息记录。 */
+export interface BotChatMessage {
+  readonly id: string;                                              /** 20 位时间有序聊天消息 ID */
+  readonly botId: string;                                           /** 所属机器人 ID */
+  readonly sessionId: string;                                       /** 关联执行的 20 位并发会话 ID */
+  readonly sender: string;                                          /** 发言人标识 */
+  readonly role: 'user' | 'assistant' | 'toolResult' | 'system';    /** 消息角色 */
+  readonly channel: string;                                         /** 来源渠道（web / feishu / cli） */
+  readonly content: string;                                         /** 消息正文内容 */
+  readonly createdAt: number;                                       /** 毫秒时间戳 */
+  readonly toolCalls?: readonly ToolCallItem[];                     /** 可选助手工具调用数组 */
+  readonly toolCallId?: string;                                     /** 可选工具结果关联 ID */
+  readonly isError?: boolean;                                       /** 可选工具执行是否报错 */
+  readonly sessionState?: SessionState;                             /** 关联并发会话当前状态 */
+  readonly sessionSteps?: number;                                   /** 关联并发会话累计推理步数 */
+  readonly sessionModel?: string;                                   /** 关联并发会话实际模型标识 */
+}
+
 /** GET /api/sessions/:id 返回的会话完整详情。 */
 export interface SessionDetail extends SessionSummary {
   readonly transcript: readonly SessionMessage[];    /** 按时间序排列的历史消息轨迹 */
@@ -175,6 +193,9 @@ export interface ChatStreamEntry {
   readonly replyToText?: string;                  /** 关联的用户原提问摘要（1 行引用条展示） */
   readonly turnState?: SessionState;              /** 归属回合实时运行状态 */
   readonly steps?: number;                        /** 归属回合累计推理步数 */
+  readonly sessionModel?: string;                 /** 归属并发会话实际模型标识 */
+  readonly channel?: string;                      /** 来源渠道标识 */
+  readonly sender?: string;                       /** 发言人标识 */
 }
 
 /** 单条并发运行中会话的实时状态追踪元信息。 */
@@ -243,7 +264,6 @@ export interface WebBusEventMap {
   readonly 'ui/theme-changed': { readonly theme: ThemeMode };        /** 界面主题切换通知 */
   readonly 'ui/refresh-requested': { readonly tick: number };        /** 顶栏全局刷新触发通知 */
   readonly 'bot/selected': { readonly botId: string };               /** 选中机器人切换通知 */
-  readonly 'session/selected': { readonly sessionId: string };       /** 当前会话切换通知 */
   readonly 'session/completed': { readonly sessionId: string };      /** 对话回合结束通知 */
   readonly 'guide/completed': { readonly stepId: string };           /** 引导步骤完成通知 */
 }

@@ -13,7 +13,7 @@ export const SESSION_MAP_MANIFEST: types.WebPluginManifest = {
   name: '多并发会话地图',
   summary: '提供二维无限画布、并发泳道排版、分叉血缘连线与缩放概览工作台',
   emits: [],
-  listens: ['bot/selected', 'session/selected', 'session/completed', 'ui/refresh-requested'],
+  listens: ['bot/selected', 'session/completed', 'ui/refresh-requested'],
   actions: {
     /** 切换到会话地图二维画布视图。 */
     openMap: () => {
@@ -72,19 +72,6 @@ export function registerSessionMapPlugin(input: { readonly bus: webBusMod.WebBus
     },
   });
 
-  const unlistenSelected = input.bus.on({
-    module: 'session-map',
-    event: 'session/selected',
-    handlerName: 'onSessionSelected',
-    reason: '处于地图视图时同步高亮侧栏选中的 20 位会话节点',
-    handler: (payload) => {
-      const mapStore = mapStoreMod.useMapStore.getState();
-      if (mapStore.workspaceView === 'map' && payload.sessionId.trim().length > 0) {
-        mapStore.selectNode({ sessionId: payload.sessionId });
-      }
-    },
-  });
-
   const unlistenRefresh = input.bus.on({
     module: 'session-map',
     event: 'ui/refresh-requested',
@@ -101,7 +88,6 @@ export function registerSessionMapPlugin(input: { readonly bus: webBusMod.WebBus
 
   return () => {
     unlistenBot();
-    unlistenSelected();
     unlistenDone();
     unlistenRefresh();
   };

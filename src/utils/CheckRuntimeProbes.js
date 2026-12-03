@@ -205,7 +205,7 @@ async function 检查Store与会话落盘(input) {
       tableNames.push(row.table_name);
     }
   }
-  for (const expectedTable of ['sessions', 'messages', 'web_preferences']) {
+  for (const expectedTable of ['sessions', 'messages', 'bot_messages', 'web_preferences']) {
     if (!tableNames.includes(expectedTable)) {
       errors.push(`[Store 账本缺失] _store_tables 未登记数据表：${expectedTable}`);
     }
@@ -294,6 +294,52 @@ CREATE TABLE IF NOT EXISTS check_probe_items (
     errors.push('[SessionStore 消息缺失] getSessionMessages 未返回完整消息');
   }
 
+  // 注入一条仅存在于旧 sessions+messages 的历史消息，验证 listBotMessages 自动按时间序补齐且双写无丢失。
+  const legacyTs = Date.now() - 60_000;
+  const legacySid = '20250101000000000001';
+  const legacyMid = '20250101000000000002';
+  app.bus.callFn({
+    from: 'check',
+    plugin: 'store',
+    fn: 'runSql',
+    args: [
+      {
+        sql: 'INSERT INTO sessions (id, bot_id, bot_name, workspace, kind, channel, model, state, steps, reply,'
+          + ' meta_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        params: [legacySid, 'demo-bot', '自检助手', 'default', 'front', 'http', 'demo/m1', 'done', 1, '旧回复',
+          '{}', legacyTs, legacyTs + 1],
+      },
+    ],
+    reason: '自检：构造仅存旧 sessions 表的历史会话',
+  });
+  app.bus.callFn({
+    from: 'check',
+    plugin: 'store',
+    fn: 'runSql',
+    args: [
+      {
+        sql: 'INSERT INTO messages (id, session_id, seq, role, text, tool_calls_json, tool_call_id, is_error,'
+          + ' timestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        params: [legacyMid, legacySid, 1, 'user', '旧表历史消息-兼容回填', '', '', 0, legacyTs],
+      },
+    ],
+    reason: '自检：构造仅存旧 messages 表的历史消息',
+  });
+  const botMsgs = await app.bus.callFn({
+    from: 'check',
+    plugin: 'sessionStore',
+    fn: 'listBotMessages',
+    args: [{ botId: 'demo-bot', limit: 20 }],
+    reason: '验证 bot_messages 双写与旧表历史消息兼容按时间升序返回',
+  });
+  if (
+    botMsgs.length < 2
+    || botMsgs[0].content !== '旧表历史消息-兼容回填'
+    || botMsgs[botMsgs.length - 1].content !== '持久化自检第一条消息'
+  ) {
+    errors.push(`[bot_messages 兼容失败] listBotMessages 返回异常：${JSON.stringify(botMsgs)}`);
+  }
+
   const sharedDb = app.bus.readVal({
     from: 'check',
     plugin: 'store',
@@ -332,9 +378,9 @@ async function 检查HTTP渠道接口(input) {
   }
   /** @type {unknown} */
   const parsedHealth = JSON.parse(healthRes.body);
-  const healthJson = recordUtils.转为普通对象(parsedHealth);
+  const healthJson = recordUtils.toPlainObject(parsedHealth);
   const navs = healthJson.enabledNavs;
-  const caps = recordUtils.转为普通对象(healthJson.capabilities);
+  const caps = recordUtils.toPlainObject(healthJson.capabilities);
   if (!Array.isArray(navs) || navs.length !== 1 || navs[0] !== 'bots') {
     errors.push(`[能力门控失败] enabledNavs 预期为 ['bots']，实际：${JSON.stringify(navs)}`);
   }
@@ -372,6 +418,26 @@ async function 检查HTTP渠道接口(input) {
     errors.push('[HTTP Bots 失败] /api/bots 未返回配置机器人 demo-bot');
   }
 
+  const botMsgsRemoteReject = await fastify.inject({
+    method: 'GET',
+    url: '/api/bots/demo-bot/messages',
+    remoteAddress: '10.20.30.40',
+  });
+  if (botMsgsRemoteReject.statusCode !== 401) {
+    errors.push(`[Bot 消息流鉴权漏洞] 远端无令牌预期 401，实际=${String(botMsgsRemoteReject.statusCode)}`);
+  }
+  const botMsgsRes = await fastify.inject({ method: 'GET', url: '/api/bots/demo-bot/messages?limit=50' });
+  const botMsgsJson = recordUtils.toPlainObject(JSON.parse(botMsgsRes.body));
+  if (
+    botMsgsRes.statusCode !== 200
+    || botMsgsJson.ok !== true
+    || botMsgsJson.botId !== 'demo-bot'
+    || !Array.isArray(botMsgsJson.messages)
+    || botMsgsJson.messages.length < 2
+  ) {
+    errors.push(`[Bot 消息流接口失败] GET /api/bots/demo-bot/messages 返回异常：${botMsgsRes.body}`);
+  }
+
   const settingsRes = await fastify.inject({ method: 'GET', url: '/api/settings' });
   if (settingsRes.statusCode !== 200 || !settingsRes.body.includes('***')) {
     errors.push('[HTTP 脱敏失败] /api/settings 未返回脱敏后的 *** 占位');
@@ -395,10 +461,10 @@ async function 检查HTTP渠道接口(input) {
     errors.push('[HTTP 会话失败] /api/sessions 未返回已持久化的自检会话');
   }
   let targetSid = '';
-  const sessionsJson = recordUtils.转为普通对象(JSON.parse(sessionsRes.body));
+  const sessionsJson = recordUtils.toPlainObject(JSON.parse(sessionsRes.body));
   const rawSessionList = sessionsJson.sessions;
   if (Array.isArray(rawSessionList) && rawSessionList.length > 0) {
-    const firstSessObj = recordUtils.转为普通对象(rawSessionList[0]);
+    const firstSessObj = recordUtils.toPlainObject(rawSessionList[0]);
     targetSid = recordUtils.readStringField({ record: firstSessObj, keys: ['id'] });
     const logRemoteReject = await fastify.inject({
       method: 'GET',
@@ -409,7 +475,7 @@ async function 检查HTTP渠道接口(input) {
       errors.push(`[会话日志鉴权漏洞] 远端无令牌访问预期 401，实际=${String(logRemoteReject.statusCode)}`);
     }
     const logLocalRes = await fastify.inject({ method: 'GET', url: `/api/sessions/${targetSid}/log` });
-    const logJson = recordUtils.转为普通对象(JSON.parse(logLocalRes.body));
+    const logJson = recordUtils.toPlainObject(JSON.parse(logLocalRes.body));
     const logLines = logJson.lines;
     if (
       logLocalRes.statusCode !== 200
@@ -450,7 +516,7 @@ async function 检查HTTP渠道接口(input) {
       ],
     },
   });
-  const clientLogsJson = recordUtils.转为普通对象(JSON.parse(clientLogsRes.body));
+  const clientLogsJson = recordUtils.toPlainObject(JSON.parse(clientLogsRes.body));
   const webLogFile = recordUtils.readStringField({ record: clientLogsJson, keys: ['logFile'] });
   const absWebLogFile = path.resolve(path.dirname(input.app.bus.logFilePath), path.basename(webLogFile));
   if (
@@ -485,6 +551,9 @@ async function 检查HTTP渠道接口(input) {
     }
     if (busMasterText.includes('/api/sessions/map')) {
       errors.push('[地图轮询静默失效] GET /api/sessions/map 不应写入主日志 jimu-YYYYMMDD.log');
+    }
+    if (busMasterText.includes('/api/bots/demo-bot/messages')) {
+      errors.push('[聊天流轮询静默失效] GET /api/bots/:botId/messages 不应写入主日志 jimu-YYYYMMDD.log');
     }
     if (targetSid.length > 0 && busMasterText.includes(`/api/sessions/${targetSid}/log`)) {
       errors.push('[会话日志静默失效] GET /api/sessions/:id/log 不应写入主日志 jimu-YYYYMMDD.log');

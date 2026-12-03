@@ -69,7 +69,7 @@ export function 注册开发调试路由(deps) {
       return;
     }
 
-    const body = recordUtils.转为普通对象(req.body);
+    const body = recordUtils.toPlainObject(req.body);
     const location = recordUtils.readStringField({ record: body, keys: ['location'] });
     const matched = SAFE_LOCATION_RE.exec(location);
     if (matched === null || location.includes('..') || /^[A-Za-z]:/u.test(location)) {

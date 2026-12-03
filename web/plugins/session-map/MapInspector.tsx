@@ -99,12 +99,22 @@ export function MapInspector(props: MapInspectorProps): react.JSX.Element | null
     const cleanText = forkDraft.trim();
     if (cleanText.length === 0 || forkSubmitting || props.botId.length === 0) return;
 
+    let forkPayloadText = cleanText;
+    let contextSnippet = node.replyPreview.trim();
+    if (contextSnippet.length === 0) {
+      contextSnippet = node.promptPreview.trim();
+    }
+    if (contextSnippet.length > 0) {
+      const singleLine = contextSnippet.replace(/\s+/gu, ' ').slice(0, 120);
+      forkPayloadText = `【回复的消息：${singleLine}】\n${cleanText}`;
+    }
+
     setForkSubmitting(true);
     try {
       const createdId = await sendMessage({
         botId: props.botId,
         botName: props.botName,
-        text: cleanText,
+        text: forkPayloadText,
         forkFromSessionId: node.id,
       });
       setForkDraft('');

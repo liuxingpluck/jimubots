@@ -1,6 +1,6 @@
 /**
  * 积木 AI 左侧机器人选择器组件：
- * 展示全部已配置机器人名称、模型标识与绑定工作区，支持点击切换与手动刷新。
+ * 仅展示干净的机器人联系人列表（头像、名称、工作区、默认模型），点击切换并刷新连续对话流。
  */
 import * as antdIcons from '@ant-design/icons';
 import * as antd from 'antd';

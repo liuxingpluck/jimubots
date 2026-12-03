@@ -204,7 +204,7 @@ export async function 检查连发合并与并发会话操控(input) {
     const batchIds = [];
     let mergedFlags = 0;
     for (const res of responses) {
-      const body = recordUtils.转为普通对象(JSON.parse(res.body));
+      const body = recordUtils.toPlainObject(JSON.parse(res.body));
       batchIds.push(recordUtils.readStringField({ record: body, keys: ['sessionId'] }));
       if (res.statusCode !== 202) errors.push(`[连发合并失败] 预期 202，实际 ${String(res.statusCode)}`);
       if (body.merged === true) mergedFlags += 1;
@@ -229,7 +229,7 @@ export async function 检查连发合并与并发会话操控(input) {
     await new Promise((resolve) => setTimeout(resolve, 1100));
     const secondPayload = { text: '新任务：取消刚才的慢任务', bot: 'demo-bot' };
     const secondRes = await fastify.inject({ method: 'POST', url: '/api/message/async', payload: secondPayload });
-    const secondBody = recordUtils.转为普通对象(JSON.parse(secondRes.body));
+    const secondBody = recordUtils.toPlainObject(JSON.parse(secondRes.body));
     const secondId = recordUtils.readStringField({ record: secondBody, keys: ['sessionId'] });
     if (!/^\d{20}$/u.test(secondId) || secondId === state.firstId) errors.push(`[跨秒并发失败] ${secondId}`);
     const checkDone = () => {

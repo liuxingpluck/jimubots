@@ -138,6 +138,37 @@ export async function fetchTools(input?: {
 }
 
 /**
+ * 分机器人拉取统一连续聊天流消息（GET ./api/bots/:botId/messages）。
+ * @param input 目标机器人 ID、返回条数上限与可选静默开关。
+ * @returns 按时间升序排列的连续聊天消息数组。
+ */
+export async function fetchBotMessages(input: {
+  readonly botId: string;
+  readonly limit?: number;
+  readonly silent?: boolean;
+}): Promise<readonly types.BotChatMessage[]> {
+  const cleanBotId = encodeURIComponent(input.botId.trim());
+  const params = new URLSearchParams();
+  if (input.limit !== undefined && input.limit > 0) {
+    params.set('limit', String(input.limit));
+  }
+  let path = `./api/bots/${cleanBotId}/messages`;
+  const queryStr = params.toString();
+  if (queryStr.length > 0) {
+    path = `./api/bots/${cleanBotId}/messages?${queryStr}`;
+  }
+  const res = await httpBase.requestJson<{ readonly messages?: readonly types.BotChatMessage[] }>({
+    path,
+    reason: '拉取机器人统一连续聊天消息流',
+    silent: isSilentFlag(input),
+  });
+  const rawList: unknown = res.messages;
+  if (res.messages === undefined || !Array.isArray(rawList)) return [];
+
+  return res.messages;
+}
+
+/**
  * 分机器人拉取最近历史会话列表（GET ./api/sessions）。
  * @param input 可选机器人 ID、返回条数上限与静默开关。
  * @returns 20 位时间序倒序排列的会话摘要数组。

@@ -133,7 +133,7 @@ export function trackPreparedStatements(rawDb) {
       }
       statementRefs.clear();
       // 通知 Bun 同步回收待释放 Statement 包装对象，避免 Windows 下 close() 残留 WAL/SHM 句柄锁。
-      const bunRuntime = recordUtils.转为普通对象(Reflect.get(globalThis, 'Bun'));
+      const bunRuntime = recordUtils.toPlainObject(Reflect.get(globalThis, 'Bun'));
       if (typeof bunRuntime.gc === 'function') {
         Reflect.apply(bunRuntime.gc, bunRuntime, [true]);
       }
@@ -152,7 +152,7 @@ export function readExtJson(rawJson) {
   try {
     /** @type {unknown} */
     const decoded = JSON.parse(rawJson);
-    return recordUtils.转为普通对象(decoded);
+    return recordUtils.toPlainObject(decoded);
   } catch {
     return {};
   }
@@ -164,11 +164,11 @@ export function readExtJson(rawJson) {
  * @returns {string} 序列化后的 JSON 字符串。
  */
 export function writeExtJson(input) {
-  let baseObj = recordUtils.转为普通对象(input.baseJson);
+  let baseObj = recordUtils.toPlainObject(input.baseJson);
   if (typeof input.baseJson === 'string') {
     baseObj = readExtJson(input.baseJson);
   }
-  const cleanPatch = recordUtils.转为普通对象(input.patch);
+  const cleanPatch = recordUtils.toPlainObject(input.patch);
   /** @type {Record<string, unknown>} */
   const merged = { ...baseObj };
   for (const [key, val] of Object.entries(cleanPatch)) {

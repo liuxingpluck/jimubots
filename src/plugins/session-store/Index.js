@@ -7,14 +7,18 @@
 import * as cordis from 'cordis';
 import * as drizzle from 'drizzle-orm';
 import * as recordUtils from '../../utils/RecordUtils.js';
+import * as botChatArchive from './ChatArchive.js';
 import * as sessionSchema from './Schema.js';
 
 /** 默认查询最近会话条数上限。 */
 const DEFAULT_RECENT_LIMIT = 100;
 
+/** 默认查询机器人连续聊天流消息条数上限。 */
+const DEFAULT_BOT_MESSAGES_LIMIT = 200;
+
 /** Cordis 会话持久化服务：自动同步内存会话与消息至 SQLite 并暴露历史查询接口。 */
 export class SessionStore extends cordis.Service {
-  static inject = ['store', 'sessions'];  /** 声明前置依赖 store 与 sessions 服务 */
+  static inject = ['store', 'sessions', 'resources'];  /** 声明前置依赖 store、sessions 与 resources 服务 */
 
   /**
    * 模块自声明能力清单：声明监听事件与外部渠道查询最近会话及消息的方法白名单。
@@ -23,17 +27,18 @@ export class SessionStore extends cordis.Service {
   static manifest = {
     name: 'session-store',                                                       /** 模块唯一名称 */
     serviceKey: 'sessionStore',                                                  /** 挂载到 Cordis 的服务键名 */
-    summary: '注册 sessions/messages 表并自动落盘会话消息与状态，供渠道查询历史会话',    /** 模块核心职责 */
-    inject: ['store', 'sessions'],                                               /** 依赖 store 与 sessions */
+    summary: '注册 sessions/messages/bot_messages 表并落盘聊天记录与按天归档',    /** 模块核心职责 */
+    inject: ['store', 'sessions', 'resources'],                                  /** 依赖 store、sessions 与 resources */
     emits: [],                                                                   /** 不发出新事件 */
     listens: [
-      { event: 'session/new-message', handler: 'onNewMessage', description: '增量写入新消息与会话行' },
+      { event: 'session/new-message', handler: 'onNewMessage', description: '增量写入新消息、机器人聊天流与按天归档' },
       { event: 'session/change', handler: 'onSessionChange', description: '同步会话状态迁移至数据库' },
     ],                                                                           /** 监听事件清单 */
     exports: [
       { name: 'listRecentSessions', kind: 'method', description: '列出最近会话：按 20 位时间 ID 倒序查询最近会话' },
       { name: 'getSessionDetail', kind: 'method', description: '读取会话详情：读取指定会话元数据及历史消息' },
       { name: 'getSessionMessages', kind: 'method', description: '读取会话消息：读取指定会话按时间排列的消息' },
+      { name: 'listBotMessages', kind: 'method', description: '查询机器人聊天流：按时间升序返回统一聊天记录' },
     ],                                                                           /** 对外服务成员白名单 */
   };
 
@@ -83,6 +88,30 @@ export class SessionStore extends cordis.Service {
       ],
       reason: '初始化：注册 messages 消息流水表',
     });
+    this.bus.callFn({
+      from: 'session-store',
+      plugin: 'store',
+      fn: 'registerTable',
+      args: [
+        {
+          plugin: 'session-store',
+          name: 'bot_messages',
+          createSql: sessionSchema.BOT_MESSAGES_CREATE_SQL,
+          indexes: [sessionSchema.SESSION_INDEXES_SQL[2]],
+        },
+      ],
+      reason: '初始化：注册 bot_messages 机器人统一聊天消息表',
+    });
+
+    const botsRootDir = this.bus.callFn({
+      from: 'session-store',
+      plugin: 'resources',
+      fn: 'getRuntimeDir',
+      args: ['bots'],
+      reason: '初始化：确保机器人按天聊天归档根目录 bots 存在',
+    });
+    /** @private @readonly @type {botChatArchive.BotChatArchive} */
+    this.chatArchive = new botChatArchive.BotChatArchive({ rootDir: botsRootDir });
 
     /** @private @readonly @type {import('drizzle-orm/bun-sqlite').BunSQLiteDatabase} */
     this.db = this.bus.readVal({
@@ -141,10 +170,12 @@ export class SessionStore extends cordis.Service {
       },
     });
 
+    const archiveRef = this.chatArchive;
     this.ctx.effect(() => {
       return async () => {
         this.disposed = true;
         await this.等待全部落盘();
+        await archiveRef.close();
       };
     });
   }
@@ -251,6 +282,90 @@ export class SessionStore extends cordis.Service {
   }
 
   /**
+   * 查询机器人聊天流：优先读取 bot_messages 并自动补齐仅存在旧 sessions+messages 的历史消息，按时间升序返回。
+   * @param {import('../../Types.ts').BotMessagesQuery} query 机器人 ID 与可选返回条数上限。
+   * @returns {Promise<import('../../Types.ts').BotChatMessage[]>} 按时间升序排列的连续聊天记录列表。
+   */
+  async listBotMessages(query) {
+    await this.等待全部落盘();
+
+    const cleanBotId = query.botId.trim();
+    if (cleanBotId.length === 0) return [];
+
+    let maxRows = DEFAULT_BOT_MESSAGES_LIMIT;
+    if (query.limit !== undefined && Number.isInteger(query.limit) && query.limit > 0) {
+      maxRows = Math.min(query.limit, 500);
+    }
+
+    const botSql = [
+      'SELECT bm.id, bm.bot_id, bm.session_id, bm.sender, bm.role, bm.channel, bm.content,',
+      'bm.created_at, bm.ext_json,',
+      's.state AS session_state, s.steps AS session_steps, s.model AS session_model',
+      'FROM bot_messages bm',
+      'LEFT JOIN sessions s ON bm.session_id = s.id',
+      'WHERE bm.bot_id = ?',
+      'ORDER BY bm.created_at DESC, bm.id DESC',
+      'LIMIT ?',
+    ].join(' ');
+    const botRows = this.bus.callFn({
+      from: 'session-store',
+      plugin: 'store',
+      fn: 'queryAll',
+      args: [{ sql: botSql, params: [cleanBotId, maxRows] }],
+      reason: '查询机器人统一连续聊天消息表',
+    });
+
+    const legacySql = [
+      'SELECT m.id, s.bot_id, m.session_id, m.role AS sender, m.role, s.channel, m.text AS content,',
+      'm.timestamp AS created_at, m.tool_calls_json, m.tool_call_id, m.is_error, m.seq,',
+      's.state AS session_state, s.steps AS session_steps, s.model AS session_model',
+      'FROM messages m',
+      'INNER JOIN sessions s ON m.session_id = s.id',
+      'WHERE s.bot_id = ?',
+      'AND NOT EXISTS (SELECT 1 FROM bot_messages bm WHERE bm.id = m.id)',
+      'ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC',
+      'LIMIT ?',
+    ].join(' ');
+    const legacyRows = this.bus.callFn({
+      from: 'session-store',
+      plugin: 'store',
+      fn: 'queryAll',
+      args: [{ sql: legacySql, params: [cleanBotId, maxRows] }],
+      reason: '补齐仅存在历史 sessions+messages 表的聊天记录',
+    });
+
+    /** @type {Map<string, import('../../Types.ts').BotChatMessage>} */
+    const byId = new Map();
+    /** @type {Map<string, number>} */
+    const seqById = new Map();
+    for (const row of legacyRows) {
+      const item = sessionSchema.buildBotChatMessage(row);
+      if (item.id.length > 0) {
+        byId.set(item.id, item);
+        if (typeof row.seq === 'number' && Number.isFinite(row.seq)) seqById.set(item.id, row.seq);
+      }
+    }
+    for (const row of botRows) {
+      const item = sessionSchema.buildBotChatMessage(row);
+      if (item.id.length > 0) byId.set(item.id, item);
+    }
+
+    const sorted = [...byId.values()].sort((left, right) => {
+      if (left.createdAt !== right.createdAt) return left.createdAt - right.createdAt;
+      if (left.sessionId === right.sessionId) {
+        const leftSeq = seqById.get(left.id);
+        const rightSeq = seqById.get(right.id);
+        if (leftSeq !== undefined && rightSeq !== undefined && leftSeq !== rightSeq) return leftSeq - rightSeq;
+      }
+      return left.id.localeCompare(right.id);
+    });
+
+    if (sorted.length > maxRows) return sorted.slice(sorted.length - maxRows);
+
+    return sorted;
+  }
+
+  /**
    * 分配指定会话的下一条单调递增消息序号（首次从数据库 MAX(seq) 初始化）。
    * 建议英文：allocateNextSeq
    * @private
@@ -317,7 +432,7 @@ export class SessionStore extends cordis.Service {
   }
 
   /**
-   * 等待全部落盘：等待当前全部异步落盘队列清空（用于读取前对齐与停机前优雅刷盘）。
+   * 等待全部落盘：等待当前全部异步落盘队列与按天聊天归档清空（用于读取前对齐与停机前优雅刷盘）。
    * 建议英文：flushPendingWrites
    * @private
    * @returns {Promise<void>} 全部任务完成承诺。
@@ -326,6 +441,7 @@ export class SessionStore extends cordis.Service {
     while (this.inFlightWrites.size > 0) {
       await Promise.allSettled([...this.inFlightWrites]);
     }
+    await this.chatArchive.flush();
   }
 
   /**
@@ -417,5 +533,37 @@ export class SessionStore extends cordis.Service {
         timestamp: message.timestamp,
       })
       .run();
+
+    const meta = input.session.row.meta;
+    const botId = sessionSchema.读取扩展文本({ meta, key: 'botId', fallback: 'default' });
+    const rawChannel = sessionSchema.读取扩展文本({ meta, key: 'channel', fallback: 'web' });
+    const channel = sessionSchema.normalizeBotChannel(rawChannel);
+    let sender = String(message.role);
+    if (message.role === 'user') {
+      sender = sessionSchema.读取扩展文本({ meta, key: 'sender', fallback: 'user' });
+    }
+    const extJson = sessionSchema.buildMessageExtJson(message);
+
+    this.db
+      .insert(sessionSchema.botMessagesTable)
+      .values({
+        id: messageId,
+        botId,
+        sessionId: input.session.row.id,
+        sender,
+        role: message.role,
+        channel,
+        content: message.text,
+        createdAt: message.timestamp,
+        extJson,
+      })
+      .run();
+
+    this.chatArchive.archiveMessage({
+      botId,
+      sessionId: input.session.row.id,
+      channel,
+      message,
+    });
   }
 }

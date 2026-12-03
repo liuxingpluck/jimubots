@@ -1,6 +1,6 @@
 /**
  * 积木 AI 工作区上下文顶栏组件：
- * 展示机器人名称、可搜索模型下拉选择器、工作区与工具清单 Popover、视图切换、当前 20 位会话编号及并发运行计数。
+ * 清爽展示机器人名称、可搜索模型下拉选择器、工作区标签、工具清单 Popover、对话流/会话地图切换及运行态徽章。
  */
 import * as antdIcons from '@ant-design/icons';
 import * as antd from 'antd';
@@ -11,22 +11,19 @@ import * as toolsPopover from './ToolsCatalogPopover.tsx';
 
 /** 上下文顶栏组件属性。 */
 export interface ChatContextBarProps {
-  readonly botId: string;                                                   /** 当前选中机器人 ID */
-  readonly botName: string;                                                 /** 机器人展示名称 */
-  readonly botWorkspace: string;                                            /** 绑定工作区名称 */
-  readonly selectedModel: string;                                           /** 当前选定模型标识 */
-  readonly defaultBotModel: string;                                         /** 当前机器人默认配置模型 */
-  readonly models: readonly types.ModelOptionItem[];                        /** 全部可用脱敏模型选项 */
-  readonly tools: readonly types.ToolCatalogEntry[];                        /** 全部已注册工具清单 */
-  readonly activeSessionId: string;                                         /** 当前主会话 20 位 ID */
-  readonly runningCount: number;                                            /** 当前并发运行中路数 */
-  readonly workspaceView: mapTypes.WorkspaceViewMode;                       /** 当前视图模式 */
-  readonly onChangeModel: (input: { readonly model: string }) => void;      /** 切换当前机器人选定模型回调 */
+  readonly botId: string;                                                /** 当前选中机器人 ID */
+  readonly botName: string;                                              /** 机器人展示名称 */
+  readonly botWorkspace: string;                                         /** 绑定工作区名称 */
+  readonly selectedModel: string;                                        /** 当前选定模型标识 */
+  readonly defaultBotModel: string;                                      /** 当前机器人默认配置模型 */
+  readonly models: readonly types.ModelOptionItem[];                     /** 全部可用脱敏模型选项 */
+  readonly tools: readonly types.ToolCatalogEntry[];                     /** 全部已注册工具清单 */
+  readonly runningCount: number;                                         /** 当前并发运行中路数 */
+  readonly workspaceView: mapTypes.WorkspaceViewMode;                    /** 当前视图模式 */
+  readonly onChangeModel: (input: { readonly model: string }) => void;   /** 切换当前机器人选定模型回调 */
   readonly onChangeView: (input: {
     readonly view: mapTypes.WorkspaceViewMode;
-  }) => void;                                                               /** 切换对话流/会话地图回调 */
-  readonly onOpenLog: (input: { readonly sessionId: string }) => void;      /** 打开轨迹日志回调 */
-  readonly onCopySessionId: (input: { readonly sessionId: string }) => void; /** 复制 20 位 ID 回调 */
+  }) => void;                                                            /** 切换对话流/会话地图回调 */
 }
 
 /**
@@ -58,7 +55,7 @@ function buildModelSelectOptions(input: {
 }
 
 /**
- * 渲染机器人上下文信息（可搜索模型下拉框 + 工具清单 + 视图切换 + 会话元信息）顶栏。
+ * 渲染机器人上下文信息（可搜索模型下拉框 + 工具清单 + 视图切换 + 简洁运行态徽章）顶栏。
  * @param props 上下文顶栏属性。
  * @returns 顶栏 JSX 元素。
  */
@@ -67,9 +64,9 @@ export function ChatContextBar(props: ChatContextBarProps): react.JSX.Element {
   let stateTagText = '准备就绪';
   if (props.runningCount > 0) {
     stateTagColor = 'processing';
-    stateTagText = `并发运行中 · ${String(props.runningCount)} 路`;
+    stateTagText = `运行中 ${String(props.runningCount)} 路`;
   }
-  if (props.runningCount === 0 && props.activeSessionId.length > 0) {
+  if (props.runningCount === 0 && props.botId.length > 0) {
     stateTagColor = 'success';
     stateTagText = '已就绪';
   }
@@ -129,33 +126,6 @@ export function ChatContextBar(props: ChatContextBarProps): react.JSX.Element {
       </div>
 
       <div className="jb-context-bar__meta">
-        {props.activeSessionId.length > 0 && (
-          <antd.Tooltip title="点击查看当前主会话执行轨迹日志">
-            <button
-              type="button"
-              className="jb-mono-chip jb-mono-chip--btn"
-              onClick={() => props.onOpenLog({ sessionId: props.activeSessionId })}
-            >
-              <antdIcons.ProfileOutlined />
-              <span>{props.activeSessionId}</span>
-            </button>
-          </antd.Tooltip>
-        )}
-        {props.activeSessionId.length > 0 && (
-          <antd.Tooltip title="复制 20 位会话 ID">
-            <button
-              type="button"
-              className="jb-mono-chip jb-mono-chip--btn"
-              aria-label="复制当前会话 ID"
-              onClick={() => props.onCopySessionId({ sessionId: props.activeSessionId })}
-            >
-              <antdIcons.CopyOutlined />
-            </button>
-          </antd.Tooltip>
-        )}
-        {props.activeSessionId.length === 0 && (
-          <span className="jb-mono-chip">新会话（首句生成 20 位 ID）</span>
-        )}
         <antd.Tag color={stateTagColor} style={{ marginInlineEnd: 0 }}>
           {stateTagText}
         </antd.Tag>

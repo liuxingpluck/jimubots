@@ -233,6 +233,12 @@
     background: rgba(45, 212, 191, 0.06);
   }
 
+  &[data-located='true'] {
+    padding: 6px 10px;
+    background: rgba(76, 141, 255, 0.11);
+    box-shadow: inset 3px 0 0 var(--jb-cyan), 0 0 0 1px rgba(45, 212, 191, 0.34);
+  }
+
   &__foot {
     margin-top: 5px;
     display: flex;

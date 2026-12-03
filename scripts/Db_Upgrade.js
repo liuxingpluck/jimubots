@@ -26,7 +26,7 @@ const SAFE_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const FORBIDDEN_SEGMENTS = new Set(['legacydata']);
 
 /** 内置需要统一校验缺列的核心表名列表。 */
-const BUILTIN_UPGRADE_TABLES = ['_store_tables', 'sessions', 'messages', 'web_preferences'];
+const BUILTIN_UPGRADE_TABLES = ['_store_tables', 'sessions', 'messages', 'bot_messages', 'web_preferences'];
 
 /**
  * 每张业务表统一的增量补列规则表（支持后续追加新版本列）。

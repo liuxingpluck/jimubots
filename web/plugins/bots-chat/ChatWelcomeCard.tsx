@@ -27,7 +27,7 @@ export interface ChatWelcomeCardProps {
 export function ChatWelcomeCard(props: ChatWelcomeCardProps): react.JSX.Element {
   return (
     <div className="jb-messages-scroll">
-      <section className="jb-welcome" aria-label="新会话引导卡">
+      <section className="jb-welcome" aria-label="机器人对话引导卡">
         <div className="jb-welcome__head">
           <div className="jb-welcome__badge">
             <antdIcons.ThunderboltOutlined />
