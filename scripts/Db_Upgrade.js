@@ -83,6 +83,13 @@ const TABLE_INDEX_RULES = {
       label: '机器人聊天流按时间倒序分页复合索引',
     },
   ],
+  feishu_dedupe: [
+    {
+      indexName: 'idx_feishu_dedupe_created',
+      sql: 'CREATE INDEX IF NOT EXISTS idx_feishu_dedupe_created ON feishu_dedupe (created_at);',
+      label: '飞书消息去重表过期时间清理索引',
+    },
+  ],
 };
 
 /**
@@ -205,9 +212,9 @@ function collectExistingTargetTables(db) {
 }
 
 /**
- * 读取指定物理表的已有列名集合。
+ * 读取指定物理表的已有列名集合与 PRAGMA 列详情行。
  * @param {{ readonly db: import('bun:sqlite').Database, readonly tableName: string }} input 数据库句柄与表名。
- * @returns {Set<string>} 列名集合。
+ * @returns {{ readonly cols: Set<string>, readonly infoRows: readonly Record<string, unknown>[] }} 列名集合与结构详情。
  */
 function readTableColumns(input) {
   if (!SAFE_IDENT_RE.test(input.tableName)) {
@@ -221,7 +228,56 @@ function readTableColumns(input) {
       cols.add(row.name);
     }
   }
-  return cols;
+  return { cols, infoRows };
+}
+
+/**
+ * 检测 feishu_dedupe 表是否已使用 (app_id, message_id) 复合主键。
+ * @param {{ readonly infoRows: readonly Record<string, unknown>[] }} input PRAGMA table_info 结果行。
+ * @returns {boolean} 同时包含 app_id 与 message_id 主键列返回 true。
+ */
+function hasCompositeDedupePrimaryKey(input) {
+  let appPk = 0;
+  let msgPk = 0;
+  for (const row of input.infoRows) {
+    if (row.name === 'app_id') appPk = Number(row.pk);
+    if (row.name === 'message_id') msgPk = Number(row.pk);
+  }
+  return appPk > 0 && msgPk > 0;
+}
+
+/**
+ * 构造旧版单列主键 feishu_dedupe 平滑重建为 (app_id, message_id) 复合主键表的 SQL 步骤列表。
+ * @param {{ readonly existingCols: Set<string> }} input 现有列名集合。
+ * @returns {string[]} 按顺序执行的迁移 SQL 语句列表。
+ */
+function buildFeishuDedupeRebuildSqlList(input) {
+  let extExpr = "'{}'";
+  if (input.existingCols.has('ext_json')) extExpr = "COALESCE(ext_json, '{}')";
+  const tempTable = 'feishu_dedupe_upgrade_tmp';
+  const createTempSql = [
+    `CREATE TABLE ${tempTable} (`,
+    '  app_id      TEXT    NOT NULL,                       -- 接收消息的飞书应用 ID（复合主键首列）',
+    '  message_id  TEXT    NOT NULL,                       -- 飞书入站消息唯一 ID（复合主键次列）',
+    '  chat_id     TEXT    NOT NULL,                       -- 所属飞书聊天 ID',
+    '  created_at  INTEGER NOT NULL,                       -- 首次原子抢占入库毫秒时间戳',
+    "  ext_json    TEXT    NOT NULL DEFAULT '{}',          -- 预留扩展字段 JSON，未知新字段先落此列避免频繁改表",
+    '  PRIMARY KEY (app_id, message_id)',
+    ');',
+  ].join('\n');
+  const copySql = [
+    `INSERT OR IGNORE INTO ${tempTable} (app_id, message_id, chat_id, created_at, ext_json)`,
+    `SELECT COALESCE(app_id, ''), message_id, COALESCE(chat_id, ''), COALESCE(created_at, 0), ${extExpr}`,
+    "FROM feishu_dedupe WHERE message_id IS NOT NULL AND message_id != '';",
+  ].join(' ');
+  return [
+    `DROP TABLE IF EXISTS ${tempTable};`,
+    createTempSql,
+    copySql,
+    'DROP TABLE feishu_dedupe;',
+    `ALTER TABLE ${tempTable} RENAME TO feishu_dedupe;`,
+    'CREATE INDEX IF NOT EXISTS idx_feishu_dedupe_created ON feishu_dedupe (created_at);',
+  ];
 }
 
 /**
@@ -263,7 +319,13 @@ export function runDbUpgrade(options) {
     const sqlList = [];
 
     for (const tableName of targetTables) {
-      const existingCols = readTableColumns({ db: activeDb, tableName });
+      const schemaInfo = readTableColumns({ db: activeDb, tableName });
+      const existingCols = schemaInfo.cols;
+      if (tableName === 'feishu_dedupe' && !hasCompositeDedupePrimaryKey({ infoRows: schemaInfo.infoRows })) {
+        sqlList.push(...buildFeishuDedupeRebuildSqlList({ existingCols }));
+        actions.push('feishu_dedupe (升级复合主键 PRIMARY KEY (app_id, message_id) 与 ext_json)');
+        continue;
+      }
       for (const rule of COMMON_COLUMN_RULES) {
         if (!existingCols.has(rule.column)) {
           sqlList.push(`ALTER TABLE "${tableName}" ADD COLUMN ${rule.column} ${rule.alterSqlSuffix};`);

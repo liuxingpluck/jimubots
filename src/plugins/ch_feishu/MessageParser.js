@@ -2,7 +2,7 @@
 /**
  * 飞书入站事件与全类型消息正文解析模块（归属 ch_feishu 插件目录）：
  * 支持 text / post / image / file / audio / media / sticker / merge_forward 解析，
- * 过滤机器人自回环与群聊 @ 占位符，执行 allowed_open_ids 访问控制并按 owner_open_ids 计算 scopeKey。
+ * 过滤机器人自回环、群聊未 @ 机器人消息与 @ 占位符，执行 fail-closed 白名单并按聊型隔离 scopeKey。
  */
 import * as recordUtils from '../../utils/RecordUtils.js';
 
@@ -31,6 +31,27 @@ function readCleanText(input) {
   if (typeof input.value === 'string') return input.value.trim();
 
   return '';
+}
+
+/**
+ * 定位 post 富文本对象内部的多语言正文容器。
+ * @param {{ readonly record: Record<string, unknown> }} input 原始 post JSON 记录。
+ * @returns {Record<string, unknown>} 归一化后的正文对象。
+ */
+function locatePostBody(input) {
+  let rootObj = input.record;
+  if (!Array.isArray(rootObj.content) && !Array.isArray(rootObj.files) && recordUtils.isPlainObject(rootObj.post)) {
+    rootObj = rootObj.post;
+  }
+  let bodyObj = rootObj;
+  if (!Array.isArray(bodyObj.content) && !Array.isArray(bodyObj.files)) {
+    const hit = [rootObj.zh_cn, rootObj.en_us, ...Object.values(rootObj)].find((v) => {
+      return recordUtils.isPlainObject(v)
+        && (Array.isArray(v.content) || Array.isArray(v.files) || typeof v.title === 'string');
+    });
+    if (recordUtils.isPlainObject(hit)) bodyObj = hit;
+  }
+  return bodyObj;
 }
 
 /**
@@ -81,18 +102,7 @@ function stripAllMentions(input) {
  * @returns {{ readonly text: string, readonly mediaRefs: readonly FeishuMediaDescriptor[] }} 文本与媒体清单。
  */
 function extractPostBody(input) {
-  let rootObj = input.record;
-  if (!Array.isArray(rootObj.content) && !Array.isArray(rootObj.files) && recordUtils.isPlainObject(rootObj.post)) {
-    rootObj = rootObj.post;
-  }
-  let bodyObj = rootObj;
-  if (!Array.isArray(bodyObj.content) && !Array.isArray(bodyObj.files)) {
-    const hit = [rootObj.zh_cn, rootObj.en_us, ...Object.values(rootObj)].find((v) => {
-      return recordUtils.isPlainObject(v)
-        && (Array.isArray(v.content) || Array.isArray(v.files) || typeof v.title === 'string');
-    });
-    if (recordUtils.isPlainObject(hit)) bodyObj = hit;
-  }
+  const bodyObj = locatePostBody({ record: input.record });
   const mediaRefs = /** @type {FeishuMediaDescriptor[]} */ ([]);
   const lines = /** @type {string[]} */ ([]);
   const title = readCleanText({ value: bodyObj.title });
@@ -149,6 +159,62 @@ function extractPostBody(input) {
     }
   }
   return { text: lines.join('\n'), mediaRefs };
+}
+
+/**
+ * 判定群聊消息是否真实 @ 了当前机器人 open_id（核验 mentions、text <at> 标签与 post at 元素）。
+ * @param {{
+ *   readonly msgObj: Record<string, unknown>, readonly messageType: string,
+ *   readonly content: string, readonly botOpenId: string,
+ * }} input 参数。
+ * @returns {boolean} 命中机器人 @ 提及返回 true。
+ */
+function hasBotMention(input) {
+  if (Array.isArray(input.msgObj.mentions)) {
+    for (const item of input.msgObj.mentions) {
+      if (!recordUtils.isPlainObject(item)) continue;
+      const openId = readCleanText({ value: recordUtils.toPlainObject(item.id).open_id });
+      if (openId === input.botOpenId) return true;
+    }
+  }
+  if (input.content.length === 0) return false;
+
+  /** @type {unknown} */
+  let parsedJson;
+  let rawText = input.content;
+  try {
+    parsedJson = JSON.parse(input.content);
+  } catch {
+    if (input.messageType !== 'text') return false;
+
+    for (const match of rawText.matchAll(AT_TAG_RE)) {
+      if (String(match[1]).trim() === input.botOpenId) return true;
+    }
+    return false;
+  }
+  const rec = recordUtils.toPlainObject(parsedJson);
+  if (input.messageType === 'text') {
+    rawText = readCleanText({ value: rec.text });
+    for (const match of rawText.matchAll(AT_TAG_RE)) {
+      if (String(match[1]).trim() === input.botOpenId) return true;
+    }
+    return false;
+  }
+  if (input.messageType === 'post') {
+    const bodyObj = locatePostBody({ record: rec });
+    if (!Array.isArray(bodyObj.content)) return false;
+
+    for (const para of bodyObj.content) {
+      if (!Array.isArray(para)) continue;
+      for (const el of para) {
+        if (!recordUtils.isPlainObject(el)) continue;
+        if (readCleanText({ value: el.tag }) === 'at' && readCleanText({ value: el.user_id }) === input.botOpenId) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -210,7 +276,7 @@ export function parseMessageContent(input) {
 }
 
 /**
- * 解析 im.message.receive_v1 入站事件：校验自回环与白名单、提取消息要素并计算隔离域 scopeKey。
+ * 解析 im.message.receive_v1 入站事件：校验自回环、群聊 @ 机器人与白名单并严格隔离群聊 scopeKey。
  * @param {{
  *   readonly event: unknown, readonly appConfig: import('./Config.js').FeishuAppConfig,
  *   readonly ownerOpenIds: readonly string[], readonly botOpenId?: string, readonly botName?: string,
@@ -229,6 +295,7 @@ export function parseInboundEvent(input) {
   const messageType = readCleanText({ value: msgObj.message_type }).toLowerCase();
   const parentId = readCleanText({ value: msgObj.parent_id });
   const botOpenId = readCleanText({ value: input.botOpenId });
+  const contentStr = readCleanText({ value: msgObj.content });
   const base = {
     accepted: false, messageId, chatId, chatType, senderOpenId, messageType, parentId, isOwner: false,
     scopeKey: '', mergeKey: '', text: '', mediaRefs: /** @type {readonly FeishuMediaDescriptor[]} */ ([]),
@@ -236,15 +303,21 @@ export function parseInboundEvent(input) {
   if (messageId.length === 0 || chatId.length === 0) return { ...base, reason: 'invalid_event' };
   if (senderType === 'app' || senderType === 'bot') return { ...base, reason: 'self_or_bot' };
   if (botOpenId.length > 0 && senderOpenId === botOpenId) return { ...base, reason: 'self_or_bot' };
+  if (chatType === 'group' && botOpenId.length > 0
+    && !hasBotMention({ msgObj, messageType, content: contentStr, botOpenId })) {
+    return { ...base, reason: 'not_mentioned' };
+  }
   const isOwner = senderOpenId.length > 0 && input.ownerOpenIds.includes(senderOpenId);
   const allowed = input.appConfig.allowedOpenIds;
-  if (allowed.length > 0 && !isOwner && (senderOpenId.length === 0 || !allowed.includes(senderOpenId))) {
-    return { ...base, reason: 'not_allowed' };
-  }
+  const allowAllUsers = input.appConfig.allowAllUsers === true;
+  const isListedUser = senderOpenId.length > 0 && allowed.includes(senderOpenId);
+  if (!isOwner && !allowAllUsers && !isListedUser) return { ...base, reason: 'not_allowed' };
+
   let scopeKey = `feishu:${chatId}:${senderOpenId}`;
-  if (isOwner) scopeKey = '';
+  if (chatType !== 'p2p') scopeKey = `feishu:group:${chatId}`;
+  if (chatType === 'p2p' && isOwner) scopeKey = '';
   const parsedBody = parseMessageContent({
-    messageType, content: readCleanText({ value: msgObj.content }), mentions: msgObj.mentions,
+    messageType, content: contentStr, mentions: msgObj.mentions,
     botOpenId, botName: readCleanText({ value: input.botName }),
   });
   return {

@@ -18,6 +18,8 @@ import * as feishuParser from '../plugins/ch_feishu/MessageParser.js';
 import * as feishuRuntime from '../plugins/ch_feishu/ClientRuntime.js';
 import * as configParser from './ConfigParser.js';
 import * as botsProbes from './CheckBotsProbes.js';
+import * as feishuRuntimeProbes from './CheckFeishuRuntimeProbes.js';
+import * as feishuSecurityProbes from './CheckFeishuSecurityProbes.js';
 import * as recordUtils from './RecordUtils.js';
 
 const PROBE_SECRET = 'sec_feishu_offline_probe_token_xyz';
@@ -117,7 +119,8 @@ async function 检查解析与去重(input) {
       senderOpenId: OWNER_OID, messageType: 'post', content: postPayload,
     }),
   });
-  if (!postRes.accepted || !postRes.isOwner || postRes.scopeKey !== '' || postRes.mediaRefs.length !== 2) {
+  const badOwnerGroup = postRes.scopeKey !== 'feishu:group:oc_g1';
+  if (!postRes.accepted || !postRes.isOwner || badOwnerGroup || postRes.mediaRefs.length !== 2) {
     errors.push(`[feishu post/owner 解析失败] ${JSON.stringify(postRes)}`);
   }
   const guestText = feishuParser.parseInboundEvent({
@@ -128,7 +131,7 @@ async function 检查解析与去重(input) {
       mentions: [{ key: '@_user_1', name: '张三', id: { open_id: 'ou_other' } }],
     }),
   });
-  if (!guestText.accepted || guestText.scopeKey !== `feishu:oc_g1:${GUEST_OID}` || !guestText.text.includes('@张三')) {
+  if (!guestText.accepted || guestText.scopeKey !== 'feishu:group:oc_g1' || !guestText.text.includes('@张三')) {
     errors.push(`[feishu 群聊@/访客隔离失败] ${JSON.stringify(guestText)}`);
   }
   const denied = feishuParser.parseInboundEvent({
@@ -192,7 +195,9 @@ function createOfflineSdkState() {
         message: {
           get: async (/** @type {Record<string, unknown>} */ req) => {
             if (pathField(req.path, 'message_id') === 'om_parent_ok') {
-              return { data: { items: [{ msg_type: 'text', body: { content: '{"text":"引用原话"}' } }] } };
+              return {
+                data: { items: [{ chat_id: 'oc_p2p', msg_type: 'text', body: { content: '{"text":"引用原话"}' } }] },
+              };
             }
             throw new Error('parent not found');
           },
@@ -380,4 +385,6 @@ export async function 检查飞书渠道探针(input) {
   检查配置解析与脱敏({ errors: input.errors });
   await 检查解析与去重({ errors: input.errors });
   await 检查端到端与Web路由(input);
+  await feishuSecurityProbes.检查飞书安全加固探针({ errors: input.errors });
+  await feishuRuntimeProbes.检查飞书运行时加固探针({ errors: input.errors });
 }

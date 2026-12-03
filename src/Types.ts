@@ -378,7 +378,9 @@ export interface FeishuAppStatus {
   readonly botId: string;             /** 绑定的目标机器人 ID */
   readonly enabled: boolean;          /** 当前应用是否启用 */
   readonly connected: boolean;        /** 长连接是否在线 */
+  readonly sdkState?: string;         /** SDK 长连接实时生命周期状态 */
   readonly lastEventAt: number;       /** 最近一次收到飞书事件的毫秒时间戳 */
+  readonly lastCheckAt?: number;      /** 最近一次保活检查毫秒时间戳 */
   readonly processedCount: number;    /** 累计处理消息条数 */
   readonly reconnectCount: number;    /** 累计重连次数 */
   readonly lastError: string;         /** 最近一次脱敏后的连接错误摘要 */
