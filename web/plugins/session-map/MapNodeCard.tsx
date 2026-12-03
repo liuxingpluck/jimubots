@@ -140,6 +140,9 @@ function MapNodeCardInner(props: MapNodeCardProps): react.JSX.Element {
         height: `${String(props.item.height)}px`,
       }}
       data-session-id={node.id}
+      onPointerDown={(ev) => {
+        ev.stopPropagation();
+      }}
       onClick={(ev) => {
         ev.stopPropagation();
         props.onSelect({ sessionId: node.id });

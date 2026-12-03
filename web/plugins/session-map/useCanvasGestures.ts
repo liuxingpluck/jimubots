@@ -155,6 +155,11 @@ export function useCanvasGestures(input: {
   const handleViewportPointerDown = (ev: React.PointerEvent<HTMLDivElement>): void => {
     if (ev.button !== 0) return;
 
+    const rawTarget = ev.target;
+    if (rawTarget instanceof HTMLElement) {
+      if (rawTarget.closest('.jb-smap-card, .jb-smap-hud, .jb-smap-inspector') !== null) return;
+    }
+
     ev.currentTarget.setPointerCapture(ev.pointerId);
     panStateRef.current = {
       startClientX: ev.clientX,
