@@ -17,15 +17,16 @@ const MAX_CLIENT_LOG_BATCH = 100;
 const MAX_CLIENT_LOG_LINE_LENGTH = 500;
 
 /**
- * 构造精简前端所需的模块与能力开关矩阵（先露出 Bots 对话、设置、主题、刷新与交互式引导）。
+ * 构造精简前端所需的模块与能力开关矩阵（动态联动 workspaces 插件在线状态）。
  * 建议英文：buildWebCapabilities
+ * @param {{ readonly workspaceEnabled: boolean }} input 工作区插件在线状态。
  * @returns {Record<string, boolean>} 能力布尔开关映射表。
  */
-function 构造前端能力开关() {
+function 构造前端能力开关(input) {
   return {
     bots: true,
     tasks: false,
-    workspace: false,
+    workspace: input.workspaceEnabled,
     arch: false,
     settings: true,
     guide: true,
@@ -109,6 +110,11 @@ export function 注册系统与配置路由(deps) {
     const busLogFile = `logs/${traceFormat.生成日志文件名称(nowDate)}`;
     const webLogFile = `logs/${traceClientLog.生成前端日志名称(nowDate)}`;
     const safeDbName = path.basename(dbPath);
+    const workspaceEnabled = pluginNames.includes('workspaces');
+    const enabledNavs = ['bots'];
+    if (workspaceEnabled) {
+      enabledNavs.push('workspace');
+    }
 
     return {
       ok: true,
@@ -124,9 +130,8 @@ export function 注册系统与配置路由(deps) {
       busLogFile,
       webLogFile,
       plugins: pluginNames,
-      // 现阶段仅启用 Bots 对话与设置/主题/引导开关，隐藏尚未挂载的面板避免前端 404 红错。
-      enabledNavs: ['bots'],
-      capabilities: 构造前端能力开关(),
+      enabledNavs,
+      capabilities: 构造前端能力开关({ workspaceEnabled }),
     };
   });
 

@@ -7,11 +7,12 @@
 import * as recordUtils from '../../utils/RecordUtils.js';
 import * as sessionSchema from './Schema.js';
 
-/** sessions 表多 Bot 归属三列在线增量迁移规则。 */
+/** sessions 表多 Bot 归属与工作区列在线增量迁移规则。 */
 const SESSION_MULTI_BOT_COLUMNS = [
   { column: 'origin_bot_id', suffix: "TEXT NOT NULL DEFAULT ''" },
   { column: 'current_bot_id', suffix: "TEXT NOT NULL DEFAULT ''" },
   { column: 'handled_bot_ids', suffix: "TEXT NOT NULL DEFAULT '[]'" },
+  { column: 'workspace_id', suffix: "TEXT NOT NULL DEFAULT ''" },
 ];
 
 /** 单次增量回填 legacy messages 的最大批大小。 */
@@ -53,6 +54,13 @@ export function 确保旧库多Bot结构(input) {
     fn: 'runSql',
     args: [{ sql: sessionSchema.SESSION_INDEXES_SQL[2] }],
     reason: '确保旧库 bot_messages 具备 (bot_id, created_at DESC, id DESC) 复合索引',
+  });
+  input.bus.callFn({
+    from: 'session-store',
+    plugin: 'store',
+    fn: 'runSql',
+    args: [{ sql: 'CREATE INDEX IF NOT EXISTS idx_sessions_workspace_id ON sessions (workspace_id, id DESC);' }],
+    reason: '确保 sessions 表具备 (workspace_id, id DESC) 查询索引',
   });
 }
 

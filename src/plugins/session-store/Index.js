@@ -427,7 +427,16 @@ export class SessionStore extends cordis.Service {
     const row = session.row;
     const botId = sessionSchema.读取扩展文本({ meta: row.meta, key: 'botId', fallback: 'default' });
     const botName = sessionSchema.读取扩展文本({ meta: row.meta, key: 'botName', fallback: botId });
-    const workspace = sessionSchema.读取扩展文本({ meta: row.meta, key: 'workspace', fallback: 'default' });
+    const workspaceId = sessionSchema.读取扩展文本({
+      meta: row.meta,
+      key: 'workspaceId',
+      fallback: sessionSchema.读取扩展文本({ meta: row.meta, key: 'workspace', fallback: '' }),
+    });
+    let workspaceFallback = 'default';
+    if (workspaceId.length > 0) {
+      workspaceFallback = workspaceId;
+    }
+    const workspace = sessionSchema.读取扩展文本({ meta: row.meta, key: 'workspace', fallback: workspaceFallback });
     const channel = sessionSchema.读取扩展文本({ meta: row.meta, key: 'channel', fallback: 'app' });
     const originBotId = row.originBotId;
     const currentBotId = row.currentBotId;
@@ -444,6 +453,7 @@ export class SessionStore extends cordis.Service {
         currentBotId,
         handledBotIds,
         workspace,
+        workspaceId,
         kind: row.kind,
         channel,
         model: row.model,
@@ -463,6 +473,7 @@ export class SessionStore extends cordis.Service {
           currentBotId,
           handledBotIds,
           workspace,
+          workspaceId,
           model: row.model,
           state: row.state,
           steps: row.steps,

@@ -16,6 +16,7 @@ import * as sessionMapRoute from './SessionMapRoute.js';
 import * as sessionRoutes from './SessionRoutes.js';
 import * as sseHubMod from './SseHub.js';
 import * as staticServe from './StaticServe.js';
+import * as workspaceRoutes from './WorkspaceRoutes.js';
 
 /** 默认绑定主机地址。 */
 const DEFAULT_HTTP_HOST = '127.0.0.1';
@@ -136,6 +137,10 @@ export class WebApiChannel extends cordis.Service {
       bus: this.bus,
     });
     sessionMapRoute.注册会话地图路由({
+      app: this.app,
+      bus: this.bus,
+    });
+    workspaceRoutes.注册工作区路由({
       app: this.app,
       bus: this.bus,
     });

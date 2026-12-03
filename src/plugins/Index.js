@@ -10,6 +10,7 @@ import * as eventTraceMod from './event-trace/Index.js';
 import * as modelRunnerMod from './model-runner/Index.js';
 import * as sessionStoreMod from './session-store/Index.js';
 import * as storeMod from './store/Index.js';
+import * as workspacesMod from './workspaces/Index.js';
 
 export * from './bots/Index.js';
 export * from './ch_feishu/Index.js';
@@ -18,6 +19,7 @@ export * from './event-trace/Index.js';
 export * from './model-runner/Index.js';
 export * from './session-store/Index.js';
 export * from './store/Index.js';
+export * from './workspaces/Index.js';
 
 /**
  * 装配内置插件：按依赖顺序统一挂载内置插件（Store / SessionStore / EventTrace / ModelRunner / Bots / ch_web_api / ch_feishu）及扩展插件。
@@ -72,6 +74,15 @@ export async function mountBuiltinPlugins(params) {
     manifest: botsMod.Bots.manifest,
     reason: '初始化：挂载机器人提示词注入、运行中会话感知与连发合并插件',
   });
+
+  if (options.enableStore !== false) {
+    await bus.mount({
+      plugin: workspacesMod.Workspaces,
+      config: { bus },
+      manifest: workspacesMod.Workspaces.manifest,
+      reason: '初始化：挂载多工作区登记、安全文件清单与树形会话分支插件',
+    });
+  }
 
   if (options.webApi !== undefined && options.webApi.enabled === true) {
     await bus.mount({

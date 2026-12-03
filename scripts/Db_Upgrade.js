@@ -31,6 +31,7 @@ const BUILTIN_UPGRADE_TABLES = [
   'sessions',
   'messages',
   'bot_messages',
+  'workspaces',
   'web_preferences',
   'feishu_dedupe',
 ];
@@ -68,6 +69,11 @@ const TABLE_SPECIFIC_COLUMN_RULES = {
       alterSqlSuffix: "TEXT NOT NULL DEFAULT '[]'",
       label: '多 Bot 历史处理轨迹 JSON 列',
     },
+    {
+      column: 'workspace_id',
+      alterSqlSuffix: "TEXT NOT NULL DEFAULT ''",
+      label: '工作区关联标识列',
+    },
   ],
 };
 
@@ -76,6 +82,13 @@ const TABLE_SPECIFIC_COLUMN_RULES = {
  * @type {Readonly<Record<string, readonly { readonly indexName: string, readonly sql: string, readonly label: string }[]>>}
  */
 const TABLE_INDEX_RULES = {
+  sessions: [
+    {
+      indexName: 'idx_sessions_workspace_id',
+      sql: 'CREATE INDEX IF NOT EXISTS idx_sessions_workspace_id ON sessions (workspace_id, id DESC);',
+      label: '会话按工作区标识倒序索引',
+    },
+  ],
   bot_messages: [
     {
       indexName: 'idx_bot_messages_bot_created',

@@ -144,6 +144,12 @@ body,
     gap: 8px;
     flex: 0 0 auto;
   }
+
+  &__nav {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 6px;
+  }
 }
 
 .jb-status-dot {

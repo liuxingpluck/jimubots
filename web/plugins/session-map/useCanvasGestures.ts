@@ -35,6 +35,7 @@ export function useCanvasGestures(input: {
   readonly selectedBotId: string;
   readonly selectedNodeId: string;
   readonly viewport: mapTypes.MapViewport;
+  readonly getCurrentScale?: () => number;
   readonly setViewport: (args: { readonly viewport: mapTypes.MapViewport }) => void;
   readonly zoomAtPoint: (args: {
     readonly nextScale: number;
@@ -79,11 +80,18 @@ export function useCanvasGestures(input: {
     selectedBotId,
     selectedNodeId,
     viewport,
+    getCurrentScale,
     setViewport,
     zoomAtPoint,
     selectNode,
     setNodeManualPosition,
   } = input;
+
+  const readLatestScale = react.useCallback((): number => {
+    if (getCurrentScale !== undefined) return getCurrentScale();
+
+    return mapStoreMod.useMapStore.getState().viewport.scale;
+  }, [getCurrentScale]);
 
   react.useEffect(() => {
     const el = viewportRef.current;
@@ -107,7 +115,7 @@ export function useCanvasGestures(input: {
       if (ev.deltaY < 0) {
         factor = 1.12;
       }
-      const curScale = mapStoreMod.useMapStore.getState().viewport.scale;
+      const curScale = readLatestScale();
       zoomAtPoint({
         nextScale: curScale * factor,
         anchorX: ev.clientX - rect.left,
@@ -116,14 +124,14 @@ export function useCanvasGestures(input: {
     };
     el.addEventListener('wheel', handleWheel, { passive: false });
     return () => el.removeEventListener('wheel', handleWheel);
-  }, [zoomAtPoint]);
+  }, [zoomAtPoint, readLatestScale]);
 
   react.useEffect(() => {
     const handleWinMove = (ev: PointerEvent): void => {
       const drag = cardDragRef.current;
       if (drag === null) return;
 
-      const curScale = mapStoreMod.useMapStore.getState().viewport.scale;
+      const curScale = readLatestScale();
       const nextPos = {
         x: Math.round(drag.startPos.x + (ev.clientX - drag.startClientX) / curScale),
         y: Math.round(drag.startPos.y + (ev.clientY - drag.startClientY) / curScale),
@@ -150,7 +158,7 @@ export function useCanvasGestures(input: {
       window.removeEventListener('pointerup', handleWinUp);
       window.removeEventListener('pointercancel', handleWinUp);
     };
-  }, [selectedBotId, setNodeManualPosition]);
+  }, [selectedBotId, setNodeManualPosition, readLatestScale]);
 
   const handleViewportPointerDown = (ev: React.PointerEvent<HTMLDivElement>): void => {
     if (ev.button !== 0) return;

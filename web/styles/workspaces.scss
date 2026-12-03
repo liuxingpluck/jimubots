@@ -1,0 +1,211 @@
+/**
+ * 积木 AI 「工作区」导航页、侧栏条目、文件抽屉与任意节点分叉控件样式（纯语义 Sass）：
+ * 完整适配 dark-tech（默认）与 light 双主题令牌，零 Tailwind。
+ */
+@use './tokens.scss' as tokens;
+
+.jb-ws-item {
+  &__avatar {
+    background: var(--jb-cyan-soft);
+    color: var(--jb-cyan);
+  }
+
+  &__badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: 0 0 auto;
+  }
+
+  &__sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+}
+
+.jb-ws-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-elevated);
+  color: var(--jb-text-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+
+  &--run {
+    border-color: var(--jb-cyan-border);
+    background: var(--jb-cyan-soft);
+    color: var(--jb-cyan);
+    font-weight: 600;
+  }
+}
+
+.jb-ws-context-bar {
+  &__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex: 0 0 auto;
+  }
+}
+
+.jb-ws-fork-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+
+  &__bot {
+    flex: 1 1 140px;
+    min-width: 120px;
+  }
+}
+
+.jb-ws-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 6px;
+}
+
+.jb-ws-modal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.jb-ws-modal-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--jb-text-secondary);
+}
+
+.jb-ws-files {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+
+  &__head {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  &__nav {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 7px 10px;
+    border-radius: 9px;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-bg-elevated);
+  }
+
+  &__crumbs {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  &__crumb-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  &__sep {
+    color: var(--jb-text-muted);
+    font-size: 12px;
+  }
+
+  &__crumb {
+    padding: 2px 6px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--jb-text-secondary);
+    font-family: tokens.$jb-mono-font;
+    font-size: 12px;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--jb-bg-surface-hover);
+      color: var(--jb-text-primary);
+    }
+  }
+
+  &__list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+}
+
+.jb-ws-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--jb-border);
+  background: var(--jb-bg-surface);
+  color: var(--jb-text-primary);
+  font: inherit;
+  text-align: left;
+
+  &--dir {
+    cursor: pointer;
+    transition: border-color 0.14s ease, background 0.14s ease;
+
+    &:hover {
+      background: var(--jb-bg-surface-hover);
+      border-color: var(--jb-cyan-border);
+    }
+  }
+
+  &__main {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  &__dir-icon {
+    color: var(--jb-cyan);
+    font-size: 15px;
+    flex: 0 0 auto;
+  }
+
+  &__file-icon {
+    color: var(--jb-text-muted);
+    font-size: 14px;
+    flex: 0 0 auto;
+  }
+
+  &__name {
+    font-family: tokens.$jb-mono-font;
+    font-size: 12.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__meta {
+    font-family: tokens.$jb-mono-font;
+    font-size: 11px;
+    color: var(--jb-text-muted);
+    flex: 0 0 auto;
+  }
+}

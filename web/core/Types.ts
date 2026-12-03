@@ -2,12 +2,13 @@
  * 积木 AI 全新前端核心强类型定义：
  * 覆盖主题模式、服务健康探针、鉴权用户、机器人与会话消息流、三轨日志与 WebBus 插件总线契约。
  */
+export * from './WorkspaceTypes.ts';
 
 /** 界面主题模式枚举（暗黑科技风为默认首选，支持极简浅色切换）。 */
 export type ThemeMode = 'dark-tech' | 'light';
 
 /** 已挂载的前端业务插件标识联合类型。 */
-export type PluginId = 'bots-chat' | 'settings' | 'guide' | 'session-map';
+export type PluginId = 'bots-chat' | 'settings' | 'guide' | 'session-map' | 'workspaces';
 
 /** 会话生命周期运行状态（与后端 SessionState 严格对齐）。 */
 export type SessionState = 'idle' | 'running' | 'done' | 'stopped' | 'failed' | 'archived';
@@ -18,6 +19,7 @@ export type SessionLogViewMode = 'timeline' | 'matrix' | 'raw';
 /** 后端能力门控开关映射表。 */
 export interface ConsoleCapabilities {
   readonly bots: boolean;         /** 是否启用 Bots 对话视图 */
+  readonly workspace: boolean;    /** 是否启用工作区视图 */
   readonly settings: boolean;     /** 是否启用设置抽屉 */
   readonly guide: boolean;        /** 是否启用交互式引导 */
   readonly theme: boolean;        /** 是否启用主题一键切换 */
@@ -274,6 +276,7 @@ export interface WebBusEventMap {
   readonly 'ui/theme-changed': { readonly theme: ThemeMode };        /** 界面主题切换通知 */
   readonly 'ui/refresh-requested': { readonly tick: number };        /** 顶栏全局刷新触发通知 */
   readonly 'bot/selected': { readonly botId: string };               /** 选中机器人切换通知 */
+  readonly 'workspace/selected': { readonly workspaceId: string };   /** 选中工作区切换通知 */
   readonly 'session/completed': { readonly sessionId: string };      /** 对话回合结束通知 */
   readonly 'guide/completed': { readonly stepId: string };           /** 引导步骤完成通知 */
 }

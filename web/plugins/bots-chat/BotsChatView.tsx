@@ -7,7 +7,6 @@ import * as antd from 'antd';
 import * as react from 'react';
 import * as botSidebar from './BotSidebar.tsx';
 import * as chatPane from './ChatPane.tsx';
-import * as sessionLogDrawer from './SessionLogDrawer.tsx';
 
 /** 对话视图组件属性。 */
 export interface BotsChatViewProps {
@@ -39,7 +38,6 @@ export function BotsChatView(props: BotsChatViewProps): react.JSX.Element {
       </antd.Drawer>
 
       <chatPane.ChatPane />
-      <sessionLogDrawer.SessionLogDrawer />
     </div>
   );
 }

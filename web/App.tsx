@@ -11,18 +11,48 @@ import * as apiClient from './core/ApiClient.ts';
 import * as webBusMod from './core/WebBus.ts';
 import * as botsChatView from './plugins/bots-chat/BotsChatView.tsx';
 import * as botsChatPlugin from './plugins/bots-chat/Index.ts';
+import * as sessionLogDrawer from './plugins/bots-chat/SessionLogDrawer.tsx';
 import * as guidePlugin from './plugins/guide/Index.ts';
 import * as guideModal from './plugins/guide/InteractiveGuideModal.tsx';
 import * as sessionMapPlugin from './plugins/session-map/Index.ts';
 import * as settingsPlugin from './plugins/settings/Index.ts';
 import * as settingsDrawer from './plugins/settings/SettingsDrawer.tsx';
+import * as workspacesPlugin from './plugins/workspaces/Index.ts';
+import * as workspacesView from './plugins/workspaces/WorkspacesView.tsx';
 import * as botStoreMod from './stores/BotStore.ts';
 import * as chatStoreMod from './stores/ChatStore.ts';
 import * as uiPrefsHelper from './stores/UiPrefsHelper.ts';
 import * as uiStoreMod from './stores/UiStore.ts';
+import * as workspaceStoreMod from './stores/WorkspaceStore.ts';
 
 /** 后端健康态静默轮询周期（15 秒）。 */
 const HEALTH_POLL_MS = 15_000;
+
+/**
+ * 鉴权通过后并行拉取服务健康摘要、模型/工具目录、机器人连续流与工作区列表。
+ * @returns 初始化完成承诺。
+ */
+async function loadInitialAppData(): Promise<void> {
+  const botStore = botStoreMod.useBotStore.getState();
+  await Promise.all([
+    botStore.loadHealth({ silent: true }),
+    botStore.loadModels({ silent: true }),
+    botStore.loadTools({ silent: true }),
+  ]);
+  const latestHealth = botStoreMod.useBotStore.getState().health;
+  const workspaceEnabled =
+    latestHealth !== undefined
+    && (latestHealth.enabledNavs.includes('workspace') || latestHealth.capabilities.workspace);
+  let wsPromise: Promise<string> = Promise.resolve('');
+  if (workspaceEnabled) {
+    wsPromise = workspaceStoreMod.useWorkspaceStore.getState().loadWorkspaces({ silent: true });
+  }
+  const activeBotId = await botStore.loadBots({ silent: true });
+  await wsPromise;
+  if (activeBotId.length > 0) {
+    await chatStoreMod.useChatStore.getState().loadBotMessages({ botId: activeBotId, silent: true });
+  }
+}
 
 /**
  * 主界面顶栏与业务插件承载容器。
@@ -34,8 +64,10 @@ function AppShell(): react.JSX.Element {
   const [authSubmitting, setAuthSubmitting] = react.useState<boolean>(false);
 
   const theme = uiStoreMod.useUiStore((state) => state.theme);
+  const activeNav = uiStoreMod.useUiStore((state) => state.activeNav);
   const authState = uiStoreMod.useUiStore((state) => state.authState);
   const guideCompleted = uiStoreMod.useUiStore((state) => state.guideCompleted);
+  const setActiveNav = uiStoreMod.useUiStore((state) => state.setActiveNav);
   const toggleTheme = uiStoreMod.useUiStore((state) => state.toggleTheme);
   const triggerGlobalRefresh = uiStoreMod.useUiStore((state) => state.triggerGlobalRefresh);
 
@@ -46,6 +78,7 @@ function AppShell(): react.JSX.Element {
     const cleanups: Array<() => void> = [];
     cleanups.push(botsChatPlugin.registerBotsChatPlugin({ bus: webBusMod.webBus }));
     cleanups.push(sessionMapPlugin.registerSessionMapPlugin({ bus: webBusMod.webBus }));
+    cleanups.push(workspacesPlugin.registerWorkspacesPlugin({ bus: webBusMod.webBus }));
     cleanups.push(settingsPlugin.registerSettingsPlugin({ bus: webBusMod.webBus }));
     cleanups.push(guidePlugin.registerGuidePlugin({ bus: webBusMod.webBus }));
 
@@ -61,16 +94,7 @@ function AppShell(): react.JSX.Element {
       const verified = await uiStore.checkAuthAndLoadPrefs();
       if (!verified) return;
 
-      const botStore = botStoreMod.useBotStore.getState();
-      await Promise.all([
-        botStore.loadHealth({ silent: true }),
-        botStore.loadModels({ silent: true }),
-        botStore.loadTools({ silent: true }),
-      ]);
-      const activeBotId = await botStore.loadBots({ silent: true });
-      if (activeBotId.length > 0) {
-        await chatStoreMod.useChatStore.getState().loadBotMessages({ botId: activeBotId, silent: true });
-      }
+      await loadInitialAppData();
     };
     void bootstrap();
 
@@ -103,6 +127,13 @@ function AppShell(): react.JSX.Element {
     }
   }
 
+  const workspaceNavEnabled =
+    health !== undefined && (health.enabledNavs.includes('workspace') || health.capabilities.workspace);
+  let currentNav = activeNav;
+  if (!workspaceNavEnabled && currentNav === 'workspace') {
+    currentNav = 'bots';
+  }
+
   let themeBtnLabel = '浅色模式';
   let themeBtnIcon = <antdIcons.SunOutlined />;
   if (theme === 'light') {
@@ -123,16 +154,7 @@ function AppShell(): react.JSX.Element {
       apiClient.saveAuthToken({ token: clean });
       const ok = await uiStoreMod.useUiStore.getState().checkAuthAndLoadPrefs();
       if (ok) {
-        const botStore = botStoreMod.useBotStore.getState();
-        await Promise.all([
-          botStore.loadHealth({ silent: true }),
-          botStore.loadModels({ silent: true }),
-          botStore.loadTools({ silent: true }),
-        ]);
-        const botId = await botStore.loadBots({ silent: true });
-        if (botId.length > 0) {
-          await chatStoreMod.useChatStore.getState().loadBotMessages({ botId, silent: true });
-        }
+        await loadInitialAppData();
       }
     } finally {
       setAuthSubmitting(false);
@@ -148,7 +170,7 @@ function AppShell(): react.JSX.Element {
             size="small"
             className="jb-topbar__mobile-trigger"
             icon={<antdIcons.MenuOutlined />}
-            aria-label="打开机器人列表抽屉"
+            aria-label="打开导航抽屉"
             onClick={() => setMobileSidebarOpen(true)}
           />
           <div className="jb-topbar__brand">
@@ -162,6 +184,24 @@ function AppShell(): react.JSX.Element {
             <span className={healthDotClass} aria-hidden="true" />
             <span>{healthText}</span>
           </span>
+          {workspaceNavEnabled && (
+            <nav className="jb-topbar__nav" aria-label="主功能导航">
+              <antd.Segmented
+                size="small"
+                value={currentNav}
+                options={[
+                  { label: '机器人', value: 'bots', icon: <antdIcons.RobotOutlined /> },
+                  { label: '工作区', value: 'workspace', icon: <antdIcons.FolderOpenOutlined /> },
+                ]}
+                onChange={(val) => {
+                  if (val === 'bots' || val === 'workspace') {
+                    setActiveNav({ nav: val });
+                    setMobileSidebarOpen(false);
+                  }
+                }}
+              />
+            </nav>
+          )}
         </div>
 
         <div className="jb-topbar__actions">
@@ -225,11 +265,21 @@ function AppShell(): react.JSX.Element {
         </div>
       </header>
 
-      <botsChatView.BotsChatView
-        mobileSidebarOpen={mobileSidebarOpen}
-        onCloseMobileSidebar={() => setMobileSidebarOpen(false)}
-      />
+      {currentNav === 'bots' && (
+        <botsChatView.BotsChatView
+          mobileSidebarOpen={mobileSidebarOpen}
+          onCloseMobileSidebar={() => setMobileSidebarOpen(false)}
+        />
+      )}
 
+      {currentNav === 'workspace' && (
+        <workspacesView.WorkspacesView
+          mobileSidebarOpen={mobileSidebarOpen}
+          onCloseMobileSidebar={() => setMobileSidebarOpen(false)}
+        />
+      )}
+
+      <sessionLogDrawer.SessionLogDrawer />
       <settingsDrawer.SettingsDrawer />
       <guideModal.InteractiveGuideModal />
 

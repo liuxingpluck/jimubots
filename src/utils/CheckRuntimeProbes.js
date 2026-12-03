@@ -381,11 +381,11 @@ async function 检查HTTP渠道接口(input) {
   const healthJson = recordUtils.toPlainObject(parsedHealth);
   const navs = healthJson.enabledNavs;
   const caps = recordUtils.toPlainObject(healthJson.capabilities);
-  if (!Array.isArray(navs) || navs.length !== 1 || navs[0] !== 'bots') {
-    errors.push(`[能力门控失败] enabledNavs 预期为 ['bots']，实际：${JSON.stringify(navs)}`);
+  if (!Array.isArray(navs) || !navs.includes('bots') || !navs.includes('workspace')) {
+    errors.push(`[能力门控失败] enabledNavs 预期包含 'bots' 与 'workspace'，实际：${JSON.stringify(navs)}`);
   }
-  if (caps.tasks !== false || caps.workspace !== false || caps.arch !== false) {
-    errors.push('[能力门控失败] tasks / workspace / arch 未设为 false');
+  if (caps.tasks !== false || caps.workspace !== true || caps.arch !== false) {
+    errors.push('[能力门控失败] tasks / arch 应为 false 且 workspace 应为 true');
   }
   if (caps.settings !== true || caps.guide !== true || caps.theme !== true) {
     errors.push('[能力门控失败] settings / guide / theme 应保持 true');

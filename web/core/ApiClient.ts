@@ -5,11 +5,17 @@
 import type * as mapTypes from '../plugins/session-map/MapTypes.ts';
 import * as httpBase from './HttpBase.ts';
 import type * as types from './Types.ts';
+import * as workspaceApi from './WorkspaceApi.ts';
 
 export const getSavedAuthToken = httpBase.getSavedAuthToken;
 export const saveAuthToken = httpBase.saveAuthToken;
 export const onUnauthorized = httpBase.onUnauthorized;
 export const WebApiError = httpBase.WebApiError;
+export const fetchWorkspaces = workspaceApi.fetchWorkspaces;
+export const createWorkspace = workspaceApi.createWorkspace;
+export const fetchWorkspaceFiles = workspaceApi.fetchWorkspaceFiles;
+export const fetchWorkspaceSessionMap = workspaceApi.fetchWorkspaceSessionMap;
+export const startOrForkWorkspaceSession = workspaceApi.startOrForkWorkspaceSession;
 
 /**
  * 规整可选静默布尔开关。

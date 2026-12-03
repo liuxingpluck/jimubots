@@ -8,6 +8,7 @@ import * as react from 'react';
 import * as apiClient from '../../core/ApiClient.ts';
 import type * as types from '../../core/Types.ts';
 import * as chatStoreMod from '../../stores/ChatStore.ts';
+import * as workspaceStoreMod from '../../stores/WorkspaceStore.ts';
 import * as traceMatrixView from './TraceMatrixView.tsx';
 import * as stepCards from './TraceStepCards.tsx';
 import * as traceParser from './TraceTimelineParser.ts';
@@ -70,11 +71,26 @@ export function SessionLogDrawer(): react.JSX.Element {
   const setLogViewMode = chatStoreMod.useChatStore((state) => state.setLogViewMode);
   const refreshSessionLog = chatStoreMod.useChatStore((state) => state.refreshSessionLog);
   const closeSessionLog = chatStoreMod.useChatStore((state) => state.closeSessionLog);
+  const workspaceMapSnapshot = workspaceStoreMod.useWorkspaceStore((state) => state.mapSnapshot);
 
-  const isTargetRunning = sessionId.length > 0 && runningTurns[sessionId] !== undefined;
+  const wsMatchedNode = react.useMemo(() => {
+    if (sessionId.length === 0 || workspaceMapSnapshot === undefined) return undefined;
+
+    return workspaceMapSnapshot.nodes.find((item) => item.id === sessionId);
+  }, [sessionId, workspaceMapSnapshot]);
+
+  const isTargetRunning =
+    sessionId.length > 0
+    && (runningTurns[sessionId] !== undefined || (wsMatchedNode !== undefined && wsMatchedNode.state === 'running'));
   const sessionModel = react.useMemo(() => {
-    return resolveSessionModel({ sessionId, timelineEntries, runningTurns });
-  }, [sessionId, timelineEntries, runningTurns]);
+    const fromChat = resolveSessionModel({ sessionId, timelineEntries, runningTurns });
+    if (fromChat.length > 0) return fromChat;
+
+    if (wsMatchedNode !== undefined && wsMatchedNode.model.trim().length > 0) {
+      return wsMatchedNode.model.trim();
+    }
+    return '';
+  }, [sessionId, timelineEntries, runningTurns, wsMatchedNode]);
   const traceNodes = react.useMemo(() => traceParser.parseTraceTimeline({ lines: logLines }), [logLines]);
 
   react.useEffect(() => {

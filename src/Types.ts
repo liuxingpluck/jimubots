@@ -18,8 +18,10 @@ import type {
   ToolOutcome,
   CreateSessionOptions,
 } from './SessionTypes.ts';
+import type { WorkspacesApi } from './WorkspaceTypes.ts';
 
 export * from './SessionTypes.ts';
+export * from './WorkspaceTypes.ts';
 
 /** 暴露给模型声明的工具元数据摘要与入参结构。 */
 export interface ToolSummary {
@@ -304,6 +306,7 @@ export interface StoredSessionSummary {
   readonly currentBotId: string;                /** 当前正在处理的机器人 ID */
   readonly handledBotIds: readonly string[];    /** 历史已处理过的机器人 ID 列表 */
   readonly workspace: string;                   /** 绑定工作区名 */
+  readonly workspaceId?: string;                /** 关联工作区编号（兼容老库回退读取） */
   readonly kind: string;                        /** 会话类型 */
   readonly channel: string;                     /** 来源渠道标识 */
   readonly model: string;                       /** 模型标识 */
@@ -495,6 +498,7 @@ export interface BusServiceMap {
   readonly model: ModelRunnerApi;            /** 模型运行服务 */
   readonly trace: EventTraceApi;             /** 可选事件追踪服务 */
   readonly bots: BotsApi;                    /** 机器人提示词与连发合并服务 */
+  readonly workspaces: WorkspacesApi;        /** 多工作区登记、文件清单与树形会话服务 */
   readonly webApi: WebApiApi;                /** HTTP 渠道与前端托管服务 */
   readonly feishu: FeishuApi;                /** 飞书多应用长连接渠道服务 */
 }
@@ -571,6 +575,7 @@ declare module 'cordis' {
     model: ModelRunnerApi;            /** 模型运行服务实例 */
     trace: EventTraceApi;             /** 可选事件追踪旁听服务实例 */
     bots: BotsApi;                    /** 机器人服务实例 */
+    workspaces: WorkspacesApi;        /** 多工作区服务实例 */
     webApi: WebApiApi;                /** HTTP 渠道服务实例 */
     feishu: FeishuApi;                /** 飞书渠道服务实例 */
   }

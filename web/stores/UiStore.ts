@@ -12,6 +12,7 @@ import * as prefsHelper from './UiPrefsHelper.ts';
 /** 全局界面状态字段与动作契约。 */
 export interface UiStoreState {
   readonly theme: types.ThemeMode;                                       /** 当前激活主题（默认 dark-tech） */
+  readonly activeNav: types.WebNavId;                                    /** 当前主导航页签（机器人 / 工作区） */
   readonly activePluginId: types.PluginId;                               /** 当前主展示插件 ID */
   readonly settingsOpen: boolean;                                        /** 设置抽屉是否展开 */
   readonly guideOpen: boolean;                                           /** 交互式引导弹窗是否打开 */
@@ -25,6 +26,7 @@ export interface UiStoreState {
   readonly loadingSettings: boolean;                                     /** 是否正在拉取设置快照 */
   readonly reloadingSettings: boolean;                                   /** 是否正在重载磁盘配置 */
   readonly initThemeFromCache: () => void;                               /** 从本地缓存恢复主题防止闪烁 */
+  readonly setActiveNav: (input: { readonly nav: types.WebNavId }) => void; /** 切换主导航页签 */
   readonly setTheme: (input: { readonly theme: types.ThemeMode }) => void; /** 切换并持久化主题 */
   readonly toggleTheme: () => void;                                      /** 一键切换暗黑科技风与浅色 */
   readonly setSettingsOpen: (input: { readonly open: boolean }) => void; /** 开关设置抽屉 */
@@ -60,6 +62,7 @@ export const useUiStore = zustand.create<UiStoreState>(
 
       return {
         theme: 'dark-tech',
+        activeNav: 'bots',
         activePluginId: 'bots-chat',
         settingsOpen: false,
         guideOpen: false,
@@ -78,6 +81,21 @@ export const useUiStore = zustand.create<UiStoreState>(
           const resolved = prefsHelper.readCachedThemeMode();
           prefsHelper.applyThemeToDom({ theme: resolved });
           commit({ action: 'initThemeFromCache', reason: '初始化：应用本地缓存主题', patch: { theme: resolved } });
+        },
+
+        /** 在「机器人」与「工作区」主导航页签之间切换。 */
+        setActiveNav(input): void {
+          if (get().activeNav === input.nav) return;
+
+          let nextPlugin: types.PluginId = 'bots-chat';
+          if (input.nav === 'workspace') {
+            nextPlugin = 'workspaces';
+          }
+          commit({
+            action: 'setActiveNav',
+            reason: `切换主导航页签为 ${input.nav}`,
+            patch: { activeNav: input.nav, activePluginId: nextPlugin },
+          });
         },
 
         /** 切换当前界面主题，同步 DOM 属性、WebBus 通知与后端偏好库。 */

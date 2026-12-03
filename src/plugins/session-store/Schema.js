@@ -17,6 +17,7 @@ export const sessionsTable = sqliteCore.sqliteTable('sessions', {
   currentBotId: sqliteCore.text('current_bot_id').notNull().default(''),    /** 当前处理机器人 ID */
   handledBotIds: sqliteCore.text('handled_bot_ids').notNull().default('[]'), /** 历史处理机器人 ID JSON 数组 */
   workspace: sqliteCore.text('workspace').notNull(),              /** 绑定的工作区名称 */
+  workspaceId: sqliteCore.text('workspace_id').notNull().default(''),        /** 关联工作区编号 */
   kind: sqliteCore.text('kind').notNull(),                        /** 会话类型（front / work） */
   channel: sqliteCore.text('channel').notNull(),                  /** 会话来源渠道（cli / http / feishu） */
   model: sqliteCore.text('model').notNull(),                      /** 使用的模型标识（provider/model） */
@@ -66,6 +67,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   current_bot_id  TEXT    NOT NULL DEFAULT '',            -- 当前正在处理本会话的机器人 ID
   handled_bot_ids TEXT    NOT NULL DEFAULT '[]',          -- 历史处理过的机器人 ID 数组 JSON（去重保序）
   workspace       TEXT    NOT NULL,                       -- 关联工作区名称
+  workspace_id    TEXT    NOT NULL DEFAULT '',            -- 关联工作区编号（兼容老库 meta_json.workspace）
   kind            TEXT    NOT NULL,                       -- 会话类型（front / work）
   channel         TEXT    NOT NULL,                       -- 来源渠道标识（http / cli / feishu）
   model           TEXT    NOT NULL,                       -- 当前会话绑定的模型标识
@@ -235,6 +237,20 @@ export function buildSessionSummary(dbRow) {
     ensureIds: [originBotId, currentBotId, dbRow.botId],
   });
 
+  let workspaceId = '';
+  if (typeof dbRow.workspaceId === 'string' && dbRow.workspaceId.trim().length > 0) {
+    workspaceId = dbRow.workspaceId.trim();
+  }
+  if (workspaceId.length === 0) {
+    workspaceId = 读取扩展文本({ meta: parsedMeta, key: 'workspaceId', fallback: '' });
+  }
+  if (workspaceId.length === 0) {
+    workspaceId = 读取扩展文本({ meta: parsedMeta, key: 'workspace', fallback: '' });
+  }
+  if (workspaceId.length === 0 && typeof dbRow.workspace === 'string' && dbRow.workspace.trim().length > 0) {
+    workspaceId = dbRow.workspace.trim();
+  }
+
   return {
     id: dbRow.id,                  /** 20 位会话唯一 ID */
     botId: dbRow.botId,            /** 机器人 ID */
@@ -243,6 +259,7 @@ export function buildSessionSummary(dbRow) {
     currentBotId,                  /** 当前处理机器人 ID */
     handledBotIds,                 /** 历史处理机器人 ID 列表 */
     workspace: dbRow.workspace,    /** 绑定工作区 */
+    workspaceId,                   /** 关联工作区编号 */
     kind: dbRow.kind,              /** 会话类型 */
     channel: dbRow.channel,        /** 来源渠道 */
     model: dbRow.model,            /** 模型标识 */
