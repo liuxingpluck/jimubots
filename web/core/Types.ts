@@ -105,13 +105,17 @@ export interface SessionDetail extends SessionSummary {
 
 /** POST /api/message/async 异步受理响应载荷。 */
 export interface SendMessageAsyncResult {
-  readonly ok: boolean;            /** 异步受理是否成功 */
-  readonly accepted: boolean;      /** 已进入后台执行标志 */
-  readonly sessionId: string;      /** 所属 20 位会话编号 */
-  readonly botId: string;          /** 实际受理机器人 ID */
-  readonly botName: string;        /** 实际受理机器人名称 */
-  readonly status: SessionState;   /** 初始执行状态 */
-  readonly messageId: string;      /** 服务端分配的消息编号 */
+  readonly ok: boolean;                      /** 异步受理是否成功 */
+  readonly accepted: boolean;                /** 已进入后台执行标志 */
+  readonly merged?: boolean;                 /** 是否已并入同批次尾条会话（非尾条回执） */
+  readonly mergedInto?: string;              /** 合并目标 20 位会话编号 */
+  readonly mergedCount?: number;             /** 同批次合并消息总数 */
+  readonly mergedIndex?: number;             /** 当前消息在合并批次中的序号 */
+  readonly sessionId: string;                /** 所属 20 位会话编号 */
+  readonly botId: string;                    /** 实际受理机器人 ID */
+  readonly botName: string;                  /** 实际受理机器人名称 */
+  readonly status: SessionState | 'merged';  /** 初始执行状态或已并入状态 */
+  readonly messageId?: string;               /** 服务端分配的消息编号 */
 }
 
 /** POST /api/sessions/:id/stop 停止会话响应载荷。 */

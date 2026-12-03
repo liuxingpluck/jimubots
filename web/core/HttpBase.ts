@@ -7,6 +7,9 @@ import * as logger from './Logger.ts';
 /** localStorage 存储远端 Bearer 访问令牌的键名。 */
 const TOKEN_STORAGE_KEY = 'jimubots.web.token';
 
+/** 普通 JSON HTTP 请求超时上限（毫秒），避免连接池排队或挂死拖垮整页。 */
+const REQUEST_TIMEOUT_MS = 30_000;
+
 /** 全局 401 未鉴权回调订阅列表。 */
 const unauthorizedListeners = new Set<() => void>();
 
@@ -37,6 +40,15 @@ export function getSavedAuthToken(): string {
     if (queryToken !== null && queryToken.trim().length > 0) {
       const cleaned = queryToken.trim();
       window.localStorage.setItem(TOKEN_STORAGE_KEY, cleaned);
+      try {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('token');
+        if (window.history !== undefined && typeof window.history.replaceState === 'function') {
+          window.history.replaceState(null, '', cleanUrl.toString());
+        }
+      } catch {
+        return cleaned;
+      }
       return cleaned;
     }
 
@@ -121,44 +133,68 @@ export async function requestJson<T>(input: {
   }
   const hasJsonBody = input.body !== undefined;
   const headers = buildRequestHeaders({ hasJsonBody });
-  const init: RequestInit = { method, headers };
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => {
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+  const init: RequestInit = { method, headers, signal: controller.signal };
   if (hasJsonBody) {
     init.body = JSON.stringify(input.body);
   }
 
   const startedAt = performance.now();
-  const response = await fetch(input.path, init);
-  const elapsedMs = Math.round(performance.now() - startedAt);
+  try {
+    const response = await fetch(input.path, init);
+    const elapsedMs = Math.round(performance.now() - startedAt);
 
-  if (!response.ok) {
-    let errText = `请求失败（HTTP ${String(response.status)}）`;
-    const parsedErr = (await response.json().catch(() => ({}))) as { readonly error?: string };
-    if (typeof parsedErr.error === 'string' && parsedErr.error.trim().length > 0) {
-      errText = parsedErr.error.trim();
-    }
-    if (response.status === 401 && input.suppressAuthEvent !== true) {
-      for (const listener of unauthorizedListeners) {
-        listener();
+    if (!response.ok) {
+      let errText = `请求失败（HTTP ${String(response.status)}）`;
+      const parsedErr = (await response.json().catch(() => ({}))) as { readonly error?: string };
+      if (typeof parsedErr.error === 'string' && parsedErr.error.trim().length > 0) {
+        errText = parsedErr.error.trim();
       }
+      if (response.status === 401 && input.suppressAuthEvent !== true) {
+        for (const listener of unauthorizedListeners) {
+          listener();
+        }
+      }
+      logger.logLine({
+        tag: 'ERROR',
+        from: 'ApiClient',
+        target: `${method} ${input.path}`,
+        reason: input.reason,
+        detail: `status=${String(response.status)} ${errText}`,
+      });
+      throw new WebApiError({ statusCode: response.status, message: errText });
     }
-    logger.logLine({
-      tag: 'ERROR',
-      from: 'ApiClient',
-      target: `${method} ${input.path}`,
-      reason: input.reason,
-      detail: `status=${String(response.status)} ${errText}`,
-    });
-    throw new WebApiError({ statusCode: response.status, message: errText });
-  }
 
-  if (input.silent !== true) {
-    logger.logLine({
-      tag: 'HTTP',
-      from: 'ApiClient',
-      target: `${method} ${input.path}`,
-      reason: input.reason,
-      detail: `${String(response.status)} (${String(elapsedMs)}ms)`,
-    });
+    if (input.silent !== true) {
+      logger.logLine({
+        tag: 'HTTP',
+        from: 'ApiClient',
+        target: `${method} ${input.path}`,
+        reason: input.reason,
+        detail: `${String(response.status)} (${String(elapsedMs)}ms)`,
+      });
+    }
+    return (await response.json()) as T;
+  } catch (err: unknown) {
+    if (err instanceof WebApiError) {
+      throw err;
+    }
+    if (controller.signal.aborted) {
+      const timeoutMsg = `请求超时（>${String(Math.round(REQUEST_TIMEOUT_MS / 1000))}s）`;
+      logger.logLine({
+        tag: 'ERROR',
+        from: 'ApiClient',
+        target: `${method} ${input.path}`,
+        reason: input.reason,
+        detail: timeoutMsg,
+      });
+      throw new WebApiError({ statusCode: 408, message: timeoutMsg });
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timeoutId);
   }
-  return (await response.json()) as T;
 }

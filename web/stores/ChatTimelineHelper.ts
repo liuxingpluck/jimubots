@@ -137,6 +137,31 @@ export function bindSessionIdToEntries(input: {
 }
 
 /**
+ * 移除已并入批次的冗余运行占位并为用户气泡回填合并目标会话编号。
+ * @param input 当前流条目列表、用户条目 ID、运行条目 ID 与目标会话编号。
+ * @returns 处理后的新流条目列表。
+ */
+export function dropRunAndBindUser(input: {
+  readonly entries: readonly types.ChatStreamEntry[];
+  readonly userEntryId: string;
+  readonly runEntryId: string;
+  readonly sessionId: string;
+}): readonly types.ChatStreamEntry[] {
+  const out: types.ChatStreamEntry[] = [];
+  for (const item of input.entries) {
+    if (item.id === input.runEntryId) {
+      continue;
+    }
+    if (item.id === input.userEntryId) {
+      out.push({ ...item, sessionId: input.sessionId });
+      continue;
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+/**
  * 根据 SSE 进度帧实时刷新对应运行条目上的步数、预览文本与状态。
  * @param input 当前流条目列表、运行条目 ID 与最新 SSE 帧载荷。
  * @returns 更新后的流条目列表。
@@ -240,11 +265,8 @@ export function finalizeRunningEntryFromDetail(input: {
     }
     nextEntries.push(item);
   }
-  if (!replaced) {
-    for (const created of replacement) {
-      nextEntries.push(created);
-    }
-  }
+  if (!replaced) return input.entries;
+
   return nextEntries;
 }
 

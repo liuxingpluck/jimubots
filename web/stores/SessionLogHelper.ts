@@ -16,6 +16,9 @@ export interface LogDrawerPatch {
   readonly logError?: string;
 }
 
+/** 当前正在请求日志的会话编号集合（防止定时轮询叠加并发请求）。 */
+const inFlightLogIds = new Set<string>();
+
 /**
  * 向服务端拉取指定 20 位会话的切片执行日志并更新抽屉状态。
  * @param input 会话编号、可选静默标记及校验/补丁回调。
@@ -25,14 +28,22 @@ export async function loadSessionLogIntoDrawer(input: {
   readonly sessionId: string;
   readonly silent: boolean;
   readonly getCurrentTargetId: () => string;
+  readonly getCurrentLines: () => readonly string[];
   readonly patchState: (patch: LogDrawerPatch) => void;
 }): Promise<void> {
   const cleanId = input.sessionId.trim();
   if (cleanId.length === 0) return;
+  if (inFlightLogIds.has(cleanId)) return;
 
+  inFlightLogIds.add(cleanId);
   try {
     const res = await apiClient.fetchSessionLog({ sessionId: cleanId, silent: input.silent });
     if (input.getCurrentTargetId() !== cleanId) return;
+
+    const prevLines = input.getCurrentLines();
+    const sameLen = prevLines.length === res.lines.length;
+    const sameTail = prevLines[prevLines.length - 1] === res.lines[res.lines.length - 1];
+    if (input.silent && prevLines.length > 0 && sameLen && sameTail) return;
 
     storeMiddleware.runWithStateMeta({
       storeName: 'ChatStore',
@@ -59,5 +70,7 @@ export async function loadSessionLogIntoDrawer(input: {
           logError: timelineHelper.readErrorText({ err }),
         }),
     });
+  } finally {
+    inFlightLogIds.delete(cleanId);
   }
 }

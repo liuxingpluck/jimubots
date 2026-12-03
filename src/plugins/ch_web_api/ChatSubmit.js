@@ -110,14 +110,28 @@ export function 是否批次尾条(input) {
  * @returns {Record<string, unknown>} JSON 返回体。
  */
 export function 构造已并入回执(input) {
-  const sessionId = input.outcome.turn.session.row.id;
+  const session = input.outcome.turn.session;
+  const sessionId = session.row.id;
+  let botId = '';
+  const rawBotId = session.读取扩展数据('botId');
+  if (typeof rawBotId === 'string') {
+    botId = rawBotId;
+  }
+  let botName = '';
+  const rawBotName = session.读取扩展数据('botName');
+  if (typeof rawBotName === 'string') {
+    botName = rawBotName;
+  }
   return {
     ok: true,
+    accepted: true,
     merged: true,
     mergedInto: sessionId,
     mergedCount: input.outcome.count,
     mergedIndex: input.outcome.index,
     sessionId,
+    botId,
+    botName,
     state: 'merged',
     status: 'merged',
     reply: '',

@@ -103,8 +103,12 @@ export function subscribeSessionEvents(input: {
           if (parsed.eventName === 'done') {
             finished = true;
             input.onDone(parsed.payload);
+            break;
           }
         }
+      }
+      if (!finished && !controller.signal.aborted) {
+        input.onError('SSE 流在收到 done 帧前被关闭');
       }
     } catch (err: unknown) {
       if (controller.signal.aborted) return;

@@ -76,9 +76,11 @@ export function 脱敏配置对象(input) {
  * @returns {boolean} 本机回环返回 true。
  */
 export function 是否本机回环地址(rawIp) {
-  if (rawIp === undefined || rawIp.length === 0) return true;
+  if (rawIp === undefined) return false;
 
   const cleanIp = rawIp.trim();
+  if (cleanIp.length === 0) return false;
+
   return cleanIp === '127.0.0.1' || cleanIp === '::1' || cleanIp === '::ffff:127.0.0.1';
 }
 
@@ -134,7 +136,9 @@ export function 是否可信本机请求(input) {
  * @returns {{ readonly verified: boolean, readonly isLocal: boolean }} 鉴权核验结果。
  */
 export function checkHttpAuth(input) {
-  const isLocal = 是否本机回环地址(input.req.ip);
+  const headers = input.req.headers;
+  const hasProxyHeader = headers['x-forwarded-for'] !== undefined || headers.forwarded !== undefined;
+  const isLocal = !hasProxyHeader && 是否本机回环地址(input.req.ip);
   const serverObj = recordUtils.转为普通对象(input.config.raw.server);
   const expectedToken = recordUtils.readStringField({ record: serverObj, keys: ['token'] });
   const authHeader = input.req.headers.authorization;

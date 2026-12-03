@@ -159,6 +159,7 @@ export const useBotStore = zustand.create<BotStoreState>(
       selectBot(input): void {
         const cleanId = input.botId.trim();
         if (cleanId.length === 0) return;
+        if (cleanId === get().selectedBotId) return;
 
         persistSavedBotId({ botId: cleanId });
         storeMiddleware.runWithStateMeta({

@@ -99,6 +99,29 @@ const MARKDOWN_COMPONENTS: MarkdownComponents = {
       {anchorProps.children}
     </a>
   ),
+  /** 外链图片禁止自动加载（防止提示注入外泄上下文），改为用户主动点击打开链接提示。 */
+  img: (imgProps) => {
+    let altText = '图片';
+    if (typeof imgProps.alt === 'string' && imgProps.alt.trim().length > 0) {
+      altText = imgProps.alt.trim();
+    }
+    let srcText = '';
+    if (typeof imgProps.src === 'string') {
+      srcText = imgProps.src.trim();
+    }
+    if (srcText.length === 0) return <span className="jb-md-img-blocked">[外部图片：{altText}]</span>;
+
+    return (
+      <a
+        href={srcText}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={(ev) => ev.stopPropagation()}
+      >
+        [外部图片：{altText}]
+      </a>
+    );
+  },
   /** GFM 表格套横向滚动容器防止撑破视口。 */
   table: (tableProps) => (
     <div className="jb-table-wrap">

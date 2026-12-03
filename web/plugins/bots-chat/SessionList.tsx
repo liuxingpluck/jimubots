@@ -133,7 +133,13 @@ export function SessionList(props: SessionListProps): react.JSX.Element {
 
         {visibleSessions.map((item) => {
           const isActive = item.id === activeSessionId;
-          const statusMeta = SESSION_STATUS_STYLE[item.state];
+          const statusLookup: Readonly<Record<string, { readonly dotClass: string; readonly label: string }>> =
+            SESSION_STATUS_STYLE;
+          let statusMeta = SESSION_STATUS_STYLE.idle;
+          const matchedStatus = statusLookup[item.state];
+          if (matchedStatus !== undefined) {
+            statusMeta = matchedStatus;
+          }
           let previewText = '空白会话（等待首句输入）';
           if (item.reply.trim().length > 0) {
             previewText = item.reply.trim();

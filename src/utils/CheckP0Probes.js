@@ -225,9 +225,97 @@ export async function 检查本机来源校验(input) {
         errors.push(`[本机来源校验失败] ${item.label} 预期 403=${String(item.expect403)}，实际 ${String(res.statusCode)}`);
       }
     }
+
+    if (chatHelpers.是否本机回环地址(undefined) || chatHelpers.是否本机回环地址('')) {
+      errors.push('[回环判定漏洞] rawIp 为空或 undefined 时必须失败即拒绝');
+    }
+    const proxyCases = [
+      { label: 'x-forwarded-for 代理头', url: '/api/auth/me', headers: { 'x-forwarded-for': '203.0.113.10' } },
+      { label: 'forwarded 代理头', url: '/api/auth/me', headers: { forwarded: 'for=203.0.113.10' } },
+      { label: 'x-forwarded-for 访问接口', url: '/api/bots', headers: { 'x-forwarded-for': '127.0.0.1' } },
+    ];
+    for (const item of proxyCases) {
+      const res = await fastify.inject({
+        method: 'GET',
+        url: item.url,
+        headers: { host: '127.0.0.1:30086', ...item.headers },
+      });
+      if (res.statusCode !== 401) {
+        errors.push(`[代理头鉴权漏洞] ${item.label} 预期 401，实际 ${String(res.statusCode)}`);
+      }
+    }
+
+    await 检查合并回执契约({ errors, fastify, app: probe.app });
   } finally {
     await botsProbes.释放探针应用(probe);
   }
+}
+
+/**
+ * 检查 1 秒连发合并回执契约：非尾条必须返回 merged=true、accepted=true 与完整 botId/botName。
+ * 建议英文：checkMergedReceiptContract
+ * @param {{
+ *   readonly errors: string[],
+ *   readonly fastify: import('fastify').FastifyInstance,
+ *   readonly app: import('../Bus.ts').JimuApp,
+ * }} input 错误收集数组、Fastify 实例与探针应用。
+ * @returns {Promise<void>} 校验完成承诺。
+ */
+async function 检查合并回执契约(input) {
+  const errors = input.errors;
+  input.app.bus.on({
+    module: 'check-probe',
+    event: 'session/before-model',
+    handlerName: 'answerMergedProbe',
+    reason: '自检：确定性应答以核验 1 秒合并回执契约',
+    handler: (request) => {
+      request.answer = { text: '合并回执探针回复', toolCalls: [] };
+    },
+  });
+
+  const responses = await Promise.all([
+    input.fastify.inject({ method: 'POST', url: '/api/message/async', payload: { text: '片段甲', bot: 'demo-bot' } }),
+    input.fastify.inject({ method: 'POST', url: '/api/message/async', payload: { text: '片段乙', bot: 'demo-bot' } }),
+  ]);
+  /** @type {Array<Record<string, unknown>>} */
+  const bodies = [];
+  for (const res of responses) {
+    if (res.statusCode !== 202) {
+      errors.push(`[合并回执异常] 预期 HTTP 202，实际 ${String(res.statusCode)}`);
+    }
+    bodies.push(recordUtils.转为普通对象(JSON.parse(res.body)));
+  }
+
+  const mergedBodies = bodies.filter((item) => item.merged === true);
+  const tailBodies = bodies.filter((item) => item.merged === false);
+  if (mergedBodies.length !== 1 || tailBodies.length !== 1) {
+    errors.push(`[合并回执异常] 2 条连发预期 1 条 merged=true 与 1 条 merged=false，实际 ${JSON.stringify(bodies)}`);
+    return;
+  }
+
+  const mergedBody = mergedBodies[0];
+  const tailBody = tailBodies[0];
+  const mergedSid = recordUtils.readStringField({ record: mergedBody, keys: ['sessionId'] });
+  const tailSid = recordUtils.readStringField({ record: tailBody, keys: ['sessionId'] });
+  if (
+    mergedBody.accepted !== true
+    || mergedSid !== tailSid
+    || mergedBody.mergedInto !== tailSid
+    || mergedBody.botId !== 'demo-bot'
+    || mergedBody.botName !== '自检助手'
+    || mergedBody.state !== 'merged'
+    || mergedBody.status !== 'merged'
+  ) {
+    errors.push(`[合并回执字段缺失] 非尾条契约不完整：${JSON.stringify(mergedBody)}`);
+  }
+
+  await botsProbes.等待条件({
+    timeoutMs: 2000,
+    check: () => {
+      const sess = botsProbes.读取会话({ app: input.app, sessionId: tailSid });
+      return sess !== undefined && sess.row.state !== 'running';
+    },
+  });
 }
 
 /**

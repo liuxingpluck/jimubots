@@ -29,6 +29,17 @@ const STATIC_MIME_MAP = /** @type {Readonly<Record<string, string>>} */ ({
 /** 当前工具文件所在目录绝对路径。 */
 const MODULE_DIR = path.dirname(url.fileURLToPath(import.meta.url));
 
+/** 前端入口 HTML 内容安全策略（禁止外链脚本、图片外发及页面嵌套）。 */
+const INDEX_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+].join('; ');
+
 /**
  * 解析前端静态目录：定位仓库根目录下 `dist/web/` 构建产物目录（存在 `index.html` 时返回绝对路径）。
  * @returns {string | undefined} 存在 `index.html` 的目录绝对路径，缺失返回 undefined。
@@ -110,6 +121,11 @@ export async function sendWebFile(input) {
     }
     void reply.header('content-type', getStaticMimeType(realTarget));
     void reply.header('cache-control', cacheControl);
+    void reply.header('x-content-type-options', 'nosniff');
+    if (relativePath === 'index.html') {
+      void reply.header('x-frame-options', 'DENY');
+      void reply.header('content-security-policy', INDEX_CSP);
+    }
     await reply.code(200).send(buffer);
     return true;
   } catch {

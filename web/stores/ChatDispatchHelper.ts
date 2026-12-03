@@ -8,11 +8,23 @@ import type * as types from '../core/Types.ts';
 import * as streamHelper from './ChatStreamHelper.ts';
 import * as timelineHelper from './ChatTimelineHelper.ts';
 
+/** 当前会话视图代数（每次切换会话或新开对话递增，防异步返回误改新视图计数）。 */
+let activeViewEpoch = 0;
+
+/**
+ * 递增视图代数，令切走前发起的在途派发自动失去修改当前视图权限。
+ * @returns 无返回值。
+ */
+export function bumpViewEpoch(): void {
+  activeViewEpoch += 1;
+}
+
 /** 派发消息所需 Store 状态读取与更新回调函数集合。 */
 export interface DispatchMessageInput {
   readonly botId: string;
   readonly botName: string;
   readonly text: string;
+  readonly getSelectedBotId: () => string;
   readonly getSnapshot: () => {
     readonly activeSessionId: string;
     readonly activeDetail: types.SessionDetail | undefined;
@@ -53,6 +65,7 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
   const cleanText = input.text.trim();
   if (cleanText.length === 0 || input.botId.trim().length === 0) return;
 
+  const startEpoch = activeViewEpoch;
   const nowMs = Date.now();
   const turnKey = timelineHelper.createLocalTurnKey();
   const userEntryId = `user-${turnKey}`;
@@ -61,17 +74,19 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
   const before = input.getSnapshot();
   const hasConcurrentRunning =
     Object.keys(before.runningTurns).length > 0 || before.pendingDispatches > 0;
-  const isCurrentDetailRunning = before.activeDetail !== undefined && before.activeDetail.state === 'running';
+  const activeDetail = before.activeDetail;
+  let canResume = false;
+  if (activeDetail !== undefined && activeDetail.id === before.activeSessionId) {
+    canResume = activeDetail.state !== 'running';
+  }
 
   let targetSessionId = '';
   let optionalSessionId: string | undefined;
   let baseTranscriptLen = 0;
-  if (before.activeSessionId.length > 0 && !hasConcurrentRunning && !isCurrentDetailRunning) {
+  if (before.activeSessionId.length > 0 && canResume && !hasConcurrentRunning && activeDetail !== undefined) {
     targetSessionId = before.activeSessionId;
     optionalSessionId = before.activeSessionId;
-    if (before.activeDetail !== undefined && before.activeDetail.id === targetSessionId) {
-      baseTranscriptLen = before.activeDetail.transcript.length;
-    }
+    baseTranscriptLen = activeDetail.transcript.length;
   }
 
   const userEntry: types.ChatStreamEntry = {
@@ -111,16 +126,68 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
       text: cleanText,
     });
     const sid = accepted.sessionId;
+    const stillInView = input.getSnapshot().timelineEntries.some((item) => item.id === runEntryId);
+    if (!stillInView) {
+      if (startEpoch === activeViewEpoch) {
+        storeMiddleware.runWithStateMeta({
+          storeName: 'ChatStore',
+          action: 'sendMessage',
+          reason: `派发等待期间视图变更，归零派发计数且不抢占视图 ${sid}`,
+          fn: () => input.setPatch((prev) => ({ pendingDispatches: Math.max(0, prev.pendingDispatches - 1) })),
+        });
+      }
+      if (input.getSelectedBotId() === input.botId) {
+        await input.reloadSessions({ botId: input.botId, silent: true });
+      }
+      return;
+    }
+
+    if (accepted.merged === true) {
+      storeMiddleware.runWithStateMeta({
+        storeName: 'ChatStore',
+        action: 'sendMessage',
+        reason: `本条已在 1 秒窗口内并入会话 ${sid}，移除独立运行占位`,
+        fn: () =>
+          input.setPatch((prev) => ({
+            pendingDispatches: Math.max(0, prev.pendingDispatches - 1),
+            timelineEntries: timelineHelper.dropRunAndBindUser({
+              entries: prev.timelineEntries,
+              userEntryId,
+              runEntryId,
+              sessionId: sid,
+            }),
+          })),
+      });
+      return;
+    }
+
+    let runBotId = input.botId;
+    if (typeof accepted.botId === 'string' && accepted.botId.length > 0) {
+      runBotId = accepted.botId;
+    }
+    let runBotName = input.botName;
+    if (typeof accepted.botName === 'string' && accepted.botName.length > 0) {
+      runBotName = accepted.botName;
+    }
+    let runState: types.SessionState = 'running';
+    if (accepted.status !== 'merged') {
+      runState = accepted.status;
+    }
+    let effectiveBaseLen = baseTranscriptLen;
+    if (targetSessionId.length > 0 && sid !== targetSessionId) {
+      effectiveBaseLen = 0;
+    }
+
     const runMeta: types.RunningTurnMeta = {
       sessionId: sid,
-      botId: accepted.botId,
-      botName: accepted.botName,
-      state: accepted.status,
+      botId: runBotId,
+      botName: runBotName,
+      state: runState,
       steps: 0,
       liveReplyPreview: '',
       promptText: cleanText,
       entryId: runEntryId,
-      baseTranscriptLen,
+      baseTranscriptLen: effectiveBaseLen,
       startedAt: nowMs,
     };
 
@@ -147,14 +214,31 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
       botId: input.botId,
       runEntryId,
       promptText: cleanText,
-      baseTranscriptLen,
+      baseTranscriptLen: effectiveBaseLen,
       getTimelineEntries: () => input.getSnapshot().timelineEntries,
       getRunningTurns: () => input.getSnapshot().runningTurns,
+      getActiveSessionId: () => input.getSnapshot().activeSessionId,
+      getSelectedBotId: input.getSelectedBotId,
       updateChatState: input.patchDirect,
       reloadSessions: input.reloadSessions,
     });
-    await input.reloadSessions({ botId: input.botId, silent: true });
+    if (input.getSelectedBotId() === input.botId) {
+      await input.reloadSessions({ botId: input.botId, silent: true });
+    }
   } catch (err: unknown) {
+    const stillInView = input.getSnapshot().timelineEntries.some((item) => item.id === runEntryId);
+    if (!stillInView) {
+      if (startEpoch === activeViewEpoch) {
+        storeMiddleware.runWithStateMeta({
+          storeName: 'ChatStore',
+          action: 'sendMessage',
+          reason: '派发失败且用户已切走视图，仅归零派发计数',
+          fn: () => input.setPatch((prev) => ({ pendingDispatches: Math.max(0, prev.pendingDispatches - 1) })),
+        });
+      }
+      return;
+    }
+
     const errText = `发送失败：${timelineHelper.readErrorText({ err })}`;
     storeMiddleware.runWithStateMeta({
       storeName: 'ChatStore',
@@ -183,12 +267,14 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
 export async function stopSingleSession(input: {
   readonly sessionId: string;
   readonly getSnapshot: () => {
+    readonly activeSessionId: string;
     readonly timelineEntries: readonly types.ChatStreamEntry[];
     readonly runningTurns: Readonly<Record<string, types.RunningTurnMeta>>;
   };
   readonly patchDirect: (patch: {
     readonly timelineEntries?: readonly types.ChatStreamEntry[];
     readonly runningTurns?: Readonly<Record<string, types.RunningTurnMeta>>;
+    readonly activeDetail?: types.SessionDetail;
     readonly errorMessage?: string;
   }) => void;
   readonly refreshLogIfMatching: (sessionId: string) => Promise<void>;
@@ -206,7 +292,25 @@ export async function stopSingleSession(input: {
     const detail = await apiClient.fetchSessionDetail({ sessionId: cleanId, silent: true });
     if (detail.state === 'running') return;
 
+    streamHelper.closeStreamForSession({ sessionId: cleanId });
     const snapNow = input.getSnapshot();
+    const nextRunning = streamHelper.removeRunningTurnRecord({
+      runningTurns: snapNow.runningTurns,
+      sessionId: cleanId,
+    });
+    const runStillPresent = snapNow.timelineEntries.some((item) => item.id === meta.entryId);
+    if (!runStillPresent) {
+      if (snapNow.runningTurns[cleanId] !== undefined) {
+        storeMiddleware.runWithStateMeta({
+          storeName: 'ChatStore',
+          action: 'stopSessionById',
+          reason: `停止会话 ${cleanId} 时占位已收口，清理运行记录`,
+          fn: () => input.patchDirect({ runningTurns: nextRunning }),
+        });
+      }
+      return;
+    }
+
     const nextEntries = timelineHelper.finalizeRunningEntryFromDetail({
       entries: snapNow.timelineEntries,
       runEntryId: meta.entryId,
@@ -214,15 +318,18 @@ export async function stopSingleSession(input: {
       baseTranscriptLen: meta.baseTranscriptLen,
       detail,
     });
-    const nextRunning = streamHelper.removeRunningTurnRecord({
-      runningTurns: snapNow.runningTurns,
-      sessionId: cleanId,
-    });
+    const isActiveSession = snapNow.activeSessionId === detail.id;
     storeMiddleware.runWithStateMeta({
       storeName: 'ChatStore',
       action: 'stopSessionById',
       reason: `停止会话 ${cleanId} 并同步最新终态轨迹`,
-      fn: () => input.patchDirect({ timelineEntries: nextEntries, runningTurns: nextRunning }),
+      fn: () => {
+        if (isActiveSession) {
+          input.patchDirect({ timelineEntries: nextEntries, runningTurns: nextRunning, activeDetail: detail });
+          return;
+        }
+        input.patchDirect({ timelineEntries: nextEntries, runningTurns: nextRunning });
+      },
     });
   } catch (err: unknown) {
     storeMiddleware.runWithStateMeta({

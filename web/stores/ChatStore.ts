@@ -9,6 +9,7 @@ import * as apiClient from '../core/ApiClient.ts';
 import * as storeMiddleware from '../core/StoreMiddleware.ts';
 import type * as types from '../core/Types.ts';
 import * as webBusMod from '../core/WebBus.ts';
+import * as botStoreMod from './BotStore.ts';
 import * as dispatchHelper from './ChatDispatchHelper.ts';
 import * as streamHelper from './ChatStreamHelper.ts';
 import * as timelineHelper from './ChatTimelineHelper.ts';
@@ -112,6 +113,7 @@ export const useChatStore = zustand.create<ChatStoreState>(
         const cleanId = input.sessionId.trim();
         if (cleanId.length === 0) return;
 
+        dispatchHelper.bumpViewEpoch();
         streamHelper.closeAllStreams();
         storeMiddleware.runWithStateMeta({
           storeName: 'ChatStore',
@@ -176,6 +178,8 @@ export const useChatStore = zustand.create<ChatStoreState>(
               baseTranscriptLen: detail.transcript.length,
               getTimelineEntries: () => get().timelineEntries,
               getRunningTurns: () => get().runningTurns,
+              getActiveSessionId: () => get().activeSessionId,
+              getSelectedBotId: () => botStoreMod.useBotStore.getState().selectedBotId,
               updateChatState: (patch) => set(patch),
               reloadSessions: (args) => get().loadSessions(args),
             });
@@ -192,6 +196,7 @@ export const useChatStore = zustand.create<ChatStoreState>(
 
       /** 清空当前展示进入新建空白会话窗口。 */
       startNewSession(): void {
+        dispatchHelper.bumpViewEpoch();
         streamHelper.closeAllStreams();
         storeMiddleware.runWithStateMeta({
           storeName: 'ChatStore',
@@ -215,6 +220,7 @@ export const useChatStore = zustand.create<ChatStoreState>(
           botId: input.botId,
           botName: input.botName,
           text: input.text,
+          getSelectedBotId: () => botStoreMod.useBotStore.getState().selectedBotId,
           getSnapshot: () => get(),
           setPatch: (updater) => set(updater),
           patchDirect: (patch) => set(patch),
@@ -259,6 +265,7 @@ export const useChatStore = zustand.create<ChatStoreState>(
           sessionId: cleanId,
           silent: false,
           getCurrentTargetId: () => get().logTargetSessionId,
+          getCurrentLines: () => get().logLines,
           patchState: (patch) => set(patch),
         });
       },
@@ -272,6 +279,7 @@ export const useChatStore = zustand.create<ChatStoreState>(
           sessionId: targetId,
           silent: input !== undefined && input.silent === true,
           getCurrentTargetId: () => get().logTargetSessionId,
+          getCurrentLines: () => get().logLines,
           patchState: (patch) => set(patch),
         });
       },

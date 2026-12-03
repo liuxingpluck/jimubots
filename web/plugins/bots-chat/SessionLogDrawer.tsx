@@ -12,6 +12,9 @@ import * as traceParser from './TraceTimelineParser.ts';
 /** 抽屉开启且会话尚在运行时的轨迹自动刷新间隔（1.5 秒）。 */
 const LIVE_LOG_POLL_MS = 1500;
 
+/** 载荷 JSON 弹窗最大展示字符上限（64KB，防超大文本卡死渲染）。 */
+const MAX_PAYLOAD_PREVIEW_CHARS = 65_536;
+
 /**
  * 依据步骤标签返回 Ant Design Timeline 圆点与徽章颜色。
  * @param input 步骤标签与错误标志。
@@ -176,7 +179,17 @@ export function SessionLogDrawer(): react.JSX.Element {
   const inspectPayload = react.useCallback((ref: traceParser.TracePayloadRef) => {
     void apiClient.fetchLogPayload({ date: ref.date, file: ref.file }).then(
       (data) => {
-        setPayloadModal({ title: ref.file, text: JSON.stringify(data, null, 2) });
+        let fullText = '';
+        const rawFormatted: unknown = JSON.stringify(data, null, 2);
+        if (typeof rawFormatted === 'string') {
+          fullText = rawFormatted;
+        }
+        let shownText = fullText;
+        if (fullText.length > MAX_PAYLOAD_PREVIEW_CHARS) {
+          const totalChars = String(fullText.length);
+          shownText = `${fullText.slice(0, MAX_PAYLOAD_PREVIEW_CHARS)}\n…（已截断，共 ${totalChars} 字符）`;
+        }
+        setPayloadModal({ title: ref.file, text: shownText });
       },
       () => {
         void antdMsg.error('读取载荷 JSON 快照失败');

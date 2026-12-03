@@ -11,6 +11,50 @@ import * as chatSubmit from './ChatSubmit.js';
 /** 会话编号合法性校验正则（与总线双轨日志过滤规则对齐）。 */
 const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]{4,64}$/u;
 
+/** 单会话日志接口最大读取尾部字节数（512KB，防止超大日志导致 OOM）。 */
+const MAX_SESSION_LOG_BYTES = 512 * 1024;
+
+/**
+ * 仅读取日志文件尾部指定字节窗口并按行切分，防止超大日志文件占满内存。
+ * 建议英文：readLogFileTailLines
+ * @param {{ readonly filePath: string, readonly maxBytes: number }} input 文件路径与最大字节上限。
+ * @returns {Promise<string[]>} 尾部完整日志行数组。
+ */
+async function 读取日志文件尾部(input) {
+  const handle = await fs.open(input.filePath, 'r');
+  try {
+    const stat = await handle.stat();
+    if (stat.size <= 0) return [];
+
+    const readBytes = Math.min(stat.size, input.maxBytes);
+    const offset = stat.size - readBytes;
+    const buffer = Buffer.allocUnsafe(readBytes);
+    let totalRead = 0;
+    while (totalRead < readBytes) {
+      const chunk = await handle.read(buffer, totalRead, readBytes - totalRead, offset + totalRead);
+      if (chunk.bytesRead <= 0) {
+        break;
+      }
+      totalRead += chunk.bytesRead;
+    }
+    let rawText = buffer.subarray(0, totalRead).toString('utf8');
+    // 从文件中间截断时丢弃首段残缺行，避免半个多字节字符或残行污染解析结果。
+    if (offset > 0) {
+      const firstNewline = rawText.indexOf('\n');
+      if (firstNewline >= 0) {
+        rawText = rawText.slice(firstNewline + 1);
+      }
+    }
+    const splitLines = rawText.split(/\r?\n/u);
+    if (splitLines.length > 0 && splitLines[splitLines.length - 1] === '') {
+      splitLines.pop();
+    }
+    return splitLines;
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * 从未知请求体安全读取字符串字段（非字符串或空白返回 undefined）。
  * @param {{ readonly body: Record<string, unknown>, readonly key: string }} input 请求体对象与字段键名。
@@ -218,12 +262,7 @@ export function 注册会话与对话路由(deps) {
     let lines = [];
     if (logPath.length > 0) {
       try {
-        const rawText = await fs.readFile(logPath, 'utf8');
-        const splitLines = rawText.split(/\r?\n/u);
-        if (splitLines.length > 0 && splitLines[splitLines.length - 1] === '') {
-          splitLines.pop();
-        }
-        lines = splitLines;
+        lines = await 读取日志文件尾部({ filePath: logPath, maxBytes: MAX_SESSION_LOG_BYTES });
       } catch {
         lines = [];
       }
