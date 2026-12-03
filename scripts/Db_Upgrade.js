@@ -48,6 +48,44 @@ const COMMON_COLUMN_RULES = [
 ];
 
 /**
+ * 特定业务表按需补齐的新增列规则映射表。
+ * @type {Readonly<Record<string, readonly { readonly column: string, readonly alterSqlSuffix: string, readonly label: string }[]>>}
+ */
+const TABLE_SPECIFIC_COLUMN_RULES = {
+  sessions: [
+    {
+      column: 'origin_bot_id',
+      alterSqlSuffix: "TEXT NOT NULL DEFAULT ''",
+      label: '多 Bot 来源机器人 ID 列',
+    },
+    {
+      column: 'current_bot_id',
+      alterSqlSuffix: "TEXT NOT NULL DEFAULT ''",
+      label: '多 Bot 当前处理机器人 ID 列',
+    },
+    {
+      column: 'handled_bot_ids',
+      alterSqlSuffix: "TEXT NOT NULL DEFAULT '[]'",
+      label: '多 Bot 历史处理轨迹 JSON 列',
+    },
+  ],
+};
+
+/**
+ * 特定业务表需补齐的加速索引规则映射表。
+ * @type {Readonly<Record<string, readonly { readonly indexName: string, readonly sql: string, readonly label: string }[]>>}
+ */
+const TABLE_INDEX_RULES = {
+  bot_messages: [
+    {
+      indexName: 'idx_bot_messages_bot_created',
+      sql: 'CREATE INDEX IF NOT EXISTS idx_bot_messages_bot_created ON bot_messages(bot_id, created_at DESC, id DESC);',
+      label: '机器人聊天流按时间倒序分页复合索引',
+    },
+  ],
+};
+
+/**
  * 校验输入路径安全性，阻止 `..` 目录穿越及触碰受保护目录。
  * @param {string} rawPath 原始目录或文件路径。
  * @returns {void} 校验不通过直接抛出错误。
@@ -230,6 +268,29 @@ export function runDbUpgrade(options) {
         if (!existingCols.has(rule.column)) {
           sqlList.push(`ALTER TABLE "${tableName}" ADD COLUMN ${rule.column} ${rule.alterSqlSuffix};`);
           actions.push(`${tableName}.${rule.column}（${rule.label}）`);
+        }
+      }
+      const extraRules = TABLE_SPECIFIC_COLUMN_RULES[tableName];
+      if (extraRules !== undefined) {
+        for (const rule of extraRules) {
+          if (!existingCols.has(rule.column)) {
+            sqlList.push(`ALTER TABLE "${tableName}" ADD COLUMN ${rule.column} ${rule.alterSqlSuffix};`);
+            actions.push(`${tableName}.${rule.column}（${rule.label}）`);
+          }
+        }
+      }
+      const indexRules = TABLE_INDEX_RULES[tableName];
+      if (indexRules !== undefined) {
+        const idxRows = queryAllFinalized({
+          db: activeDb,
+          sqlText: `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '${tableName}';`,
+        });
+        const existingIdx = new Set(idxRows.map((r) => String(r.name)));
+        for (const idxRule of indexRules) {
+          if (!existingIdx.has(idxRule.indexName)) {
+            sqlList.push(idxRule.sql);
+            actions.push(`${tableName}@${idxRule.indexName}（${idxRule.label}）`);
+          }
         }
       }
     }

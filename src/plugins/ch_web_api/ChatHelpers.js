@@ -11,6 +11,9 @@ import * as recordUtils from '../../utils/RecordUtils.js';
 /** 敏感配置字段匹配正则（api_key / encrypt_key / private_key / token / secret / password / cookie / credential）。 */
 const SECRET_KEY_RE = /(?:api[-_]?key|encrypt[-_]?key|private[-_]?key|token|secret|password|cookie|credential)/iu;
 
+/** 禁止通过配置接口外泄宿主机绝对路径的键名正则（如 dev.editor_path）。 */
+const HOST_PATH_KEY_RE = /^editor[-_]?path$/iu;
+
 /** 匹配 URL 中 scheme://userinfo@ 的凭据片段（不跨越路径/查询/锚点分隔符）。 */
 const URL_USERINFO_RE = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/?#\s,"']+)@/gu;
 
@@ -70,6 +73,11 @@ export function 脱敏配置对象(input) {
   /** @type {Record<string, unknown>} */
   const cloned = {};
   for (const [key, itemVal] of Object.entries(value)) {
+    // 禁止将宿主机可执行文件绝对路径暴露给浏览器，仅回传布尔配置标记。
+    if (HOST_PATH_KEY_RE.test(key)) {
+      cloned.editorConfigured = typeof itemVal === 'string' && itemVal.trim().length > 0;
+      continue;
+    }
     cloned[key] = 脱敏配置对象({ value: itemVal, parentKey: key });
   }
   return cloned;

@@ -3,6 +3,7 @@
  * 积木 AI 会话操控内置工具（归属 bots 插件目录）：
  * listRunningSessions 列出同机器人其他运行中会话；stopSession 停止同机器人的指定前序会话（禁止停止自身）。
  */
+import * as workSessionGuard from '../../utils/WorkSessionGuard.js';
 import * as harnessPrompt from './HarnessPrompt.js';
 
 /** 两个会话操控工具开放的会话类型。 */
@@ -240,17 +241,61 @@ function 执行追加到会话(params) {
 
   const currentScope = 读取可选隔离域({ session: current, key: 'scopeKey' });
   const targetScope = 读取可选隔离域({ session: target, key: 'scopeKey' });
-  if (currentScope.length > 0 && currentScope !== targetScope) {
-    throw new Error(`隔离域越权：无权向其他隔离域会话 ${targetId} 追加消息`);
+  if (currentScope !== targetScope) {
+    throw new Error(`隔离域越权：禁止跨隔离域向会话 ${targetId} 追加消息`);
   }
   if (target.row.state === 'archived') {
     throw new Error(`目标会话 ${targetId} 已归档，禁止追加消息`);
   }
 
   const wasRunning = target.row.state === 'running';
+  let resumed = false;
+  if (!wasRunning && target.row.kind === 'work') {
+    let parentId = current.row.id;
+    const rawParent = target.读取扩展数据('forkFromSessionId');
+    if (typeof rawParent === 'string' && rawParent.trim().length > 0) {
+      parentId = rawParent.trim();
+    }
+    workSessionGuard.申请工作并发名额({ parentId });
+    let slotTransferred = false;
+    try {
+      const curMaxSteps = target.读取扩展数据('maxSteps');
+      const overMax = typeof curMaxSteps !== 'number'
+        || !Number.isInteger(curMaxSteps)
+        || curMaxSteps > workSessionGuard.WORK_SESSION_MAX_STEPS;
+      if (overMax) {
+        target.写入扩展数据({ key: 'maxSteps', value: workSessionGuard.WORK_SESSION_MAX_STEPS });
+      }
+      target.appendMessage({ content: rawContent });
+      const workQueuedCount = target.appendMessages.length;
+      resumed = true;
+      slotTransferred = true;
+      void workSessionGuard
+        .带超时运行工作会话({ workSession: target })
+        .catch((err) => {
+          console.error(`[bots] append_to_session 异步唤醒 work 会话 ${targetId} 失败：${String(err)}`);
+        })
+        .finally(() => {
+          workSessionGuard.释放工作并发名额({ parentId });
+        });
+      return JSON.stringify({
+        ok: true,
+        accepted: true,
+        delivered: false,
+        sessionId: targetId,
+        state: target.row.state,
+        queuedCount: workQueuedCount,
+        resumed,
+      });
+    } finally {
+      if (!slotTransferred) {
+        workSessionGuard.释放工作并发名额({ parentId });
+      }
+    }
+  }
+
   target.appendMessage({ content: rawContent });
   const queuedCount = target.appendMessages.length;
-  let resumed = false;
   if (!wasRunning) {
     resumed = true;
     void target.run().catch((err) => {
@@ -260,6 +305,8 @@ function 执行追加到会话(params) {
 
   return JSON.stringify({
     ok: true,
+    accepted: true,
+    delivered: false,
     sessionId: targetId,
     state: target.row.state,
     queuedCount,

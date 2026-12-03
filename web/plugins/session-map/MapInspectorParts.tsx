@@ -96,6 +96,69 @@ export function extractInspectorBodies(input: {
   return { promptText, replyText, toolItems };
 }
 
+/** 多 Bot 归属展示组件属性。 */
+export interface InspectorBotAttributionProps {
+  readonly node: mapTypes.SessionMapNode; /** 当前选中节点 */
+}
+
+/**
+ * 渲染选中会话的多 Bot 归属与协作轨迹（单 Bot 时简洁，多 Bot 时清晰展示来源、当前与历史链条）。
+ * @param props 选中节点摘要。
+ * @returns 多 Bot 归属区域 JSX 元素或空。
+ */
+export function InspectorBotAttribution(props: InspectorBotAttributionProps): react.JSX.Element | null {
+  const node = props.node;
+  const chain: string[] = [];
+  const seen = new Set<string>();
+  for (const cand of [node.originBotId, ...node.handledBotIds, node.currentBotId, node.botId]) {
+    const clean = cand.trim();
+    if (clean.length > 0 && !seen.has(clean)) {
+      seen.add(clean);
+      chain.push(clean);
+    }
+  }
+  const firstBot = chain[0];
+  if (firstBot === undefined) return null;
+
+  if (chain.length === 1) {
+    return (
+      <div className="jb-smap-inspector__bot-single">
+        <span className="jb-smap-inspector__bot-key">归属 Bot</span>
+        <antd.Tag style={{ marginInlineEnd: 0 }}>{firstBot}</antd.Tag>
+      </div>
+    );
+  }
+
+  let origin = firstBot;
+  if (node.originBotId.trim().length > 0) {
+    origin = node.originBotId.trim();
+  }
+  const tailBot = chain[chain.length - 1];
+  let current = origin;
+  if (tailBot !== undefined) {
+    current = tailBot;
+  }
+  if (node.currentBotId.trim().length > 0) {
+    current = node.currentBotId.trim();
+  }
+
+  return (
+    <div className="jb-smap-inspector__bot-trail">
+      <div className="jb-smap-inspector__bot-row">
+        <span className="jb-smap-inspector__bot-key">来源</span>
+        <antd.Tag color="geekblue" style={{ marginInlineEnd: 0 }}>{origin}</antd.Tag>
+        <span className="jb-smap-inspector__bot-arrow">→</span>
+        <span className="jb-smap-inspector__bot-key">当前</span>
+        <antd.Tag color="cyan" style={{ marginInlineEnd: 0 }}>{current}</antd.Tag>
+      </div>
+      <div className="jb-smap-inspector__bot-row">
+        <span className="jb-smap-inspector__bot-key">协作轨迹</span>
+        <span className="jb-smap-inspector__bot-chain">{chain.join(' → ')}</span>
+      </div>
+    </div>
+  );
+}
+
 /** 检查面板正文滚动区域组件属性。 */
 export interface InspectorReadViewProps {
   readonly node: mapTypes.SessionMapNode;           /** 当前选中节点摘要 */

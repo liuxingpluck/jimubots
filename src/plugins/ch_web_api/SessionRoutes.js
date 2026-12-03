@@ -116,6 +116,9 @@ function buildMemorySessionSnapshot(memSession) {
     id: memSession.row.id,
     botId,
     botName,
+    originBotId: memSession.row.originBotId,
+    currentBotId: memSession.row.currentBotId,
+    handledBotIds: memSession.row.handledBotIds,
     workspace,
     kind: memSession.row.kind,
     channel,
@@ -207,12 +210,13 @@ export function 注册会话与对话路由(deps) {
     if (Number.isInteger(parsedLimit) && parsedLimit > 0) {
       limit = Math.min(parsedLimit, 500);
     }
+    const before = readOptionalString({ body: queryObj, key: 'before' });
 
     const storedMessages = await bus.callFn({
       from: 'ch_web_api',
       plugin: 'sessionStore',
       fn: 'listBotMessages',
-      args: [{ botId, limit }],
+      args: [{ botId, limit, before }],
       reason: '按时间升序查询机器人统一连续聊天消息流',
     });
     const messages = mergeLiveSessionStateIntoBotMessages({ bus, messages: storedMessages });

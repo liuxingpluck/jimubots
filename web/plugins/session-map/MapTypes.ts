@@ -1,14 +1,17 @@
 /**
  * 积木 AI 会话地图（Session Map）强类型定义：
- * 描述图谱节点、血缘/时序边、泳道排版位置、空间网格范围、视口镜头与筛选状态。
+ * 描述图谱节点（含前后台类型与多 Bot 归属三列）、树形分支连线、坐标网格、视口镜头与筛选状态。
  */
 import type * as types from '../../core/Types.ts';
 
 /** 机器人工作区视图模式（对话流 / 会话地图）。 */
 export type WorkspaceViewMode = 'chat' | 'map';
 
-/** 会话地图边语义类型（显式分叉血缘 / 批次时序演进）。 */
+/** 会话地图后端边语义类型（显式分叉/派生血缘 / 主干时序演进）。 */
 export type SessionMapEdgeKind = 'fork' | 'sequence';
+
+/** 前端连线展示语义变体（主干演进 / 后台 work 派生 / 手动分叉）。 */
+export type MapForkEdgeVariant = 'sequence' | 'work' | 'fork';
 
 /** 会话地图状态筛选选项。 */
 export type MapStateFilter = 'all' | 'running' | 'done' | 'stopped' | 'failed';
@@ -18,6 +21,10 @@ export interface SessionMapNode {
   readonly id: string;                        /** 20 位时间有序会话编号 */
   readonly botId: string;                     /** 归属机器人 ID */
   readonly botName: string;                   /** 归属机器人展示名称 */
+  readonly originBotId: string;               /** 来源机器人 ID */
+  readonly currentBotId: string;              /** 当前正在处理的机器人 ID */
+  readonly handledBotIds: readonly string[];  /** 历史处理过的机器人 ID 列表 */
+  readonly kind: string;                      /** 会话类型（front 前台主干 / work 后台分支） */
   readonly state: types.SessionState;         /** 当前会话运行状态 */
   readonly steps: number;                     /** 累计模型推理步数 */
   readonly model: string;                     /** 使用的模型标识 */
@@ -28,7 +35,7 @@ export interface SessionMapNode {
   readonly replyPreview: string;              /** 最终回复短预览（≤200 字符） */
   readonly messageCount: number;              /** 会话消息总条数 */
   readonly toolCallCount: number;             /** 工具调用总次数 */
-  readonly forkFromSessionId: string | null;  /** 分叉来源会话编号（无分叉为 null） */
+  readonly forkFromSessionId: string | null;  /** 分叉/派生来源会话编号（根节点为 null） */
   readonly concurrentGroup: string;           /** 并发波次分组标识 */
 }
 
@@ -75,9 +82,9 @@ export interface MapViewport {
 export interface MapLayoutNode {
   readonly node: SessionMapNode;          /** 原始会话节点数据 */
   readonly position: MapPosition;         /** 生效渲染世界坐标（含手动拖拽覆盖） */
-  readonly naturalPosition: MapPosition;  /** 自动泳道布局计算坐标 */
-  readonly waveIndex: number;             /** 所属时间波次列下标（0 起） */
-  readonly laneIndex: number;             /** 所属并发泳道行下标（0 起） */
+  readonly naturalPosition: MapPosition;  /** 自动树形布局计算坐标 */
+  readonly waveIndex: number;             /** 所属时间波次下标（0 起） */
+  readonly laneIndex: number;             /** 树形深度缩进层级（0 为主干根） */
   readonly width: number;                 /** 卡片渲染宽度（像素） */
   readonly height: number;                /** 卡片渲染高度（像素） */
   readonly isManuallyMoved: boolean;      /** 是否存在用户手动拖拽覆盖坐标 */
@@ -85,8 +92,9 @@ export interface MapLayoutNode {
 
 /** 生成用于 SVG 渲染的贝塞尔连线路径数据结构。 */
 export interface MapEdgeCurve {
-  readonly edge: SessionMapEdge;     /** 原始图谱边元数据 */
-  readonly pathD: string;            /** 三次贝塞尔 SVG path d 字符串 */
-  readonly isFork: boolean;          /** 是否为显式分叉血缘连线 */
-  readonly isHighlighted: boolean;   /** 是否处于当前选中节点血缘高亮链 */
+  readonly edge: SessionMapEdge;                  /** 原始图谱边元数据 */
+  readonly pathD: string;                         /** 三次贝塞尔 SVG path d 字符串 */
+  readonly isFork: boolean;                       /** 是否为显式派生/分叉连线 */
+  readonly edgeVariant: MapForkEdgeVariant;       /** 视觉语义变体（主干/后台派生/手动分叉） */
+  readonly isHighlighted: boolean;                /** 是否处于当前选中节点血缘高亮链 */
 }

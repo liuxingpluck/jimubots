@@ -278,7 +278,7 @@ export function SessionMapPane(): react.JSX.Element {
         }}
         onResetLayout={() => {
           resetManualPositions({ botId: selectedBotId });
-          void antdMsg.success('已恢复自动并发泳道排版');
+          void antdMsg.success('已恢复前后台树形自动排版');
         }}
       />
 

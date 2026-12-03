@@ -1,8 +1,8 @@
 /**
  * 积木 AI 会话地图几何与图谱过滤算法：
- * 1. 平滑三次贝塞尔连线路径生成；
+ * 1. 前台主干纵向脊线、树形派生弯折线与手动分叉贝塞尔连线路径生成；
  * 2. 双向 BFS 分叉血缘高亮集合计算；
- * 3. 全图居中适配视口与状态/关键词节点过滤。
+ * 3. 全图居中适配视口与状态/多 Bot/关键词节点过滤。
  */
 import type * as mapTypes from './MapTypes.ts';
 
@@ -12,9 +12,27 @@ export const MIN_MAP_SCALE = 0.25;
 /** 允许的画布最大缩放比例。 */
 export const MAX_MAP_SCALE = 1.8;
 
+/** 树形主干纵向连线在卡片左侧的脊线横偏移（像素）。 */
+const TREE_SPINE_OFFSET_X = 28;
+
 /**
- * 生成从起点卡片右侧中点到终点卡片左侧中点的平滑三次贝塞尔曲线路径。
- * @param input 起点与终点节点排版信息及高亮节点集合。
+ * 解析图谱边的视觉语义变体（主干演进 / 后台 work 派生 / 手动分叉）。
+ * @param input 边元数据与终点节点。
+ * @returns 语义变体枚举。
+ */
+function resolveEdgeVariant(input: {
+  readonly edge: mapTypes.SessionMapEdge;
+  readonly toNode: mapTypes.MapLayoutNode;
+}): mapTypes.MapForkEdgeVariant {
+  if (input.edge.kind !== 'fork') return 'sequence';
+  if (input.toNode.node.kind === 'work') return 'work';
+
+  return 'fork';
+}
+
+/**
+ * 构建树形垂直主干脊线或树形直角平滑分叉路径。
+ * @param input 边元数据、起止布局节点、连线变体与高亮节点集合。
  * @returns 连线路径描述对象。
  */
 export function buildBezierEdgeCurve(input: {
@@ -23,26 +41,61 @@ export function buildBezierEdgeCurve(input: {
   readonly toNode: mapTypes.MapLayoutNode;
   readonly highlightedIds: ReadonlySet<string>;
 }): mapTypes.MapEdgeCurve {
-  const fromX = input.fromNode.position.x + input.fromNode.width;
-  const fromY = input.fromNode.position.y + input.fromNode.height / 2;
-  const toX = input.toNode.position.x;
-  const toY = input.toNode.position.y + input.toNode.height / 2;
-
-  let bend = Math.min(120, Math.max(42, Math.abs(toX - fromX) * 0.35));
-  if (toX < fromX + 16) {
-    bend = 84;
-  }
-  const c1x = fromX + bend;
-  const c2x = toX - bend;
-  const pathD = [
-    `M ${String(fromX)} ${String(fromY)}`,
-    `C ${String(c1x)} ${String(fromY)}, ${String(c2x)} ${String(toY)}, ${String(toX)} ${String(toY)}`,
-  ].join(' ');
+  const { fromNode, toNode } = input;
+  const edgeVariant = resolveEdgeVariant({ edge: input.edge, toNode });
   const isFork = input.edge.kind === 'fork';
   const isHighlighted =
     input.highlightedIds.has(input.edge.source) && input.highlightedIds.has(input.edge.target);
 
-  return { edge: input.edge, pathD, isFork, isHighlighted };
+  let pathD = '';
+  if (edgeVariant === 'sequence') {
+    const startX = fromNode.position.x + TREE_SPINE_OFFSET_X;
+    const startY = fromNode.position.y + fromNode.height;
+    const endX = toNode.position.x + TREE_SPINE_OFFSET_X;
+    const endY = toNode.position.y;
+    if (endY >= startY) {
+      const midY = (startY + endY) / 2;
+      pathD = [
+        `M ${String(startX)} ${String(startY)}`,
+        `C ${String(startX)} ${String(midY)}, ${String(endX)} ${String(midY)}, ${String(endX)} ${String(endY)}`,
+      ].join(' ');
+    }
+  }
+
+  const isTreeDownRight =
+    toNode.position.x > fromNode.position.x + 16
+    && toNode.position.y >= fromNode.position.y + fromNode.height - 12;
+  if (isFork && isTreeDownRight) {
+    const startX = fromNode.position.x + TREE_SPINE_OFFSET_X;
+    const startY = fromNode.position.y + fromNode.height;
+    const endX = toNode.position.x;
+    const endY = toNode.position.y + toNode.height / 2;
+    const c1y = startY + (endY - startY) * 0.72;
+    const c2x = startX + (endX - startX) * 0.36;
+    pathD = [
+      `M ${String(startX)} ${String(startY)}`,
+      `C ${String(startX)} ${String(c1y)}, ${String(c2x)} ${String(endY)}, ${String(endX)} ${String(endY)}`,
+    ].join(' ');
+  }
+
+  if (pathD.length === 0) {
+    const fromX = fromNode.position.x + fromNode.width;
+    const fromY = fromNode.position.y + fromNode.height / 2;
+    const toX = toNode.position.x;
+    const toY = toNode.position.y + toNode.height / 2;
+    let bend = Math.min(120, Math.max(42, Math.abs(toX - fromX) * 0.35));
+    if (toX < fromX + 16) {
+      bend = 84;
+    }
+    const c1x = fromX + bend;
+    const c2x = toX - bend;
+    pathD = [
+      `M ${String(fromX)} ${String(fromY)}`,
+      `C ${String(c1x)} ${String(fromY)}, ${String(c2x)} ${String(toY)}, ${String(toX)} ${String(toY)}`,
+    ].join(' ');
+  }
+
+  return { edge: input.edge, pathD, isFork, edgeVariant, isHighlighted };
 }
 
 /**
@@ -157,7 +210,7 @@ export function computeFitViewport(input: {
 }
 
 /**
- * 根据状态筛选与搜索关键词过滤会话地图节点，并保留两端均可见的边。
+ * 根据状态筛选与搜索关键词（支持 ID、问答、模型、前后台类型与多 Bot 标识）过滤会话地图节点。
  * @param input 原始节点数组、边数组、状态筛选项与搜索关键词。
  * @returns 过滤后的节点与有效边集合。
  */
@@ -175,11 +228,16 @@ export function filterNodesAndEdges(input: {
     if (input.stateFilter !== 'all' && item.state !== input.stateFilter) return false;
     if (cleanKw.length === 0) return true;
 
+    const handledText = item.handledBotIds.join(',').toLowerCase();
     return (
       item.id.toLowerCase().includes(cleanKw)
       || item.promptPreview.toLowerCase().includes(cleanKw)
       || item.replyPreview.toLowerCase().includes(cleanKw)
       || item.model.toLowerCase().includes(cleanKw)
+      || item.kind.toLowerCase().includes(cleanKw)
+      || item.originBotId.toLowerCase().includes(cleanKw)
+      || item.currentBotId.toLowerCase().includes(cleanKw)
+      || handledText.includes(cleanKw)
     );
   });
 
@@ -191,7 +249,7 @@ export function filterNodesAndEdges(input: {
 }
 
 /**
- * 批量生成全部可见图谱边的三次贝塞尔曲线路径数组。
+ * 批量生成全部可见图谱边的贝塞尔曲线路径数组。
  * @param input 边集合、节点坐标索引表及血缘高亮节点集合。
  * @returns 连线路径数组。
  */

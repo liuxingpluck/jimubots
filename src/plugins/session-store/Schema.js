@@ -6,12 +6,16 @@
  */
 import * as sqliteCore from 'drizzle-orm/sqlite-core';
 import * as recordUtils from '../../utils/RecordUtils.js';
+import * as sessionUtils from '../../utils/SessionUtils.js';
 
 /** 会话元数据表（主键为 20 位时间有序会话编号）。 */
 export const sessionsTable = sqliteCore.sqliteTable('sessions', {
   id: sqliteCore.text('id').primaryKey(),                         /** 20 位时间有序会话唯一编号 */
   botId: sqliteCore.text('bot_id').notNull(),                     /** 关联机器人配置 ID */
   botName: sqliteCore.text('bot_name').notNull(),                 /** 关联机器人显示名称 */
+  originBotId: sqliteCore.text('origin_bot_id').notNull().default(''),      /** 来源机器人 ID */
+  currentBotId: sqliteCore.text('current_bot_id').notNull().default(''),    /** 当前处理机器人 ID */
+  handledBotIds: sqliteCore.text('handled_bot_ids').notNull().default('[]'), /** 历史处理机器人 ID JSON 数组 */
   workspace: sqliteCore.text('workspace').notNull(),              /** 绑定的工作区名称 */
   kind: sqliteCore.text('kind').notNull(),                        /** 会话类型（front / work） */
   channel: sqliteCore.text('channel').notNull(),                  /** 会话来源渠道（cli / http / feishu） */
@@ -55,20 +59,23 @@ export const botMessagesTable = sqliteCore.sqliteTable('bot_messages', {
 /** sessions 表幂等建表 DDL（每列附对齐 SQL 中文注释，预留 ext_json 扩展列）。 */
 export const SESSIONS_CREATE_SQL = `
 CREATE TABLE IF NOT EXISTS sessions (
-  id          TEXT    PRIMARY KEY,                    -- 20 位时间有序会话编号
-  bot_id      TEXT    NOT NULL,                       -- 归属机器人 ID
-  bot_name    TEXT    NOT NULL,                       -- 归属机器人展示名称
-  workspace   TEXT    NOT NULL,                       -- 关联工作区名称
-  kind        TEXT    NOT NULL,                       -- 会话类型（front / back）
-  channel     TEXT    NOT NULL,                       -- 来源渠道标识（http / cli / feishu）
-  model       TEXT    NOT NULL,                       -- 当前会话绑定的模型标识
-  state       TEXT    NOT NULL,                       -- 运行状态（idle / running / done / stopped / failed / archived）
-  steps       INTEGER NOT NULL,                       -- 已推进的推理轮次数
-  reply       TEXT    NOT NULL,                       -- 最近一次最终回复或中止说明
-  meta_json   TEXT    NOT NULL,                       -- 序列化后的扩展元数据 JSON
-  ext_json    TEXT    NOT NULL DEFAULT '{}',          -- 预留扩展字段 JSON，未知新字段先落此列避免频繁改表
-  created_at  INTEGER NOT NULL,                       -- 创建毫秒时间戳
-  updated_at  INTEGER NOT NULL                        -- 最近更新毫秒时间戳
+  id              TEXT    PRIMARY KEY,                    -- 20 位时间有序会话编号
+  bot_id          TEXT    NOT NULL,                       -- 归属机器人 ID
+  bot_name        TEXT    NOT NULL,                       -- 归属机器人展示名称
+  origin_bot_id   TEXT    NOT NULL DEFAULT '',            -- 发起本会话的来源机器人 ID
+  current_bot_id  TEXT    NOT NULL DEFAULT '',            -- 当前正在处理本会话的机器人 ID
+  handled_bot_ids TEXT    NOT NULL DEFAULT '[]',          -- 历史处理过的机器人 ID 数组 JSON（去重保序）
+  workspace       TEXT    NOT NULL,                       -- 关联工作区名称
+  kind            TEXT    NOT NULL,                       -- 会话类型（front / work）
+  channel         TEXT    NOT NULL,                       -- 来源渠道标识（http / cli / feishu）
+  model           TEXT    NOT NULL,                       -- 当前会话绑定的模型标识
+  state           TEXT    NOT NULL,                       -- 运行状态（idle / running / done / stopped / failed / archived）
+  steps           INTEGER NOT NULL,                       -- 已推进的推理轮次数
+  reply           TEXT    NOT NULL,                       -- 最近一次最终回复或中止说明
+  meta_json       TEXT    NOT NULL,                       -- 序列化后的扩展元数据 JSON
+  ext_json        TEXT    NOT NULL DEFAULT '{}',          -- 预留扩展字段 JSON，未知新字段先落此列避免频繁改表
+  created_at      INTEGER NOT NULL,                       -- 创建毫秒时间戳
+  updated_at      INTEGER NOT NULL                        -- 最近更新毫秒时间戳
 );`.trim();
 
 /** messages 表幂等建表 DDL（每列附对齐 SQL 中文注释，预留 ext_json 扩展列）。 */
@@ -104,7 +111,7 @@ CREATE TABLE IF NOT EXISTS bot_messages (
 export const SESSION_INDEXES_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_sessions_bot_updated ON sessions (bot_id, id DESC);',
   'CREATE INDEX IF NOT EXISTS idx_messages_session_seq ON messages (session_id, seq ASC, id ASC);',
-  'CREATE INDEX IF NOT EXISTS idx_bot_messages_bot_time ON bot_messages(bot_id, id);',
+  'CREATE INDEX IF NOT EXISTS idx_bot_messages_bot_created ON bot_messages(bot_id, created_at DESC, id DESC);',
 ];
 
 /**
@@ -166,6 +173,27 @@ function parseToolCallsJson(rawJson) {
 }
 
 /**
+ * 解析并规整 handled_bot_ids JSON 数组（去重保序，并兜底补入来源与当前 Bot）。
+ * @param {{ readonly rawJson: unknown, readonly ensureIds: readonly string[] }} input JSON 原串与必含 Bot 列表。
+ * @returns {string[]} 规整后的机器人 ID 数组。
+ */
+export function parseHandledBotIdsJson(input) {
+  /** @type {unknown} */
+  let decoded = [];
+  if (typeof input.rawJson === 'string' && input.rawJson.trim().length > 0) {
+    try {
+      decoded = JSON.parse(input.rawJson);
+    } catch {
+      decoded = [];
+    }
+  }
+  return sessionUtils.规整去重标识列表({
+    rawList: decoded,
+    ensureIds: input.ensureIds,
+  });
+}
+
+/**
  * 转为会话摘要：将数据库查询出的 sessions 表记录行转换为 StoredSessionSummary 结构。
  * @param {typeof sessionsTable.$inferSelect} dbRow Drizzle 查询出的会话记录。
  * @returns {import('../../Types.ts').StoredSessionSummary} 规整后的会话摘要对象。
@@ -186,10 +214,34 @@ export function buildSessionSummary(dbRow) {
   let state = parseOptionalSessionState(dbRow.state);
   if (state === undefined) state = 'idle';
 
+  let originBotId = '';
+  if (typeof dbRow.originBotId === 'string' && dbRow.originBotId.trim().length > 0) {
+    originBotId = dbRow.originBotId.trim();
+  }
+  if (originBotId.length === 0) {
+    originBotId = 读取扩展文本({ meta: parsedMeta, key: 'originBotId', fallback: dbRow.botId });
+  }
+
+  let currentBotId = '';
+  if (typeof dbRow.currentBotId === 'string' && dbRow.currentBotId.trim().length > 0) {
+    currentBotId = dbRow.currentBotId.trim();
+  }
+  if (currentBotId.length === 0) {
+    currentBotId = 读取扩展文本({ meta: parsedMeta, key: 'currentBotId', fallback: dbRow.botId });
+  }
+
+  const handledBotIds = parseHandledBotIdsJson({
+    rawJson: dbRow.handledBotIds,
+    ensureIds: [originBotId, currentBotId, dbRow.botId],
+  });
+
   return {
     id: dbRow.id,                  /** 20 位会话唯一 ID */
     botId: dbRow.botId,            /** 机器人 ID */
     botName: dbRow.botName,        /** 机器人名称 */
+    originBotId,                   /** 来源机器人 ID */
+    currentBotId,                  /** 当前处理机器人 ID */
+    handledBotIds,                 /** 历史处理机器人 ID 列表 */
     workspace: dbRow.workspace,    /** 绑定工作区 */
     kind: dbRow.kind,              /** 会话类型 */
     channel: dbRow.channel,        /** 来源渠道 */

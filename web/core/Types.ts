@@ -105,6 +105,9 @@ export interface SessionSummary {
   readonly id: string;                        /** 20 位时间有序会话主键 */
   readonly botId: string;                     /** 归属机器人 ID */
   readonly botName: string;                   /** 归属机器人名称 */
+  readonly originBotId?: string;              /** 来源机器人 ID */
+  readonly currentBotId?: string;             /** 当前正在处理的机器人 ID */
+  readonly handledBotIds?: readonly string[]; /** 历史处理过的机器人 ID 列表 */
   readonly workspace: string;                 /** 绑定工作区名称 */
   readonly kind: string;                      /** 会话类型标识 */
   readonly channel: string;                   /** 入站渠道标识 */
@@ -203,10 +206,14 @@ export interface ChatStreamEntry {
 
 /** 单条并发运行中会话的实时状态追踪元信息。 */
 export interface RunningTurnMeta {
-  readonly sessionId: string;         /** 20 位会话编号 */
-  readonly botId: string;             /** 所属机器人 ID */
-  readonly botName: string;           /** 所属机器人名称 */
-  readonly model?: string;            /** 本轮实际运行的模型标识 */
+  readonly sessionId: string;                 /** 20 位会话编号 */
+  readonly botId: string;                     /** 所属机器人 ID */
+  readonly botName: string;                   /** 所属机器人名称 */
+  readonly originBotId?: string;              /** 来源机器人 ID */
+  readonly currentBotId?: string;             /** 当前正在处理的机器人 ID */
+  readonly handledBotIds?: readonly string[]; /** 历史处理过的机器人 ID 列表 */
+  readonly kind?: string;                     /** 会话类型标识（front / work） */
+  readonly model?: string;                    /** 本轮实际运行的模型标识 */
   readonly state: SessionState;       /** 最新实时运行状态 */
   readonly steps: number;             /** 累计推理步数 */
   readonly liveReplyPreview: string;  /** SSE 流最新回复预览 */

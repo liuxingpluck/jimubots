@@ -9,6 +9,21 @@ import * as recordUtils from '../../utils/RecordUtils.js';
 /** 20 位数字会话编号校验正则。 */
 const SESSION_ID20_RE = /^\d{20}$/u;
 
+/** 外部渠道 metadata 严禁覆盖的系统保留元数据键名集合。 */
+const RESERVED_META_KEYS = new Set([
+  'scopeKey',
+  'botId',
+  'botName',
+  'workspace',
+  'channel',
+  'sender',
+  'forkFromSessionId',
+  'originBotId',
+  'currentBotId',
+  'handledBotIds',
+  'maxSteps',
+]);
+
 /**
  * 读取非空字符串字段（缺省或全空白返回兜底值）。
  * 建议英文：readTrimmedOrFallback
@@ -96,7 +111,7 @@ function 构造会话元数据(input) {
   const meta = {};
   if (recordUtils.isPlainObject(input.metadata)) {
     for (const [key, value] of Object.entries(input.metadata)) {
-      if (recordUtils.RESERVED_PROTO_KEYS.has(key)) continue;
+      if (recordUtils.RESERVED_PROTO_KEYS.has(key) || RESERVED_META_KEYS.has(key)) continue;
       meta[key] = value;
     }
   }
@@ -105,32 +120,53 @@ function 构造会话元数据(input) {
   meta.workspace = input.bot.workspace;
   meta.channel = input.channel;
   meta.sender = input.sender;
+  meta.originBotId = input.bot.botId;
+  meta.currentBotId = input.bot.botId;
+  meta.handledBotIds = [input.bot.botId];
   if (input.scopeKey.length > 0) meta.scopeKey = input.scopeKey;
   if (input.forkFromSessionId.length > 0) meta.forkFromSessionId = input.forkFromSessionId;
   return meta;
 }
 
 /**
- * 生成 1 秒合并分组键（默认格式 channel:botId[:scope:scopeKey][:fork:forkId]）。
+ * 生成 1 秒合并分组键（含 channel/botId/scopeKey/sender/model/sessionKind/fork，自定义键强制加前缀命名空间）。
  * 建议英文：resolveMergeKey
  * @param {{
  *   readonly channel: string,
  *   readonly botId: string,
  *   readonly scopeKey: string,
+ *   readonly sender: string,
+ *   readonly model: string,
+ *   readonly sessionKind: string,
  *   readonly forkFromSessionId: string,
  *   readonly mergeKey?: string,
- * }} input 渠道、机器人、隔离域、分叉编号与可选自定义键。
+ * }} input 渠道、机器人、隔离域、发言人、模型、会话类型、分叉编号与可选自定义键。
  * @returns {string} 合并分组键。
  */
 function 计算合并分组键(input) {
   const customKey = 读取非空文本({ value: input.mergeKey, fallback: '' });
-  if (customKey.length > 0) return customKey;
+  if (customKey.length > 0) {
+    const namespaced = `${input.channel}:${input.botId}:${input.scopeKey}:${customKey}`;
+    return JSON.stringify([
+      'custom',
+      namespaced,
+      input.sender,
+      input.model,
+      input.sessionKind,
+      input.forkFromSessionId,
+    ]);
+  }
 
-  let scopePart = '';
-  if (input.scopeKey.length > 0) scopePart = `:scope:${input.scopeKey}`;
-  let forkPart = '';
-  if (input.forkFromSessionId.length > 0) forkPart = `:fork:${input.forkFromSessionId}`;
-  return `${input.channel}:${input.botId}${scopePart}${forkPart}`;
+  return JSON.stringify([
+    'default',
+    input.channel,
+    input.botId,
+    input.scopeKey,
+    input.sender,
+    input.model,
+    input.sessionKind,
+    input.forkFromSessionId,
+  ]);
 }
 
 /**
@@ -157,7 +193,14 @@ export function 接收渠道消息(params) {
   const bot = 解析机器人与模型({ bus: params.bus, botId: input.botId, model: input.model });
   const meta = 构造会话元数据({ bot, channel, sender, scopeKey, forkFromSessionId, metadata: input.metadata });
   const mergeKey = 计算合并分组键({
-    channel, botId: bot.botId, scopeKey, forkFromSessionId, mergeKey: input.mergeKey,
+    channel,
+    botId: bot.botId,
+    scopeKey,
+    sender,
+    model: bot.model,
+    sessionKind,
+    forkFromSessionId,
+    mergeKey: input.mergeKey,
   });
 
   /**
@@ -168,7 +211,16 @@ export function 接收渠道消息(params) {
   const dispatch = async (mergedText) => {
     const session = params.bus.callFn({
       from: 'bots', plugin: 'sessions', fn: 'create',
-      args: [{ kind: sessionKind, model: bot.model, meta }],
+      args: [
+        {
+          kind: sessionKind,
+          model: bot.model,
+          originBotId: bot.botId,
+          currentBotId: bot.botId,
+          handledBotIds: [bot.botId],
+          meta,
+        },
+      ],
       reason: '统一渠道收件：窗口收口后新建 20 位并发会话并开跑',
     });
     session.appendMessage({ content: mergedText });

@@ -1,8 +1,8 @@
 /**
  * 积木 AI 会话地图单节点卡片组件：
- * 1. 展示 20 位会话短 ID、时钟、状态徽章（运行态含呼吸灯与步数）、工具计数及双层文本预览；
- * 2. 缩放低于 0.58 时自动切换概览 LOD 模式（大标题 + 状态色条）；
- * 3. 支持按住卡片顶栏拖拽微调世界坐标（与画布空白平移互不干扰），并提供定位/轨迹/分叉/停止微按钮。
+ * 1. 清晰区分「前台」主干节点与「后台」work 分支节点，并在多 Bot 协作时展示紧凑归属轨迹；
+ * 2. 缩放低于 0.58 时自动切换概览 LOD 模式；
+ * 3. 支持按住卡片顶栏拖拽微调世界坐标，并提供定位/轨迹/分叉/停止微按钮。
  */
 import * as antdIcons from '@ant-design/icons';
 import * as antd from 'antd';
@@ -12,22 +12,22 @@ import type * as mapTypes from './MapTypes.ts';
 
 /** 节点卡片组件属性。 */
 export interface MapNodeCardProps {
-  readonly item: mapTypes.MapLayoutNode;                    /** 排版后的节点数据与坐标 */
-  readonly isOverview: boolean;                             /** 是否处于缩放概览 LOD 模式 */
-  readonly isSelected: boolean;                             /** 是否为当前选中节点 */
-  readonly isHighlighted: boolean;                          /** 是否处于当前血缘高亮链 */
-  readonly isDimmed: boolean;                               /** 存在血缘高亮时非相关节点淡化 */
-  readonly onSelect: (input: { readonly sessionId: string }) => void;      /** 选中节点回调 */
-  readonly onLocateChat: (input: { readonly sessionId: string }) => void;  /** 定位到对话流回调 */
-  readonly onInspectLog: (input: { readonly sessionId: string }) => void;  /** 打开执行轨迹抽屉回调 */
-  readonly onForkNode: (input: { readonly sessionId: string }) => void;    /** 聚焦从此节点分叉回调 */
-  readonly onStopSession: (input: { readonly sessionId: string }) => void; /** 停止运行中会话回调 */
+  readonly item: mapTypes.MapLayoutNode;                                    /** 排版后的节点数据与坐标 */
+  readonly isOverview: boolean;                                             /** 是否处于缩放概览 LOD 模式 */
+  readonly isSelected: boolean;                                             /** 是否为当前选中节点 */
+  readonly isHighlighted: boolean;                                          /** 是否处于当前血缘高亮链 */
+  readonly isDimmed: boolean;                                               /** 存在血缘高亮时非相关节点淡化 */
+  readonly onSelect: (input: { readonly sessionId: string }) => void;       /** 选中节点回调 */
+  readonly onLocateChat: (input: { readonly sessionId: string }) => void;   /** 定位到对话流回调 */
+  readonly onInspectLog: (input: { readonly sessionId: string }) => void;   /** 打开执行轨迹抽屉回调 */
+  readonly onForkNode: (input: { readonly sessionId: string }) => void;     /** 聚焦从此节点分叉回调 */
+  readonly onStopSession: (input: { readonly sessionId: string }) => void;  /** 停止运行中会话回调 */
   readonly onDragStart: (input: {
     readonly sessionId: string;
     readonly clientX: number;
     readonly clientY: number;
     readonly startPos: mapTypes.MapPosition;
-  }) => void;                                               /** 按住顶部栏开始拖拽回调 */
+  }) => void;                                                               /** 按住顶部栏开始拖拽回调 */
 }
 
 /** 状态语义文案与样式修饰名查表。 */
@@ -43,7 +43,7 @@ const STATE_BADGE_MAP: Readonly<
 };
 
 /**
- * 格式化 20 位时间编号为紧凑短标签（MMDD·HH:mm:ss·末4位）。
+ * 格式化 20 位时间编号为紧凑短标签（HH:mm:ss #末4位）。
  * @param input 原始 20 位会话编号。
  * @returns 可读短 ID 标签。
  */
@@ -71,13 +71,65 @@ function formatDurationCompact(input: { readonly ms: number }): string {
 }
 
 /**
- * 渲染单张会话地图二维卡片（支持详细模式与缩放概览 LOD 模式）。
+ * 构建卡片底部展示的多 Bot 归属摘要（单 Bot 简洁展示，多 Bot 展示流转协作轨迹）。
+ * @param input 会话地图节点。
+ * @returns 展示文案、多 Bot 标识与悬停详情提示。
+ */
+function buildCardBotSummary(input: { readonly node: mapTypes.SessionMapNode }): {
+  readonly label: string;
+  readonly isMulti: boolean;
+  readonly tooltip: string;
+} {
+  const node = input.node;
+  const seen = new Set<string>();
+  const chain: string[] = [];
+  for (const cand of [node.originBotId, ...node.handledBotIds, node.currentBotId, node.botId]) {
+    const clean = cand.trim();
+    if (clean.length > 0 && !seen.has(clean)) {
+      seen.add(clean);
+      chain.push(clean);
+    }
+  }
+  const firstBot = chain[0];
+  if (firstBot === undefined) return { label: '', isMulti: false, tooltip: '' };
+
+  if (chain.length === 1) {
+    return {
+      label: firstBot,
+      isMulti: false,
+      tooltip: `处理机器人：${firstBot}`,
+    };
+  }
+
+  let origin = firstBot;
+  if (node.originBotId.trim().length > 0) {
+    origin = node.originBotId.trim();
+  }
+  const tailBot = chain[chain.length - 1];
+  let current = origin;
+  if (tailBot !== undefined) {
+    current = tailBot;
+  }
+  if (node.currentBotId.trim().length > 0) {
+    current = node.currentBotId.trim();
+  }
+  let label = `${origin} → ${current}`;
+  if (chain.length > 2) {
+    label = `${origin} → ${current} (${String(chain.length)})`;
+  }
+  const tooltip = `来源：${origin} ｜ 当前：${current} ｜ 轨迹：${chain.join(' → ')}`;
+  return { label, isMulti: true, tooltip };
+}
+
+/**
+ * 渲染单张会话地图二维卡片（支持详细模式、前后台类型分层与缩放概览 LOD 模式）。
  * @param props 卡片状态与交互回调属性。
  * @returns 卡片 JSX 元素。
  */
 function MapNodeCardInner(props: MapNodeCardProps): react.JSX.Element {
   const node = props.item.node;
   const pos = props.item.position;
+  const isWork = node.kind === 'work';
   let stateMeta = STATE_BADGE_MAP.idle;
   const matchedMeta = STATE_BADGE_MAP[node.state];
   if (matchedMeta !== undefined) {
@@ -85,6 +137,12 @@ function MapNodeCardInner(props: MapNodeCardProps): react.JSX.Element {
   }
 
   let cardClass = `jb-smap-card jb-smap-card--${stateMeta.mod}`;
+  if (isWork) {
+    cardClass += ' jb-smap-card--kind-work';
+  }
+  if (!isWork) {
+    cardClass += ' jb-smap-card--kind-front';
+  }
   if (props.isOverview) {
     cardClass += ' is-overview';
   }
@@ -117,6 +175,24 @@ function MapNodeCardInner(props: MapNodeCardProps): react.JSX.Element {
   let statusLabel = stateMeta.label;
   if (node.state === 'running') {
     statusLabel = `运行 · ${String(node.steps)}步`;
+  }
+
+  let kindLabel = '前台';
+  let kindChipCls = 'jb-smap-card__kind-chip jb-smap-card__kind-chip--front';
+  let kindTitle = '前台对话主干会话';
+  if (isWork) {
+    kindLabel = '后台';
+    kindChipCls = 'jb-smap-card__kind-chip jb-smap-card__kind-chip--work';
+    kindTitle = '后台 work 任务分支';
+    if (node.forkFromSessionId !== null) {
+      kindTitle = `后台 work 任务分支（派生自 ${node.forkFromSessionId}）`;
+    }
+  }
+  const showManualForkChip = node.forkFromSessionId !== null && !isWork;
+  const botSummary = buildCardBotSummary({ node });
+  let botPillCls = 'jb-smap-card__bot-pill';
+  if (botSummary.isMulti) {
+    botPillCls += ' jb-smap-card__bot-pill--multi';
   }
 
   const handleHeadPointerDown = (ev: React.PointerEvent<HTMLDivElement>): void => {
@@ -156,11 +232,14 @@ function MapNodeCardInner(props: MapNodeCardProps): react.JSX.Element {
       >
         <div className="jb-smap-card__id-wrap">
           <antdIcons.HolderOutlined className="jb-smap-card__grip" />
+          <span className={kindChipCls} title={kindTitle}>
+            {kindLabel}
+          </span>
           <span className="jb-smap-card__id" title={node.id}>
             {formatShortId20({ sessionId: node.id })}
           </span>
-          {node.forkFromSessionId !== null && (
-            <span className="jb-smap-card__fork-chip" title={`分叉自 ${node.forkFromSessionId}`}>
+          {showManualForkChip && (
+            <span className="jb-smap-card__fork-chip" title={`分叉自 ${String(node.forkFromSessionId)}`}>
               分叉
             </span>
           )}
@@ -200,9 +279,16 @@ function MapNodeCardInner(props: MapNodeCardProps): react.JSX.Element {
           className="jb-smap-card__foot"
           onPointerDown={(ev) => ev.stopPropagation()}
         >
-          <span className="jb-smap-card__clock">
-            {formatDurationCompact({ ms: node.elapsedMs })}
-          </span>
+          <div className="jb-smap-card__foot-meta">
+            <span className="jb-smap-card__clock">
+              {formatDurationCompact({ ms: node.elapsedMs })}
+            </span>
+            {botSummary.label.length > 0 && (
+              <span className={botPillCls} title={botSummary.tooltip}>
+                {botSummary.label}
+              </span>
+            )}
+          </div>
           <div className="jb-smap-card__actions">
             <antd.Tooltip title="定位到对话流">
               <button

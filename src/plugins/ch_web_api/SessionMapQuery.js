@@ -195,8 +195,23 @@ export function mergeStoredAndMemorySessions(input) {
         if (mem.row.state === 'running') {
           nextUpdated = Math.max(existing.updatedAt, input.nowMs);
         }
+        let nextOrigin = existing.originBotId;
+        if (mem.row.originBotId.length > 0) {
+          nextOrigin = mem.row.originBotId;
+        }
+        let nextCurrent = existing.currentBotId;
+        if (mem.row.currentBotId.length > 0) {
+          nextCurrent = mem.row.currentBotId;
+        }
+        let nextHandled = existing.handledBotIds;
+        if (mem.row.handledBotIds.length > 0) {
+          nextHandled = mem.row.handledBotIds;
+        }
         byId.set(mem.row.id, {
           ...existing,
+          originBotId: nextOrigin,
+          currentBotId: nextCurrent,
+          handledBotIds: nextHandled,
           model: mem.row.model,
           state: mem.row.state,
           steps: mem.row.steps,
@@ -227,10 +242,25 @@ export function mergeStoredAndMemorySessions(input) {
     if (mem.runStartedAt > 0 && mem.runStartedAt < createdAt) {
       createdAt = mem.runStartedAt;
     }
+    let originBotId = mem.row.originBotId;
+    if (originBotId.length === 0) {
+      originBotId = memBotId;
+    }
+    let currentBotId = mem.row.currentBotId;
+    if (currentBotId.length === 0) {
+      currentBotId = memBotId;
+    }
+    let handledBotIds = mem.row.handledBotIds;
+    if (handledBotIds.length === 0 && currentBotId.length > 0) {
+      handledBotIds = [currentBotId];
+    }
     byId.set(mem.row.id, {
       id: mem.row.id,
       botId: memBotId,
       botName: memBotName,
+      originBotId,
+      currentBotId,
+      handledBotIds,
       workspace: memWorkspace,
       kind: mem.row.kind,
       channel: memChannel,

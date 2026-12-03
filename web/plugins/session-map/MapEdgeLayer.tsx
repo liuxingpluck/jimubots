@@ -1,6 +1,6 @@
 /**
  * 积木 AI 会话地图 SVG 连线图层与空态引导视图组件：
- * 渲染青紫发光分叉箭头连线与批次演进虚线，并在无节点或无匹配筛选结果时显示清晰引导。
+ * 渲染主干纵向演进虚线、前台→后台 work 派生线（暖琥珀）与手动分叉线（青色），并在无节点时显示清晰引导。
  */
 import * as antdIcons from '@ant-design/icons';
 import * as antd from 'antd';
@@ -13,7 +13,7 @@ export interface MapEdgesSvgProps {
 }
 
 /**
- * 渲染全部会话血缘分叉实线与时间演进虚线 SVG 图层。
+ * 渲染全部会话主干演进虚线、work 后台派生线与手动分叉连线 SVG 图层。
  * @param props 连线路径集合。
  * @returns SVG 连线图层 JSX 元素。
  */
@@ -33,6 +33,17 @@ export function MapEdgesSvg(props: MapEdgesSvgProps): react.JSX.Element {
           <path d="M 0 1 L 10 5 L 0 9 z" className="jb-smap-arrow-head" />
         </marker>
         <marker
+          id="jb-smap-arrow-work"
+          viewBox="0 0 10 10"
+          refX="8"
+          refY="5"
+          markerWidth="6"
+          markerHeight="6"
+          orient="auto"
+        >
+          <path d="M 0 1 L 10 5 L 0 9 z" className="jb-smap-arrow-head jb-smap-arrow-head--work" />
+        </marker>
+        <marker
           id="jb-smap-arrow-hl"
           viewBox="0 0 10 10"
           refX="8"
@@ -46,7 +57,10 @@ export function MapEdgesSvg(props: MapEdgesSvgProps): react.JSX.Element {
       </defs>
       {props.edgeCurves.map((curve) => {
         let edgeCls = 'jb-smap-edge jb-smap-edge--seq';
-        if (curve.isFork) {
+        if (curve.edgeVariant === 'work') {
+          edgeCls = 'jb-smap-edge jb-smap-edge--work';
+        }
+        if (curve.edgeVariant === 'fork') {
           edgeCls = 'jb-smap-edge jb-smap-edge--fork';
         }
         if (curve.isHighlighted) {
@@ -56,7 +70,10 @@ export function MapEdgesSvg(props: MapEdgesSvgProps): react.JSX.Element {
         if (curve.isFork && curve.isHighlighted) {
           markerEnd = 'url(#jb-smap-arrow-hl)';
         }
-        if (curve.isFork && !curve.isHighlighted) {
+        if (curve.isFork && !curve.isHighlighted && curve.edgeVariant === 'work') {
+          markerEnd = 'url(#jb-smap-arrow-work)';
+        }
+        if (curve.isFork && !curve.isHighlighted && curve.edgeVariant === 'fork') {
           markerEnd = 'url(#jb-smap-arrow)';
         }
         return <path key={curve.edge.id} d={curve.pathD} className={edgeCls} markerEnd={markerEnd} />;
@@ -67,9 +84,9 @@ export function MapEdgesSvg(props: MapEdgesSvgProps): react.JSX.Element {
 
 /** 地图空态或筛选零结果提示组件属性。 */
 export interface MapEmptyOverlayProps {
-  readonly totalCount: number;     /** 总节点数 */
-  readonly filteredCount: number;  /** 当前过滤后可见节点数 */
-  readonly loadingMap: boolean;    /** 是否正在加载图谱 */
+  readonly totalCount: number;        /** 总节点数 */
+  readonly filteredCount: number;     /** 当前过滤后可见节点数 */
+  readonly loadingMap: boolean;       /** 是否正在加载图谱 */
   readonly onClearFilter: () => void; /** 清除筛选回调 */
 }
 
@@ -84,7 +101,7 @@ export function MapEmptyOverlay(props: MapEmptyOverlayProps): react.JSX.Element 
       <div className="jb-smap-empty">
         <antdIcons.DeploymentUnitOutlined className="jb-smap-empty__icon" />
         <strong>当前机器人尚无会话节点</strong>
-        <p>直接在下方输入框连续发送多条消息，即可在二维画布上实时生成并发泳道与分叉血缘图谱。</p>
+        <p>直接在下方输入框发送消息，即可在画布上实时生成前台主干与后台分支树形会话图谱。</p>
       </div>
     );
   }

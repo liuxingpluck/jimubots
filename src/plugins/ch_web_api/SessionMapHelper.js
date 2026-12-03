@@ -1,9 +1,10 @@
 // @ts-check
 /**
  * 积木 AI 会话地图快照组装与并发波次/血缘图计算辅助模块（归属 ch_web_api 插件目录）：
- * 生成受控字节短预览、耗时与工具调用统计，按 15 秒起始间隔或时间窗重叠划分并发波次并构建图谱边。
+ * 生成受控字节短预览、多 Bot 归属轨迹、耗时与工具调用统计，并组装前后台树形与主干脉络边。
  */
 import * as recordUtils from '../../utils/RecordUtils.js';
+import * as sessionUtils from '../../utils/SessionUtils.js';
 
 /** 用户首句预览最大字符数。 */
 const PROMPT_PREVIEW_MAX_CHARS = 160;
@@ -26,6 +27,10 @@ const ID20_RE = /^\d{20}$/u;
  * @property {string} id 20 位时间有序会话编号。
  * @property {string} botId 归属机器人 ID。
  * @property {string} botName 归属机器人展示名称。
+ * @property {string} originBotId 来源机器人 ID。
+ * @property {string} currentBotId 当前正在处理的机器人 ID。
+ * @property {readonly string[]} handledBotIds 历史处理过的机器人 ID 列表（去重保序）。
+ * @property {string} kind 会话类型（front / work 等）。
  * @property {import('../../Types.ts').SessionState} state 运行状态。
  * @property {number} steps 累计模型推理步数。
  * @property {string} model 模型标识。
@@ -41,7 +46,7 @@ const ID20_RE = /^\d{20}$/u;
  */
 
 /**
- * 会话地图边结构（fork 显式分叉线 / sequence 批次脉络线）。
+ * 会话地图边结构（fork 显式分叉线 / sequence 主干时序演进线）。
  * @typedef {Object} SessionMapEdge
  * @property {string} id 边唯一编号。
  * @property {string} source 起点会话编号。
@@ -101,7 +106,38 @@ function readMemoryStats(memSession) {
 }
 
 /**
- * 组装完整会话地图节点与图谱边（含并发波次划分、fork 边与时间演进 sequence 边）。
+ * 从会话摘要中解析去重后的来源/当前/历史处理机器人三列（缺失时安全回落至 botId）。
+ * @param {import('../../Types.ts').StoredSessionSummary} item 会话摘要。
+ * @returns {{
+ *   readonly originBotId: string,
+ *   readonly currentBotId: string,
+ *   readonly handledBotIds: string[],
+ * }} 多 Bot 归属三列。
+ */
+function resolveNodeBotAttribution(item) {
+  let originBotId = '';
+  if (typeof item.originBotId === 'string' && item.originBotId.trim().length > 0) {
+    originBotId = item.originBotId.trim();
+  }
+  if (originBotId.length === 0 && item.botId.trim().length > 0) {
+    originBotId = item.botId.trim();
+  }
+  let currentBotId = '';
+  if (typeof item.currentBotId === 'string' && item.currentBotId.trim().length > 0) {
+    currentBotId = item.currentBotId.trim();
+  }
+  if (currentBotId.length === 0 && item.botId.trim().length > 0) {
+    currentBotId = item.botId.trim();
+  }
+  const handledBotIds = sessionUtils.规整去重标识列表({
+    rawList: item.handledBotIds,
+    ensureIds: [originBotId, currentBotId, item.botId],
+  });
+  return { originBotId, currentBotId, handledBotIds };
+}
+
+/**
+ * 组装完整会话地图节点与图谱边（含多 Bot 归属三列、并发波次、fork 树分支边与主干 sequence 边）。
  * @param {{
  *   readonly summaries: readonly import('../../Types.ts').StoredSessionSummary[],
  *   readonly memById: ReadonlyMap<string, import('../../Types.ts').SessionInstance>,
@@ -156,11 +192,20 @@ export function assembleMapGraph(input) {
     if (ID20_RE.test(rawFork) && rawFork !== item.id) {
       forkFromSessionId = rawFork;
     }
+    let kind = 'front';
+    if (typeof item.kind === 'string' && item.kind.trim().length > 0) {
+      kind = item.kind.trim();
+    }
+    const botAttr = resolveNodeBotAttribution(item);
 
     nodes.push({
       id: item.id,
       botId: item.botId,
       botName: item.botName,
+      originBotId: botAttr.originBotId,
+      currentBotId: botAttr.currentBotId,
+      handledBotIds: botAttr.handledBotIds,
+      kind,
       state: item.state,
       steps: item.steps,
       model: item.model,
@@ -185,8 +230,6 @@ export function assembleMapGraph(input) {
   let waveIndex = 0;
   let prevCreatedAt = 0;
   let waveMaxEndAt = 0;
-  /** @type {string[]} */
-  const waveHeads = [];
   for (const node of nodes) {
     let endAt = node.createdAt;
     if (node.state === 'running') {
@@ -201,7 +244,6 @@ export function assembleMapGraph(input) {
     if (!joinsWave) {
       waveIndex += 1;
       waveMaxEndAt = endAt;
-      waveHeads.push(node.id);
     }
     if (joinsWave) {
       waveMaxEndAt = Math.max(waveMaxEndAt, endAt);
@@ -214,9 +256,12 @@ export function assembleMapGraph(input) {
   const forkPairs = new Set();
   /** @type {SessionMapEdge[]} */
   const edges = [];
+  /** @type {string[]} */
+  const trunkRootIds = [];
 
   for (const node of nodes) {
-    if (node.forkFromSessionId !== null && nodeIds.has(node.forkFromSessionId)) {
+    const hasParent = node.forkFromSessionId !== null && nodeIds.has(node.forkFromSessionId);
+    if (hasParent && node.forkFromSessionId !== null) {
       const pairKey = `${node.forkFromSessionId}->${node.id}`;
       forkPairs.add(pairKey);
       edges.push({
@@ -226,17 +271,21 @@ export function assembleMapGraph(input) {
         kind: 'fork',
       });
     }
+    if (!hasParent) {
+      trunkRootIds.push(node.id);
+    }
   }
 
-  for (let idx = 1; idx < waveHeads.length; idx += 1) {
-    const prevHead = waveHeads[idx - 1];
-    const curHead = waveHeads[idx];
-    const pairKey = `${prevHead}->${curHead}`;
+  // 主干按时间串联根节点，避免派生 work/分叉节点横插进前台主干脉络线。
+  for (let idx = 1; idx < trunkRootIds.length; idx += 1) {
+    const prevRoot = trunkRootIds[idx - 1];
+    const curRoot = trunkRootIds[idx];
+    const pairKey = `${prevRoot}->${curRoot}`;
     if (!forkPairs.has(pairKey)) {
       edges.push({
         id: `seq:${pairKey}`,
-        source: prevHead,
-        target: curHead,
+        source: prevRoot,
+        target: curRoot,
         kind: 'sequence',
       });
     }

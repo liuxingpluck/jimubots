@@ -36,29 +36,68 @@ function 是否位于源码内部(input) {
 }
 
 /**
- * 异步唤起本机 VSCode 跳转到目标文件行号（不阻塞 HTTP 响应，Windows 兼容 code.cmd 兜底）。
- * @param {{ readonly filePath: string, readonly lineStr: string }} input 真实源码路径与正整数行号字符串。
+ * 解析唤起编辑器命令行参数列表（已配置且本机存在的文件优先使用，否则回退系统 PATH 的 code / code.cmd）。
+ * 建议英文：resolveEditorCommands
+ * @param {{
+ *   readonly editorPath: string,
+ *   readonly gotoArg: string,
+ *   readonly platform?: string,
+ * }} input 可选配置编辑器路径、跳转参数与可选平台标识。
+ * @returns {readonly string[][]} 按优先级排列的启动命令列表。
+ */
+export function 解析编辑器启动命令(input) {
+  const cleanEditorPath = input.editorPath.trim();
+  if (cleanEditorPath.length > 0 && fs.existsSync(cleanEditorPath)) {
+    try {
+      if (fs.statSync(cleanEditorPath).isFile()) {
+        return [[cleanEditorPath, '--reuse-window', '--goto', input.gotoArg]];
+      }
+    } catch {
+      // 编辑器路径状态读取失败时回退默认 PATH 命令
+    }
+  }
+  let targetPlatform = String(process.platform);
+  if (input.platform !== undefined && input.platform.length > 0) {
+    targetPlatform = input.platform;
+  }
+  /** @type {string[][]} */
+  const commands = [['code', '--reuse-window', '--goto', input.gotoArg]];
+  if (targetPlatform === 'win32') {
+    commands.push(['code.cmd', '--reuse-window', '--goto', input.gotoArg]);
+  }
+  return commands;
+}
+
+/**
+ * 异步唤起本机 VSCode 跳转到目标文件行号（不阻塞 HTTP 响应，支持 dev.editor_path 与 code.cmd 兜底）。
+ * @param {{ readonly editorPath: string, readonly filePath: string, readonly lineStr: string }} input 路径与行号。
  */
 function 唤起编辑器跳转(input) {
   const gotoArg = `${input.filePath}:${input.lineStr}`;
-  try {
-    const proc = globalThis.Bun.spawn(['code', '--goto', gotoArg], { stdout: 'ignore', stderr: 'ignore' });
-    proc.unref();
-    return;
-  } catch (spawnErr) {
-    if (process.platform === 'win32') {
-      const cmdProc = globalThis.Bun.spawn(['code.cmd', '--goto', gotoArg], { stdout: 'ignore', stderr: 'ignore' });
-      cmdProc.unref();
+  const commands = 解析编辑器启动命令({ editorPath: input.editorPath, gotoArg });
+  /** @type {unknown} */
+  let lastError;
+  for (const cmd of commands) {
+    try {
+      const proc = globalThis.Bun.spawn([...cmd], { stdout: 'ignore', stderr: 'ignore' });
+      proc.unref();
       return;
+    } catch (spawnErr) {
+      lastError = spawnErr;
     }
-    throw spawnErr;
+  }
+  if (lastError !== undefined) {
+    throw new Error(recordUtils.getErrorMessage(lastError));
   }
 }
 
 /**
  * 注册本机开发调试路由（POST /api/dev/open-in-vscode），绝不向响应体暴露宿主机绝对路径。
  * 建议英文：registerDevRoutes
- * @param {{ readonly app: import('fastify').FastifyInstance }} deps Fastify 实例依赖。
+ * @param {{
+ *   readonly app: import('fastify').FastifyInstance,
+ *   readonly bus?: import('../../Bus.ts').Bus,
+ * }} deps Fastify 实例与可选总线门面依赖。
  */
 export function 注册开发调试路由(deps) {
   deps.app.post('/api/dev/open-in-vscode', async (req, reply) => {
@@ -107,8 +146,21 @@ export function 注册开发调试路由(deps) {
       return;
     }
 
+    let editorPath = '';
+    if (deps.bus !== undefined) {
+      const config = deps.bus.readVal({
+        from: 'ch_web_api',
+        plugin: 'resources',
+        key: 'config',
+        reason: '读取可选 dev.editor_path 编辑器可执行路径配置',
+      });
+      if (config.dev !== undefined && config.dev.editorPath.length > 0) {
+        editorPath = config.dev.editorPath;
+      }
+    }
+
     try {
-      唤起编辑器跳转({ filePath: realFile, lineStr });
+      唤起编辑器跳转({ editorPath, filePath: realFile, lineStr });
     } catch {
       await reply.code(500).send({ ok: false, error: 'vscode_launch_failed' });
       return;

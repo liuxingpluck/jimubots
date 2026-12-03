@@ -64,9 +64,15 @@
   transition: stroke 0.18s ease, stroke-width 0.18s ease, opacity 0.18s ease;
 
   &--seq {
-    stroke: rgba(148, 163, 184, 0.34);
-    stroke-width: 1.5;
+    stroke: rgba(148, 163, 184, 0.42);
+    stroke-width: 1.75;
     stroke-dasharray: 5 5;
+  }
+
+  &--work {
+    stroke: #f59e0b;
+    stroke-width: 2.3;
+    filter: drop-shadow(0 0 6px rgba(245, 158, 11, 0.36));
   }
 
   &--fork {
@@ -84,7 +90,12 @@
 
 [data-theme='light'] .jb-smap-edge {
   &--seq {
-    stroke: rgba(71, 84, 103, 0.3);
+    stroke: rgba(71, 84, 103, 0.35);
+  }
+
+  &--work {
+    stroke: #d97706;
+    filter: drop-shadow(0 0 4px rgba(217, 119, 6, 0.24));
   }
 
   &--fork {
@@ -95,8 +106,38 @@
 .jb-smap-arrow-head {
   fill: var(--jb-cyan);
 
+  &--work {
+    fill: #f59e0b;
+  }
+
   &.is-highlighted {
     fill: #8b5cf6;
+  }
+}
+
+.jb-smap-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--jb-text-muted);
+
+  &__dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+
+    &--front {
+      background: #38bdf8;
+    }
+
+    &--work {
+      background: #f59e0b;
+    }
+
+    &--fork {
+      background: var(--jb-cyan);
+    }
   }
 }
 

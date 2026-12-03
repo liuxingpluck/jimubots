@@ -49,13 +49,16 @@ export interface SessionMeta {
 
 /** 单场会话的核心状态行快照。 */
 export interface SessionRow {
-  readonly id: string;      /** 会话唯一 ID */
-  readonly kind: string;    /** 会话类型（如 front / work） */
-  model: string;            /** 当前绑定的模型标识 */
-  state: SessionState;      /** 当前会话运行状态 */
-  steps: number;            /** 已累计执行的模型推理步数 */
-  reply: string;            /** 最近一轮最终回复或终止原因 */
-  meta: SessionMeta;        /** 插件自由扩展的键值数据 */
+  readonly id: string;        /** 会话唯一 ID */
+  readonly kind: string;      /** 会话类型（如 front / work） */
+  model: string;              /** 当前绑定的模型标识 */
+  state: SessionState;        /** 当前会话运行状态 */
+  steps: number;              /** 已累计执行的模型推理步数 */
+  reply: string;              /** 最近一轮最终回复或终止原因 */
+  originBotId: string;        /** 来源机器人 ID（发起本会话的 Bot） */
+  currentBotId: string;       /** 当前正在处理的机器人 ID */
+  handledBotIds: string[];    /** 历史已处理过的机器人 ID 数组（去重保序） */
+  meta: SessionMeta;          /** 插件自由扩展的键值数据 */
 }
 
 /** 从外部恢复会话状态的可选种子数据。 */
@@ -63,17 +66,23 @@ export interface SessionSeed {
   readonly state?: SessionState;                    /** 从历史恢复的初始状态 */
   readonly steps?: number;                          /** 已完成的累计步数 */
   readonly reply?: string;                          /** 历史最终回复文本 */
+  readonly originBotId?: string;                    /** 历史来源机器人 ID */
+  readonly currentBotId?: string;                   /** 历史当前处理机器人 ID */
+  readonly handledBotIds?: readonly string[];       /** 历史已处理机器人 ID 列表 */
   readonly messages?: readonly SessionMessage[];    /** 历史消息轨迹切片 */
   readonly meta?: Record<string, unknown>;          /** 历史插件扩展元数据快照 */
 }
 
 /** 创建新会话或从历史种子恢复会话的可选参数。 */
 export interface CreateSessionOptions {
-  readonly id?: string;                         /** 指定会话 ID（省略则生成 20 位时间有序 ID） */
-  readonly kind?: string;                       /** 会话类型（默认 front） */
-  readonly model?: string;                      /** 覆盖使用的模型标识 */
-  readonly meta?: Record<string, unknown>;      /** 初始插件扩展元数据 */
-  readonly seed?: SessionSeed;                  /** 从外部恢复会话状态的种子数据 */
+  readonly id?: string;                          /** 指定会话 ID（省略则生成 20 位时间有序 ID） */
+  readonly kind?: string;                        /** 会话类型（默认 front） */
+  readonly model?: string;                       /** 覆盖使用的模型标识 */
+  readonly originBotId?: string;                 /** 显式指定来源机器人 ID */
+  readonly currentBotId?: string;                /** 显式指定当前处理机器人 ID */
+  readonly handledBotIds?: readonly string[];    /** 显式指定历史处理机器人 ID 列表 */
+  readonly meta?: Record<string, unknown>;       /** 初始插件扩展元数据 */
+  readonly seed?: SessionSeed;                   /** 从外部恢复会话状态的种子数据 */
 }
 
 /** 写入会话扩展数据入参。 */
@@ -82,18 +91,25 @@ export interface SessionExtraDataInput {
   readonly value: unknown;    /** 可序列化的扩展数据 */
 }
 
+/** 切换会话当前处理机器人入参。 */
+export interface SwitchCurrentBotInput {
+  readonly botId: string;    /** 目标当前处理机器人 ID */
+}
+
 /** 单场会话对外暴露的运行接口契约。 */
 export interface SessionInstance {
-  readonly row: SessionRow;                           /** 当前会话状态行快照 */
-  readonly messages: SessionMessage[];                /** 会话内存消息历史 */
-  readonly appendMessages: QueuedAppendMessage[];     /** 待搬运进正式历史的追加消息队列 */
-  readonly runStartedAt: number;                      /** 最近一次进入 running 的毫秒时间戳（从未运行为 0） */
-  appendMessage(input: AppendMessageInput): void;     /** 将消息压入待搬运队列（已归档会话报错） */
-  send(text: string): void;                           /** 追加用户消息并按运行态队列/立即广播 */
-  stop(reason: string): void;                         /** 主动喊停本轮会话 */
-  读取扩展数据<T = unknown>(key: string): T | undefined;    /** 读取扩展数据（建议英文：getExtraData） */
-  写入扩展数据(input: SessionExtraDataInput): void;         /** 写入扩展数据（建议英文：setExtraData） */
-  run(): Promise<SessionRow>;                         /** 推进会话主循环直到收工或终止 */
+  readonly row: SessionRow;                                /** 当前会话状态行快照 */
+  readonly messages: SessionMessage[];                     /** 会话内存消息历史 */
+  readonly appendMessages: QueuedAppendMessage[];          /** 待搬运进正式历史的追加消息队列 */
+  readonly runStartedAt: number;                           /** 最近一次进入 running 的毫秒时间戳（从未运行为 0） */
+  readonly loopRunning: boolean;                           /** 内部主循环是否仍在执行中（仅在 finally 释放） */
+  appendMessage(input: AppendMessageInput): void;          /** 将消息压入待搬运队列（已归档会话报错） */
+  send(text: string): void;                                /** 追加用户消息并按运行态队列/立即广播 */
+  stop(reason: string): void;                              /** 主动喊停本轮会话 */
+  switchCurrentBot(input: SwitchCurrentBotInput): void;    /** 切换当前处理 Bot 并去重追加进 handledBotIds */
+  读取扩展数据<T = unknown>(key: string): T | undefined;         /** 读取扩展数据（建议英文：getExtraData） */
+  写入扩展数据(input: SessionExtraDataInput): void;              /** 写入扩展数据（建议英文：setExtraData） */
+  run(): Promise<SessionRow>;                              /** 推进会话主循环直到收工或终止 */
 }
 
 /** 同机器人运行中会话查询条件。 */

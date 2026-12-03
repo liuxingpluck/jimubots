@@ -56,7 +56,7 @@ export function MapHudControls(props: MapHudControlsProps): react.JSX.Element {
           allowClear
           className="jb-smap-hud__search"
           prefix={<antdIcons.SearchOutlined />}
-          placeholder="搜索 20 位 ID / 提问 / 回复…"
+          placeholder="搜索 ID / 提问 / 回复 / Bot…"
           value={props.searchKeyword}
           onChange={(ev) => props.onChangeKeyword({ keyword: ev.target.value })}
         />
@@ -74,6 +74,19 @@ export function MapHudControls(props: MapHudControlsProps): react.JSX.Element {
         <span>节点 {String(props.nodeCount)}</span>
         <span>·</span>
         <span>波次 {String(props.waveCount)}</span>
+        <span>·</span>
+        <span className="jb-smap-legend">
+          <span className="jb-smap-legend__dot jb-smap-legend__dot--front" aria-hidden="true" />
+          <span>前台主干</span>
+        </span>
+        <span className="jb-smap-legend">
+          <span className="jb-smap-legend__dot jb-smap-legend__dot--work" aria-hidden="true" />
+          <span>后台分支</span>
+        </span>
+        <span className="jb-smap-legend">
+          <span className="jb-smap-legend__dot jb-smap-legend__dot--fork" aria-hidden="true" />
+          <span>手动分叉</span>
+        </span>
         {props.runningCount > 0 && (
           <>
             <span>·</span>
@@ -113,7 +126,7 @@ export function MapHudControls(props: MapHudControlsProps): react.JSX.Element {
         <antd.Tooltip title="一键居中适配全部节点">
           <antd.Button size="small" type="text" icon={<antdIcons.AimOutlined />} onClick={props.onFitView} />
         </antd.Tooltip>
-        <antd.Tooltip title="重置自动泳道排版">
+        <antd.Tooltip title="重置前后台树形排版">
           <antd.Button
             size="small"
             type="text"

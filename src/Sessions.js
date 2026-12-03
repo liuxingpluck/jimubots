@@ -5,10 +5,8 @@
  */
 import * as cordis from 'cordis';
 import * as recordUtils from './utils/RecordUtils.js';
+import * as sessionLoopHelper from './utils/SessionLoopHelper.js';
 import * as sessionUtils from './utils/SessionUtils.js';
-
-/** 单场会话防极端死循环的默认安全步数上限（支持 meta.maxSteps 正整数覆盖）。 */
-const MAX_LOOP_STEPS = 40;
 
 /** 默认内存中保留的最近会话上限。 */
 const DEFAULT_MAX_CACHED_SESSIONS = 200;
@@ -16,17 +14,6 @@ const DEFAULT_MAX_CACHED_SESSIONS = 200;
 /**
  * @typedef {import('./Types.ts').SessionInstance} SessionInstance
  */
-
-/**
- * 按 20 位会话 ID 升序比较（即按创建时间先后）。
- * 建议英文：compareSessionId
- * @param {import('./Types.ts').SessionInstance} left 左侧会话。
- * @param {import('./Types.ts').SessionInstance} right 右侧会话。
- * @returns {number} 排序比较值。
- */
-function 按会话编号升序(left, right) {
-  return left.row.id.localeCompare(right.row.id);
-}
 
 /**
  * 单场会话实例：持有消息历史与推进主循环。
@@ -53,6 +40,16 @@ export class Session {
     this.stopRequested = false;
     /** @type {number} */
     this.runStartedAt = 0;
+    /** @type {boolean} */
+    this.loopRunning = false;
+    /** @private @type {Promise<import('./Types.ts').SessionRow> | undefined} */
+    this.activeRunPromise = undefined;
+    /** @private @type {Promise<import('./Types.ts').SessionRow> | undefined} */
+    this.pendingRerunPromise = undefined;
+    /** @private @type {number} */
+    this.runGeneration = 0;
+    /** @private @type {boolean} */
+    this.rerunRequested = false;
   }
 
   /**
@@ -79,7 +76,7 @@ export class Session {
    */
   send(text) {
     this.appendMessage({ content: text });
-    if (this.row.state !== 'running') {
+    if (this.row.state !== 'running' && !this.loopRunning) {
       this.bus.runWithSession({
         sessionId: this.row.id,
         fn: () => {
@@ -90,11 +87,15 @@ export class Session {
   }
 
   /**
-   * 外部或关口主动喊停本轮会话：中止进行中的异步请求并切为 stopped。
+   * 外部或关口主动喊停本轮会话：中止进行中的异步请求并切为 stopped（不提前释放执行期互斥锁）。
    * @param {string} reason 终止原因说明。
    */
   stop(reason) {
+    if (this.row.state === 'archived') {
+      throw new Error(`会话 ${this.row.id} 已归档，禁止停止或修改`);
+    }
     this.stopRequested = true;
+    this.rerunRequested = false;
     if (this.abortController !== undefined) {
       this.abortController.abort();
     }
@@ -103,8 +104,48 @@ export class Session {
       sessionId: this.row.id,
       fn: () => {
         this.切换状态('stopped');
+        if (!this.loopRunning && this.appendMessages.length > 0) {
+          this.drainAppendMessages();
+        }
       },
     });
+  }
+
+  /**
+   * 切换当前正在处理的机器人 ID，并去重保序追加进 handledBotIds，变更时广播持久化。
+   * @param {import('./Types.ts').SwitchCurrentBotInput} input 目标处理机器人 ID。
+   */
+  switchCurrentBot(input) {
+    if (this.row.state === 'archived') {
+      throw new Error(`会话 ${this.row.id} 已归档，禁止切换处理机器人`);
+    }
+    if (typeof input !== 'object' || input === null || typeof input.botId !== 'string') {
+      throw new Error('切换当前处理机器人必须提供字符串类型的 botId');
+    }
+    const nextBotId = input.botId.trim();
+    if (nextBotId.length === 0) {
+      throw new Error('切换当前处理机器人时 botId 不能为空');
+    }
+    if (this.row.originBotId.length === 0) {
+      this.row.originBotId = nextBotId;
+    }
+    const changed = this.row.currentBotId !== nextBotId;
+    this.row.currentBotId = nextBotId;
+    if (!this.row.handledBotIds.includes(nextBotId)) {
+      this.row.handledBotIds.push(nextBotId);
+    }
+    this.row.meta.originBotId = this.row.originBotId;
+    this.row.meta.currentBotId = this.row.currentBotId;
+    this.row.meta.handledBotIds = [...this.row.handledBotIds];
+    this.row.meta.botId = nextBotId;
+    if (changed) {
+      this.bus.runWithSession({
+        sessionId: this.row.id,
+        fn: () => {
+          this.广播状态变化({ prevState: this.row.state, reason: '切换当前处理机器人并同步多 Bot 归属轨迹' });
+        },
+      });
+    }
   }
 
   /**
@@ -134,45 +175,99 @@ export class Session {
   }
 
   /**
-   * 推进会话主循环直到产回复、被关口喊停、达兜底上限或异常收敛为 failed。
+   * 推进会话主循环直到产回复、被关口喊停、达兜底上限或异常收敛为 failed（严格单循环互斥）。
    * @returns {Promise<import('./Types.ts').SessionRow>} 推进完成后的最终会话状态行快照。
    */
   async run() {
-    // 拦截已归档会话启动，并防止同一会话实例并发重入主循环。
+    // 拦截已归档会话启动，并防止同一会话实例并发重入第二条主循环。
     if (this.row.state === 'archived') {
       throw new Error(`会话 ${this.row.id} 已归档，禁止继续运行`);
     }
-    if (this.row.state === 'running') return this.row;
+    if (this.loopRunning && this.activeRunPromise !== undefined) {
+      if (!this.stopRequested && this.row.state === 'running') {
+        return this.activeRunPromise;
+      }
+      this.rerunRequested = true;
+      if (this.pendingRerunPromise === undefined) {
+        this.pendingRerunPromise = this.waitPriorAndRerun({ priorLoop: this.activeRunPromise });
+      }
+      return this.pendingRerunPromise;
+    }
 
-    return this.bus.runWithSession({
+    this.loopRunning = true;
+    this.runGeneration += 1;
+    const loopGen = this.runGeneration;
+    this.stopRequested = false;
+    this.rerunRequested = false;
+    this.abortController = new AbortController();
+    const abortSignal = this.abortController.signal;
+    this.runStartedAt = Date.now();
+
+    const loopPromise = this.bus.runWithSession({
       sessionId: this.row.id,
-      fn: async () => {
-        this.stopRequested = false;
-        this.abortController = new AbortController();
-        const abortSignal = this.abortController.signal;
-        this.runStartedAt = Date.now();
-        this.切换状态('running');
-
-        try {
-          const maxLoopSteps = this.解析最大步数();
-          for (let step = 0; step < maxLoopSteps; step += 1) {
-            const stepOutcome = await this.runOneStep(abortSignal);
-            if (stepOutcome === 'halt') return this.row;
-          }
-          this.row.reply = '停止：达到最大循环步数上限';
-          this.切换状态('stopped');
-          return this.row;
-        } catch (loopError) {
-          // 外部 stop 中止在途请求引发的异常属预期收尾：保持 stopped 状态与停止原因，不改判 failed。
-          if (abortSignal.aborted || this.stopRequested) return this.row;
-
-          // 捕获主循环未预料异常并收敛为 failed 状态，避免未处理拒绝拖垮进程。
-          this.row.reply = recordUtils.getErrorMessage(loopError);
-          this.切换状态('failed');
-          return this.row;
-        }
-      },
+      fn: () => this.executeRunLoop({ loopGen, abortSignal }),
     });
+    this.activeRunPromise = loopPromise;
+    return loopPromise;
+  }
+
+  /**
+   * 等待上一代尚未完全退出的循环彻底结束，再按 rerunRequested 决定是否重启新一轮主循环。
+   * @private
+   * @param {{ readonly priorLoop: Promise<import('./Types.ts').SessionRow> }} input 上一代主循环承诺。
+   * @returns {Promise<import('./Types.ts').SessionRow>} 重跑或结束后的会话状态行。
+   */
+  async waitPriorAndRerun(input) {
+    try {
+      await input.priorLoop;
+    } finally {
+      this.pendingRerunPromise = undefined;
+    }
+    if (this.row.state === 'archived') {
+      throw new Error(`会话 ${this.row.id} 已归档，禁止继续运行`);
+    }
+    if (!this.rerunRequested) return this.row;
+
+    this.rerunRequested = false;
+    return this.run();
+  }
+
+  /**
+   * 执行单代主循环生命周期：仅在 finally 退出时落盘残留队列并释放 loopRunning / activeRunPromise。
+   * @private
+   * @param {{ readonly loopGen: number, readonly abortSignal: AbortSignal }} input 代际编号与中止信号。
+   * @returns {Promise<import('./Types.ts').SessionRow>} 收尾后的会话状态行快照。
+   */
+  async executeRunLoop(input) {
+    const abortSignal = input.abortSignal;
+    try {
+      this.切换状态('running');
+      const maxLoopSteps = sessionLoopHelper.解析会话最大步数(this);
+      for (let step = 0; step < maxLoopSteps; step += 1) {
+        const stepOutcome = await this.runOneStep(abortSignal);
+        if (stepOutcome === 'halt') return this.row;
+      }
+      this.row.reply = '停止：达到最大循环步数上限';
+      this.切换状态('stopped');
+      return this.row;
+    } catch (loopError) {
+      // 外部 stop 中止在途请求引发的异常属预期收尾：保持 stopped 状态与停止原因，不改判 failed。
+      if (abortSignal.aborted || this.stopRequested) return this.row;
+
+      // 捕获主循环未预料异常并收敛为 failed 状态，避免未处理拒绝拖垮进程。
+      this.row.reply = recordUtils.getErrorMessage(loopError);
+      this.切换状态('failed');
+      return this.row;
+    } finally {
+      // 任何退出路径均确保待搬运队列不会静默丢失，并在循环彻底结束后再释放互斥句柄。
+      if (this.appendMessages.length > 0) {
+        this.drainAppendMessages();
+      }
+      if (this.runGeneration === input.loopGen) {
+        this.loopRunning = false;
+        this.activeRunPromise = undefined;
+      }
+    }
   }
 
   /**
@@ -191,151 +286,55 @@ export class Session {
   }
 
   /**
-   * 执行单步模型推理循环：依次经过 before-model（前置）、call-model（执行）与 after-model（后置），按需分派工具。
+   * 驱动单步模型与工具链执行：委托 SessionLoopHelper 执行并保留本模块显式 Bus 事件语义。
    * @private
    * @param {AbortSignal} abortSignal 本轮运行的中止控制信号。
    * @returns {Promise<'continue' | 'halt'>} `'continue'` 继续下一步，`'halt'` 本轮终止。
    */
   async runOneStep(abortSignal) {
-    if (this.stopRequested || this.row.state !== 'running' || abortSignal.aborted) return 'halt';
-
-    this.drainAppendMessages();
-    this.row.steps += 1;
-    const tools = this.bus.callFn({
-      from: 'sessions',
-      plugin: 'tools',
-      fn: 'listForKind',
-      args: [this.row.kind],
-      reason: '读取当前会话类型可见的工具定义清单',
-    });
-    /** @type {import('./Types.ts').ChatRequest} */
-    const chatRequest = {
-      session: this,                    /** 当前关联的会话实例 */
-      model: this.row.model,            /** 本轮使用的模型标识 */
-      system: [],                       /** 待插件注入的系统提示词数组 */
-      tools,                            /** 当前会话类型可见的工具清单 */
-      messages: [...this.messages],     /** 截至本步的历史消息拷贝 */
-      signal: abortSignal,              /** 本轮运行的中止控制信号 */
-    };
-
-    // 阶段一（前置关口）：仅询问各插件是否要改写提示词/上下文或拦停，绝不在此调模型。
-    await this.bus.emit({
-      from: 'sessions',
-      event: 'session/before-model',
-      mode: 'serial',
-      payload: chatRequest,
-      reason: '关口一：模型调用前注入提示词、改写上下文或拦停',
-    });
-    if (chatRequest.stop !== undefined) {
-      this.stop(chatRequest.stop);
-      return 'halt';
-    }
-    if (abortSignal.aborted || this.row.state !== 'running') return 'halt';
-
-    // 阶段二（模型执行）：以 first 语义触发 session/call-model，首个回写并收口的模型服务立即结束。
-    await this.bus.emit({
-      from: 'sessions',
-      event: 'session/call-model',
-      mode: 'first',
-      payload: chatRequest,
-      reason: '执行阶段：派发首个模型运行服务回写 answer 并收口',
-    });
-    if (chatRequest.stop !== undefined) {
-      this.stop(chatRequest.stop);
-      return 'halt';
-    }
-    if (abortSignal.aborted || this.row.state !== 'running') return 'halt';
-
-    // 无任何模型服务回写 answer 时显式收敛为 failed（严禁假回复兜底）。
-    if (chatRequest.answer === undefined) {
-      this.row.reply = '失败：未挂载响应 session/call-model 的模型服务';
-      this.切换状态('failed');
-      return 'halt';
-    }
-
-    // 阶段三（后置关口）：模型返回后允许各插件审查、改写或拦停。
-    /** @type {import('./Types.ts').AnsweredRequest} */
-    const answeredRequest = { ...chatRequest, answer: chatRequest.answer };
-    await this.bus.emit({
-      from: 'sessions',
-      event: 'session/after-model',
-      mode: 'serial',
-      payload: answeredRequest,
-      reason: '关口二：模型返回后审查、改写回答或拦停',
-    });
-    if (answeredRequest.stop !== undefined) {
-      this.stop(answeredRequest.stop);
-      return 'halt';
-    }
-    if (abortSignal.aborted || this.row.state !== 'running') return 'halt';
-
-    const replyText = answeredRequest.answer.text;
-    const toolCalls = answeredRequest.answer.toolCalls;
-    this.追加消息({ role: 'assistant', text: replyText, toolCalls, timestamp: Date.now() });
-    if (toolCalls.length === 0) {
-      if (this.appendMessages.length > 0 && !this.stopRequested && !abortSignal.aborted) {
-        return 'continue';
-      }
-
-      this.row.reply = replyText;
-      this.切换状态('done');
-      return 'halt';
-    }
-    return this.executeToolCalls({ toolCalls, signal: abortSignal });
-  }
-
-  /**
-   * 顺序执行模型请求的工具调用，逐个经关口三/关口四审查并写入历史；中途喊停或抛错时为剩余调用补写中止结果。
-   * @private
-   * @param {{
-   *   readonly toolCalls: readonly import('./Types.ts').ToolCall[],
-   *   readonly signal: AbortSignal,
-   * }} input 工具调用列表与中止控制信号。
-   * @returns {Promise<'continue' | 'halt'>} 关口四喊停返回 `'halt'`，否则返回 `'continue'`。
-   */
-  async executeToolCalls(input) {
-    let doneCount = 0;
-    try {
-      for (const toolCall of input.toolCalls) {
-        // 经 Tools.execute 过关口三执行单个工具，再过关口四审查或改写结果后追加进历史。
-        const toolOutcome = await this.bus.callFn({
+    return sessionLoopHelper.执行单步模型循环({
+      bus: this.bus,
+      session: this,
+      abortSignal,
+      isStopRequested: () => this.stopRequested,
+      hasPendingAppends: () => this.appendMessages.length > 0,
+      drainQueue: () => this.drainAppendMessages(),
+      emitBeforeModel: (chatRequest) =>
+        this.bus.emit({
           from: 'sessions',
-          plugin: 'tools',
-          fn: 'execute',
-          args: [{ call: toolCall, session: this, signal: input.signal }],
-          reason: '经关口三审查并执行单次工具调用',
-        });
-        /** @type {import('./Types.ts').ToolDone} */
-        const toolDone = { session: this, call: toolCall, outcome: toolOutcome };
-        await this.bus.emit({
+          event: 'session/before-model',
+          mode: 'serial',
+          payload: chatRequest,
+          reason: '关口一：模型调用前注入提示词、改写上下文或拦停',
+        }),
+      emitCallModel: (chatRequest) =>
+        this.bus.emit({
+          from: 'sessions',
+          event: 'session/call-model',
+          mode: 'first',
+          payload: chatRequest,
+          reason: '执行阶段：派发首个模型运行服务回写 answer 并收口',
+        }),
+      emitAfterModel: (answeredRequest) =>
+        this.bus.emit({
+          from: 'sessions',
+          event: 'session/after-model',
+          mode: 'serial',
+          payload: answeredRequest,
+          reason: '关口二：模型返回后审查、改写回答或拦停',
+        }),
+      emitAfterTool: (toolDone) =>
+        this.bus.emit({
           from: 'sessions',
           event: 'session/after-tool',
           mode: 'serial',
           payload: toolDone,
           reason: '关口四：工具执行后审查或改写输出',
-        });
-        this.追加消息({
-          role: 'toolResult',
-          text: toolDone.outcome.text,
-          toolCallId: toolCall.id,
-          isError: toolDone.outcome.isError,
-          timestamp: Date.now(),
-        });
-        doneCount += 1;
-        if (toolDone.stop !== undefined) {
-          this.stop(toolDone.stop);
-          return 'halt';
-        }
-        if (input.signal.aborted || this.row.state !== 'running') return 'halt';
-      }
-      return 'continue';
-    } finally {
-      // 中途喊停或抛错时，为剩余未回写结果的工具调用逐个补写中止结果，保证下轮 tool_calls 与 tool 消息成对。
-      for (const skipped of input.toolCalls.slice(doneCount)) {
-        const text = '未执行：本轮工具链已中止';
-        this.追加消息({ role: 'toolResult', text, toolCallId: skipped.id, isError: true, timestamp: Date.now() });
-      }
-    }
+        }),
+      appendMessage: (msg) => this.追加消息(msg),
+      changeState: (nextState) => this.切换状态(nextState),
+      stopSession: (reason) => this.stop(reason),
+    });
   }
 
   /**
@@ -356,6 +355,22 @@ export class Session {
   }
 
   /**
+   * 广播会话状态或归属变化通知。
+   * 建议英文：emitSessionChange
+   * @private
+   * @param {{ readonly prevState: import('./Types.ts').SessionState, readonly reason: string }} input 变更前状态与日志原因。
+   */
+  广播状态变化(input) {
+    this.bus.emit({
+      from: 'sessions',
+      event: 'session/change',
+      mode: 'emit',
+      payload: { session: this, prevState: input.prevState },
+      reason: input.reason,
+    });
+  }
+
+  /**
    * 切换会话状态并在状态变化时广播 session/change 通知。
    * 建议英文：changeState
    * @private
@@ -366,27 +381,7 @@ export class Session {
     if (prevState === nextState) return;
 
     this.row.state = nextState;
-    this.bus.emit({
-      from: 'sessions',
-      event: 'session/change',
-      mode: 'emit',
-      payload: { session: this, prevState },
-      reason: '会话状态发生迁移，广播最新运行状态快照',
-    });
-  }
-
-  /**
-   * 解析单场会话允许的最大推理步数上限（默认 40，meta.maxSteps 为合法正整数时允许覆盖）。
-   * 建议英文：resolveMaxLoopSteps
-   * @private
-   * @returns {number} 合法正整数步数上限。
-   */
-  解析最大步数() {
-    const rawMax = this.读取扩展数据('maxSteps');
-    if (typeof rawMax === 'number' && Number.isInteger(rawMax) && rawMax > 0) {
-      return rawMax;
-    }
-    return MAX_LOOP_STEPS;
+    this.广播状态变化({ prevState, reason: '会话状态发生迁移，广播最新运行状态快照' });
   }
 }
 
@@ -480,7 +475,10 @@ export class Sessions extends cordis.Service {
       created.messages.push(...options.seed.messages);
     }
     sessionUtils.刷新缓存顺序({ map: this.sessionRecords, key: sessionId, value: created });
-    this.清理多余空闲会话();
+    sessionLoopHelper.清理空闲会话记录({
+      sessionRecords: this.sessionRecords,
+      maxCachedSessions: this.maxCachedSessions,
+    });
     return created;
   }
 
@@ -513,30 +511,10 @@ export class Sessions extends cordis.Service {
   /**
    * 列出运行中会话：返回同一机器人下 running 状态的内存会话（排除指定会话），按 20 位 ID 升序。
    * @param {import('./Types.ts').RunningSessionQuery} query 机器人 ID 与需排除的会话 ID。
-   * @returns {Session[]} 同机器人运行中会话实例列表。
+   * @returns {SessionInstance[]} 同机器人运行中会话实例列表。
    */
   listRunning(query) {
-    /** @type {Session[]} */
-    const matched = [];
-    let expectedScope = '';
-    if (typeof query.scopeKey === 'string') {
-      expectedScope = query.scopeKey;
-    }
-    for (const session of this.sessionRecords.values()) {
-      const isRunning = session.row.state === 'running';
-      const isExcluded = session.row.id === query.excludeId;
-      const isSameBot = session.读取扩展数据('botId') === query.botId;
-      const rawScope = session.读取扩展数据('scopeKey');
-      let sessionScope = '';
-      if (typeof rawScope === 'string') {
-        sessionScope = rawScope;
-      }
-      if (isRunning && !isExcluded && isSameBot && sessionScope === expectedScope) {
-        matched.push(session);
-      }
-    }
-    matched.sort(按会话编号升序);
-    return matched;
+    return sessionLoopHelper.筛选运行中同Bot会话({ sessions: this.sessionRecords.values(), query });
   }
 
   /**
@@ -546,24 +524,5 @@ export class Sessions extends cordis.Service {
    */
   getLogPath(sessionId) {
     return this.bus.getSessionLogPath(sessionId);
-  }
-
-  /**
-   * 当缓存超过上限时，从最旧条目开始清理非 running 空闲会话。
-   * 建议英文：cleanExtraIdleSessions
-   * @private
-   */
-  清理多余空闲会话() {
-    if (this.sessionRecords.size <= this.maxCachedSessions) return;
-
-    for (const [id, session] of this.sessionRecords.entries()) {
-      if (this.sessionRecords.size <= this.maxCachedSessions) {
-        break;
-      }
-      // 仅清理非 running 会话，避免驱逐正在推进主循环的活跃实例。
-      if (session.row.state !== 'running') {
-        this.sessionRecords.delete(id);
-      }
-    }
   }
 }

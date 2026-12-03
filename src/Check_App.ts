@@ -25,6 +25,8 @@ import * as toolsMod from './Tools.js';
 import type { EventDispatchMode, ModuleManifest, SessionMessage } from './Types.ts';
 import * as botsProbes from './utils/CheckBotsProbes.js';
 import * as appendInboxProbes from './utils/CheckAppendInboxProbes.js';
+import * as audit590Probes from './utils/CheckAudit590Probes.js';
+import * as auditDbWebProbes from './utils/CheckAuditDbWebProbes.js';
 import * as feishuProbes from './utils/CheckFeishuProbes.js';
 import * as p0Probes from './utils/CheckP0Probes.js';
 import * as p1Probes from './utils/CheckP1Probes.js';
@@ -378,6 +380,8 @@ async function checkRuntimeContracts(errors: string[]): Promise<void> {
   await toolsProbes.检查内建工具与开发路由({ errors, getFastify: resolveWebApiFastify });
   await appendInboxProbes.检查队列与统一收件({ errors });
   await feishuProbes.检查飞书渠道探针({ errors, getFastify: resolveWebApiFastify });
+  await audit590Probes.检查590安全与并发边界({ errors });
+  await auditDbWebProbes.检查590索引编辑器与多Bot迁移({ errors });
 
   // 验证多步工具历史序列化必须保留 assistant.tool_calls。
   const pingCall = { id: 'tc_1', name: 'ping', arguments: { host: 'local' } };

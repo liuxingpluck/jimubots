@@ -133,6 +133,7 @@ export class WebApiChannel extends cordis.Service {
     });
     devRoutes.注册开发调试路由({
       app: this.app,
+      bus: this.bus,
     });
     sessionMapRoute.注册会话地图路由({
       app: this.app,

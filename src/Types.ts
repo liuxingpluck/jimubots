@@ -70,12 +70,18 @@ export interface PluginMountConfig {
   readonly config: Record<string, unknown>;    /** 传递给插件的配置对象 */
 }
 
+/** 本地开发与编辑器跳转配置项。 */
+export interface DevConfig {
+  readonly editorPath: string;    /** 可选本地编辑器可执行文件路径（空串使用系统 PATH 的 code） */
+}
+
 /** 积木 AI 无损解析后的 config.yaml 配置快照（保留原始 raw 以防丢字段）。 */
 export interface ConfigSnapshot {
   readonly providers: Readonly<Record<string, ProviderConfig>>;    /** 上游模型供应商映射表 */
   readonly bots: readonly BotConfig[];                             /** 机器人配置清单 */
   readonly plugins: readonly PluginMountConfig[];                  /** 配置中声明的插件清单 */
   readonly channels?: Readonly<Record<string, unknown>>;           /** 各入站渠道原始配置映射 */
+  readonly dev?: DevConfig;                                        /** 可选本地开发与编辑器配置 */
   readonly raw: Readonly<Record<string, unknown>>;                 /** 原始 config.yaml 完整键值（未用字段原样保留） */
 }
 
@@ -291,19 +297,22 @@ export interface SessionListQuery {
 
 /** 持久化会话列表项摘要结构。 */
 export interface StoredSessionSummary {
-  readonly id: string;                  /** 20 位时间有序会话主键 */
-  readonly botId: string;               /** 关联机器人 ID */
-  readonly botName: string;             /** 关联机器人名称 */
-  readonly workspace: string;           /** 绑定工作区名 */
-  readonly kind: string;                /** 会话类型 */
-  readonly channel: string;             /** 来源渠道标识 */
-  readonly model: string;               /** 模型标识 */
-  readonly state: SessionState;         /** 当前会话状态 */
-  readonly steps: number;               /** 累计推理步数 */
-  readonly reply: string;               /** 最近一轮回复摘要 */
-  readonly meta: SessionMeta;           /** 扩展元数据对象 */
-  readonly createdAt: number;           /** 创建毫秒时间戳 */
-  readonly updatedAt: number;           /** 更新毫秒时间戳 */
+  readonly id: string;                          /** 20 位时间有序会话主键 */
+  readonly botId: string;                       /** 关联机器人 ID */
+  readonly botName: string;                     /** 关联机器人名称 */
+  readonly originBotId: string;                 /** 来源机器人 ID */
+  readonly currentBotId: string;                /** 当前正在处理的机器人 ID */
+  readonly handledBotIds: readonly string[];    /** 历史已处理过的机器人 ID 列表 */
+  readonly workspace: string;                   /** 绑定工作区名 */
+  readonly kind: string;                        /** 会话类型 */
+  readonly channel: string;                     /** 来源渠道标识 */
+  readonly model: string;                       /** 模型标识 */
+  readonly state: SessionState;                 /** 当前会话状态 */
+  readonly steps: number;                       /** 累计推理步数 */
+  readonly reply: string;                       /** 最近一轮回复摘要 */
+  readonly meta: SessionMeta;                   /** 扩展元数据对象 */
+  readonly createdAt: number;                   /** 创建毫秒时间戳 */
+  readonly updatedAt: number;                   /** 更新毫秒时间戳 */
 }
 
 /** 持久化完整会话详情（含消息轨迹）。 */
@@ -324,8 +333,9 @@ export interface SessionMessagesQuery {
 
 /** 机器人统一连续聊天流查询入参。 */
 export interface BotMessagesQuery {
-  readonly botId: string;     /** 目标机器人 ID */
-  readonly limit?: number;    /** 可选返回条数上限（默认 200） */
+  readonly botId: string;      /** 目标机器人 ID */
+  readonly limit?: number;     /** 可选返回条数上限（默认 200） */
+  readonly before?: string;    /** 可选向前翻页游标（消息 ID 或 createdAt:id） */
 }
 
 /** 机器人统一连续聊天流单条消息记录（兼容历史会话回填与活跃态合并）。 */

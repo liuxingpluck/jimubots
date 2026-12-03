@@ -1,11 +1,58 @@
 // @ts-check
 /**
- * 积木 AI 会话与工具底层辅助函数集（初始状态行构造、缓存顺位刷新与工具安全执行包装）。
+ * 积木 AI 会话与工具底层辅助函数集（初始状态行构造、多 Bot 归属规整、缓存顺位刷新与工具安全执行包装）。
  */
 import * as recordUtils from './RecordUtils.js';
 
 /**
- * 依据 CreateSessionOptions 构建初始 SessionRow（过滤原型污染键并归一初始状态）。
+ * 将未知列表规整为去重保序的非空字符串数组，并可追加必含项。
+ * @param {{ readonly rawList: unknown, readonly ensureIds?: readonly string[] }} input 原始列表与必含 ID 列表。
+ * @returns {string[]} 去重保序的机器人 ID 数组。
+ */
+export function 规整去重标识列表(input) {
+  /** @type {string[]} */
+  const result = [];
+  const seen = new Set();
+  if (Array.isArray(input.rawList)) {
+    for (const item of input.rawList) {
+      if (typeof item !== 'string') {
+        continue;
+      }
+      const clean = item.trim();
+      if (clean.length > 0 && !seen.has(clean)) {
+        seen.add(clean);
+        result.push(clean);
+      }
+    }
+  }
+  if (input.ensureIds !== undefined) {
+    for (const id of input.ensureIds) {
+      const clean = id.trim();
+      if (clean.length > 0 && !seen.has(clean)) {
+        seen.add(clean);
+        result.push(clean);
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * 从多个候选取值中读取第一个非空字符串（去除首尾空白）。
+ * @param {readonly unknown[]} candidates 候选值列表。
+ * @returns {string} 命中的首个非空字符串，否则返回空串。
+ */
+function 读取首个非空文本(candidates) {
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim().length > 0) {
+      return candidate.trim();
+    }
+  }
+  return '';
+}
+
+/**
+ * 依据 CreateSessionOptions 构建初始 SessionRow（过滤原型污染键、归一人多 Bot 三列与初始状态）。
  * 建议英文：buildInitialSessionRow
  * @param {{
  *   readonly id: string,
@@ -64,6 +111,40 @@ export function 构造初始会话行(input) {
     initialReply = options.seed.reply;
   }
 
+  let optOrigin;
+  let optCurrent;
+  let optHandled;
+  let seedOrigin;
+  let seedCurrent;
+  let seedHandled;
+  if (options !== undefined) {
+    optOrigin = options.originBotId;
+    optCurrent = options.currentBotId;
+    optHandled = options.handledBotIds;
+    if (options.seed !== undefined) {
+      seedOrigin = options.seed.originBotId;
+      seedCurrent = options.seed.currentBotId;
+      seedHandled = options.seed.handledBotIds;
+    }
+  }
+  const metaBotId = initialMeta.botId;
+  const originBotId = 读取首个非空文本([optOrigin, seedOrigin, initialMeta.originBotId, metaBotId]);
+  const currentBotId = 读取首个非空文本([optCurrent, seedCurrent, initialMeta.currentBotId, metaBotId, originBotId]);
+  let rawHandled = initialMeta.handledBotIds;
+  if (seedHandled !== undefined) {
+    rawHandled = seedHandled;
+  }
+  if (optHandled !== undefined) {
+    rawHandled = optHandled;
+  }
+  const handledBotIds = 规整去重标识列表({
+    rawList: rawHandled,
+    ensureIds: [originBotId, currentBotId],
+  });
+  if (originBotId.length > 0) initialMeta.originBotId = originBotId;
+  if (currentBotId.length > 0) initialMeta.currentBotId = currentBotId;
+  if (handledBotIds.length > 0) initialMeta.handledBotIds = [...handledBotIds];
+
   return {
     id,                       /** 会话唯一 ID */
     kind: sessionKind,        /** 会话类型（默认 front） */
@@ -71,6 +152,9 @@ export function 构造初始会话行(input) {
     state: initialState,      /** 归一化后的初始运行状态 */
     steps: initialSteps,      /** 累计执行步数 */
     reply: initialReply,      /** 最近一轮最终回复或终止原因 */
+    originBotId,              /** 来源机器人 ID */
+    currentBotId,             /** 当前处理机器人 ID */
+    handledBotIds,            /** 历史处理机器人 ID 列表 */
     meta: initialMeta,        /** 插件扩展元数据 */
   };
 }

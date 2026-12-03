@@ -159,6 +159,21 @@ export function parseChannels(rawChannels) {
 }
 
 /**
+ * 从原始 config.yaml 对象中提取 dev 本地开发配置（含可选 editor_path）。
+ * @param {unknown} rawDev 原始 dev 字段。
+ * @returns {import('../Types.ts').DevConfig} 规整后的开发配置对象。
+ */
+export function parseDevConfig(rawDev) {
+  if (!recordUtils.isPlainObject(rawDev)) return { editorPath: '' };
+
+  const editorPath = recordUtils.readStringField({
+    record: rawDev,
+    keys: ['editor_path', 'editorPath'],
+  });
+  return { editorPath };
+}
+
+/**
  * 将 YAML 文本无损解析为 ConfigSnapshot（保留 raw 全量键值，不丢弃任何未用字段）。
  * @param {string} yamlText YAML 配置文本。
  * @returns {import('../Types.ts').ConfigSnapshot} 结构化且保留原始键值的配置快照。
@@ -172,6 +187,7 @@ export function parseConfigYaml(yamlText) {
     bots: parseBots(rawRecord.bots),                   /** 机器人配置清单 */
     plugins: parsePlugins(rawRecord.plugins),          /** 插件挂载清单 */
     channels: parseChannels(rawRecord.channels),       /** 渠道配置字典（含 channels.feishu） */
+    dev: parseDevConfig(rawRecord.dev),                /** 本地开发与编辑器配置 */
     raw: rawRecord,                                    /** 原始完整配置键值 */
   };
 }

@@ -51,6 +51,14 @@ const 敏感精确名集合 = new Set([
   '.hg',
   '.svn',
   '.devcontainer',
+  '.github',
+  '.claude',
+  '.cursor',
+  '.agent',
+  '.agents',
+  '.codex',
+  '.gitlab-ci.yml',
+  '.pre-commit-config.yaml',
   '.ssh',
   '.aws',
   '.kube',
@@ -66,6 +74,8 @@ const 敏感精确名集合 = new Set([
   '.netrc',
   '_netrc',
   '.pgpass',
+  'package.json',
+  'bunfig.toml',
   'credentials.json',
   'secrets.json',
   'service-account.json',
@@ -75,7 +85,7 @@ const 敏感精确名集合 = new Set([
 const 敏感前缀列表 = ['.env', 'config.yaml', 'config.yml', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'];
 
 /** 禁止读写、删除与检索的敏感文件扩展名后缀（小写）。 */
-const 敏感后缀列表 = ['.pem', '.key', '.pfx', '.p12', '.jks', '.keystore', '.ppk', '.kdbx'];
+const 敏感后缀列表 = ['.pem', '.key', '.pfx', '.p12', '.jks', '.keystore', '.ppk', '.kdbx', '.code-workspace'];
 
 /**
  * 判断路径段或文件名是否命中可执行配置目录或敏感凭据/密钥规则（大小写不敏感）。
@@ -171,6 +181,21 @@ export function 校验相对路径段(input) {
 }
 
 /**
+ * 校验当前会话必须处于默认主人域（scopeKey 必须为空，严禁非空访客隔离域读写主人共享工作区）。
+ * 建议英文：assertOwnerWorkspaceScope
+ * @param {{ readonly session: import('../Types.ts').SessionInstance }} input 当前会话实例。
+ */
+export function 校验主人隔离域(input) {
+  const rawScope = input.session.读取扩展数据('scopeKey');
+  if (rawScope === undefined || rawScope === null || rawScope === '') return;
+
+  if (typeof rawScope !== 'string') {
+    throw new Error('会话隔离域字段类型非法，禁止访问工作区');
+  }
+  throw new Error('访客隔离域（非空 scopeKey）禁止访问或读写主人共享工作区，请联系主人处理');
+}
+
+/**
  * 解析当前会话绑定的工作区根目录真实磁盘路径（绝不信任模型参数切换工作区）。
  * 建议英文：resolveSessionWorkspaceRoot
  * @param {{
@@ -180,6 +205,7 @@ export function 校验相对路径段(input) {
  * @returns {{ readonly workspaceName: string, readonly realRoot: string }} 合法工作区名与真实根路径。
  */
 export function 解析会话工作区根目录(input) {
+  校验主人隔离域({ session: input.session });
   let workspaceName = 'default';
   const rawWorkspace = input.session.读取扩展数据('workspace');
   if (typeof rawWorkspace === 'string' && rawWorkspace.length > 0) {
@@ -240,6 +266,7 @@ export function 解析会话工作区根目录(input) {
  * }} 校验后的真实工作区路径描述符。
  */
 export function 解析工作区安全路径(input) {
+  校验主人隔离域({ session: input.session });
   const ws = 解析会话工作区根目录({ bus: input.bus, session: input.session });
   const allowRoot = input.allowRoot === true;
   const segments = 校验相对路径段({ rawPath: input.rawPath, allowRoot });

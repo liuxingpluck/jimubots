@@ -127,13 +127,37 @@ export function mergeSnapshotWithLiveTurns(input: {
     if (seen.has(live.sessionId)) {
       continue;
     }
+    let liveOrigin = live.botId;
+    if (typeof live.originBotId === 'string' && live.originBotId.trim().length > 0) {
+      liveOrigin = live.originBotId.trim();
+    }
+    let liveCurrent = live.botId;
+    if (typeof live.currentBotId === 'string' && live.currentBotId.trim().length > 0) {
+      liveCurrent = live.currentBotId.trim();
+    }
+    let liveHandled: readonly string[] = [live.botId];
+    if (Array.isArray(live.handledBotIds) && live.handledBotIds.length > 0) {
+      liveHandled = live.handledBotIds;
+    }
+    let liveKind = 'front';
+    if (typeof live.kind === 'string' && live.kind.trim().length > 0) {
+      liveKind = live.kind.trim();
+    }
+    let liveModel = '';
+    if (typeof live.model === 'string') {
+      liveModel = live.model;
+    }
     merged.push({
       id: live.sessionId,
       botId: live.botId,
       botName: live.botName,
+      originBotId: liveOrigin,
+      currentBotId: liveCurrent,
+      handledBotIds: liveHandled,
+      kind: liveKind,
       state: live.state,
       steps: live.steps,
-      model: '',
+      model: liveModel,
       createdAt: live.startedAt,
       updatedAt: nowMs,
       elapsedMs: Math.max(0, nowMs - live.startedAt),

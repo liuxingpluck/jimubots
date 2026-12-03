@@ -130,6 +130,16 @@ export function MapInspector(props: MapInspectorProps): react.JSX.Element | null
     }
   };
 
+  const isWork = node.kind === 'work';
+  let kindTagColor = 'cyan';
+  let kindTagLabel = '前台主干';
+  let parentActionPrefix = '分叉自父节点';
+  if (isWork) {
+    kindTagColor = 'gold';
+    kindTagLabel = '后台分支';
+    parentActionPrefix = '派生自前台父节点';
+  }
+
   return (
     <aside
       className="jb-smap-inspector"
@@ -139,6 +149,9 @@ export function MapInspector(props: MapInspectorProps): react.JSX.Element | null
       <header className="jb-smap-inspector__head">
         <div className="jb-smap-inspector__title-row">
           <div className="jb-smap-inspector__chips">
+            <antd.Tag color={kindTagColor} style={{ marginInlineEnd: 0 }}>
+              {kindTagLabel}
+            </antd.Tag>
             <antd.Tag color={statusMeta.color} style={{ marginInlineEnd: 0 }}>
               {statusMeta.label}
             </antd.Tag>
@@ -179,6 +192,8 @@ export function MapInspector(props: MapInspectorProps): react.JSX.Element | null
           )}
         </div>
 
+        <inspectorParts.InspectorBotAttribution node={node} />
+
         {node.forkFromSessionId !== null && (
           <button
             type="button"
@@ -190,7 +205,9 @@ export function MapInspector(props: MapInspectorProps): react.JSX.Element | null
             }}
           >
             <antdIcons.ForkOutlined />
-            <span>分叉自父节点 #{node.forkFromSessionId.slice(-6)}</span>
+            <span>
+              {parentActionPrefix} #{node.forkFromSessionId.slice(-6)}
+            </span>
           </button>
         )}
       </header>
