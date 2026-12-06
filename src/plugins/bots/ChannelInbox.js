@@ -8,6 +8,7 @@
 import * as tracer from '../../trace/Tracer.ts';
 import * as recordUtils from '../../utils/RecordUtils.js';
 import * as modelCapabilities from '../ch_web_api/ModelCapabilitiesHelper.js';
+import * as relayRouting from './RelayRoutingHelper.js';
 
 /** 外部渠道 metadata 严禁覆盖的系统保留元数据键名集合。 */
 const RESERVED_META_KEYS = new Set([
@@ -460,8 +461,23 @@ export async function 接收渠道消息(params) {
    * @returns {Promise<import('../../types/Types.ts').MergedTurn>} 会话实例与运行收工承诺。
    */
   const dispatch = async (mergedText) => {
-    if (bot.relayWorker.length > 0) {
-      meta.relayWorker = bot.relayWorker;
+    const routeConfig = params.bus.ReadVal({
+      from: 'bots',
+      plugin: 'resources',
+      key: 'config',
+      reason: '读取配置快照解析飞书好友私聊、群聊与前缀多路外置中继路由',
+    });
+    const resolvedRoute = relayRouting.解析外置中继路由({
+      config: routeConfig,
+      botId: bot.botId,
+      defaultWorker: bot.relayWorker,
+      channel,
+      sender,
+      metadata: input.metadata,
+      text: mergedText,
+    });
+    if (resolvedRoute.workerId.length > 0) {
+      meta.relayWorker = resolvedRoute.workerId;
     }
     const session = params.bus.CallFn({
       from: 'bots',
@@ -482,24 +498,24 @@ export async function 接收渠道消息(params) {
       reason: '统一渠道收件：窗口收口后新建 20 位并发会话并开跑',
     });
 
-    // 若机器人绑定了外置工作节点，仅记录入站消息、切为 running 并分流写 relay_messages，不触发内置模型循环。
-    if (bot.relayWorker.length > 0) {
-      session.send(mergedText);
+    // 若命中外置中继路由或机器人绑定了外置工作节点，仅记录入站消息、切为 running 并写入 relay_messages。
+    if (resolvedRoute.workerId.length > 0) {
+      session.send(resolvedRoute.text);
       session.标记运行中();
       写入外置中继收件({
         bus: params.bus,
-        workerId: bot.relayWorker,
+        workerId: resolvedRoute.workerId,
         botId: bot.botId,
         channel,
         sessionId: session.row.id,
-        text: mergedText,
+        text: resolvedRoute.text,
         metadata: input.metadata,
         onRelayEnqueued: params.onRelayEnqueued,
       });
       return { session, runResult: Promise.resolve(session.row) };
     }
 
-    session.appendMessage({ content: mergedText });
+    session.appendMessage({ content: resolvedRoute.text });
     const runResult = session.run();                                           // 会话异步主循环结束承诺
     return { session, runResult };
   };

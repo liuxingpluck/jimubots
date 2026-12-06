@@ -103,7 +103,7 @@ export const STATIC_CALL_SHARD_3 = [
   ],
   ["READ_FB|aobb|resources.config", "plugins/aobb/AobbClient.js:22"],
   ["READ_FB|app|resources.config", "plugins/Index.js:143"],
-  ["READ_FB|bots|resources.config", "plugins/bots/ChannelInbox.js:405"],
+  ["READ_FB|bots|resources.config", "plugins/bots/ChannelInbox.js:406"],
   ["READ_FB|builtin-tools|resources.config", "plugins/builtin-tools/ToolSpecs.js:94"],
   ["READ_FB|ch_feishu|resources.config", "plugins/ch_feishu/Index.js:81"],
   ["READ_FB|ch_web_api|resources.config", "plugins/ch_web_api/HttpAuth.js:113"],
@@ -125,9 +125,12 @@ export const STATIC_CALL_SHARD_3 = [
   ["READ|app|resources.config|初始化：读取 config.yaml 判断是否按配置挂载 ch_feishu 渠道", "plugins/Index.js:143",
     "plugins/Index.js:143                       app -> resources.config                  | "
       + "初始化： 读取 config.yaml 判断是否按配置挂载 ch_feishu 渠道"],
-  ["READ|bots|resources.config|读取配置快照按目标模型解析默认次高思考强度档位", "plugins/bots/ChannelInbox.js:405",
-    "plugins/bots/ChannelInbox.js:405           bots -> resources.config                 | "
+  ["READ|bots|resources.config|读取配置快照按目标模型解析默认次高思考强度档位", "plugins/bots/ChannelInbox.js:406",
+    "plugins/bots/ChannelInbox.js:406           bots -> resources.config                 | "
       + "说明： 读取配置快照按目标模型解析默认次高思考强度档位"],
+  ["READ|bots|resources.config|读取配置快照解析飞书好友私聊、群聊与前缀多路外置中继路由", "plugins/bots/ChannelInbox.js:464",
+    "plugins/bots/ChannelInbox.js:464           bots -> resources.config                 | "
+      + "说明： 读取配置快照解析飞书好友私聊、群聊与前缀多路外置中继路由"],
   ["READ|bots|resources.config|外置中继会话自动提炼标题时查找默认可用轻量模型", "plugins/bots/SessionTitleHelper.js:102",
     "plugins/bots/SessionTitleHelper.js:102     bots -> resources.config                 | "
       + "说明： 外置中继会话自动提炼标题时查找默认可用轻量模型"],

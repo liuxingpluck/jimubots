@@ -14,19 +14,19 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL_FB|app|webApi.startListening", "plugins/Index.js:130"],
   ["CALL_FB|bots|model.completeSimple", "plugins/bots/SessionTitleHelper.js:175"],
   ["CALL_FB|bots|resources.getRuntimeDir", "plugins/bots/PromptFilesHelper.js:112"],
-  ["CALL_FB|bots|resources.isPluginOnline", "plugins/bots/ChannelInbox.js:66"],
+  ["CALL_FB|bots|resources.isPluginOnline", "plugins/bots/ChannelInbox.js:67"],
   ["CALL_FB|bots|resources.pickBot", "plugins/bots/Index.js:209"],
-  ["CALL_FB|bots|resources.resolveBotAndModel", "plugins/bots/ChannelInbox.js:196"],
+  ["CALL_FB|bots|resources.resolveBotAndModel", "plugins/bots/ChannelInbox.js:197"],
   ["CALL_FB|bots|resources.resolveModel", "plugins/bots/SessionTitleHelper.js:93"],
-  ["CALL_FB|bots|sessions.create", "plugins/bots/ChannelInbox.js:466"],
+  ["CALL_FB|bots|sessions.create", "plugins/bots/ChannelInbox.js:482"],
   ["CALL_FB|bots|sessions.get", "plugins/bots/SessionTools.js:196"],
   ["CALL_FB|bots|sessions.listRunning", "plugins/bots/SessionTools.js:31"],
-  ["CALL_FB|bots|sessions.peek", "plugins/bots/ChannelInbox.js:290"],
+  ["CALL_FB|bots|sessions.peek", "plugins/bots/ChannelInbox.js:291"],
   ["CALL_FB|bots|sessions.setTitle", "plugins/bots/SessionTitleHelper.js:197"],
   ["CALL_FB|bots|sessionStore.getSessionDetail", "plugins/bots/Index.js:257"],
-  ["CALL_FB|bots|sessionStore.getSessionWorkspaceInfo", "plugins/bots/ChannelInbox.js:276"],
-  ["CALL_FB|bots|store.registerTable", "plugins/bots/ChannelInbox.js:75"],
-  ["CALL_FB|bots|store.runSql", "plugins/bots/ChannelInbox.js:152"],
+  ["CALL_FB|bots|sessionStore.getSessionWorkspaceInfo", "plugins/bots/ChannelInbox.js:277"],
+  ["CALL_FB|bots|store.registerTable", "plugins/bots/ChannelInbox.js:76"],
+  ["CALL_FB|bots|store.runSql", "plugins/bots/ChannelInbox.js:153"],
   ["CALL_FB|bots|tools.register", "plugins/bots/Index.js:118"],
   ["CALL_FB|builtin-tools|resources.getRuntimeDir", "plugins/builtin-tools/SessionPathGuard.js:40"],
   ["CALL_FB|builtin-tools|sessions.create", "plugins/builtin-tools/ToolSpecs.js:127"],
@@ -166,14 +166,14 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL|bots|resources.isPluginOnline|读取审计文档前检测 session-store 是否在线", "plugins/bots/Index.js:249",
     "plugins/bots/Index.js:249                  bots -> resources.isPluginOnline         | "
       + "说明： 读取审计文档前检测 session-store 是否在线"],
-  ["CALL|bots|resources.isPluginOnline|启动单点注册 relay_messages 表前检测 store 插件是否在线", "plugins/bots/ChannelInbox.js:66",
-    "plugins/bots/ChannelInbox.js:66            bots -> resources.isPluginOnline         | "
+  ["CALL|bots|resources.isPluginOnline|启动单点注册 relay_messages 表前检测 store 插件是否在线", "plugins/bots/ChannelInbox.js:67",
+    "plugins/bots/ChannelInbox.js:67            bots -> resources.isPluginOnline         | "
       + "说明： 启动单点注册 relay_messages 表前检测 store 插件是否在线"],
-  ["CALL|bots|resources.isPluginOnline|外置模式入站分流前检测 store 插件是否在线", "plugins/bots/ChannelInbox.js:127",
-    "plugins/bots/ChannelInbox.js:127           bots -> resources.isPluginOnline         | "
+  ["CALL|bots|resources.isPluginOnline|外置模式入站分流前检测 store 插件是否在线", "plugins/bots/ChannelInbox.js:128",
+    "plugins/bots/ChannelInbox.js:128           bots -> resources.isPluginOnline         | "
       + "说明： 外置模式入站分流前检测 store 插件是否在线"],
-  ["CALL|bots|resources.isPluginOnline|校验分叉父会话前检测 session-store 是否在线", "plugins/bots/ChannelInbox.js:268",
-    "plugins/bots/ChannelInbox.js:268           bots -> resources.isPluginOnline         | "
+  ["CALL|bots|resources.isPluginOnline|校验分叉父会话前检测 session-store 是否在线", "plugins/bots/ChannelInbox.js:269",
+    "plugins/bots/ChannelInbox.js:269           bots -> resources.isPluginOnline         | "
       + "说明： 校验分叉父会话前检测 session-store 是否在线"],
   ["CALL|bots|resources.isPluginOnline|自动提炼会话标题前检查 model-runner 是否在线", "plugins/bots/SessionTitleHelper.js:152",
     "plugins/bots/SessionTitleHelper.js:152     bots -> resources.isPluginOnline         | "
@@ -184,14 +184,14 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL|bots|resources.pickBot|读取机器人内联 systemPrompt 用于解析生效提示词列表", "plugins/bots/Index.js:209",
     "plugins/bots/Index.js:209                  bots -> resources.pickBot                | "
       + "说明： 读取机器人内联 systemPrompt 用于解析生效提示词列表"],
-  ["CALL|bots|resources.resolveBotAndModel|统一收件：按优先级解析目标机器人、默认工作区、模型与外置工作节点", "plugins/bots/ChannelInbox.js:196",
-    "plugins/bots/ChannelInbox.js:196           bots -> resources.resolveBotAndModel     | "
+  ["CALL|bots|resources.resolveBotAndModel|统一收件：按优先级解析目标机器人、默认工作区、模型与外置工作节点", "plugins/bots/ChannelInbox.js:197",
+    "plugins/bots/ChannelInbox.js:197           bots -> resources.resolveBotAndModel     | "
       + "说明： 统一收件：按优先级解析目标机器人、默认工作区、模型与外置工作节点"],
   ["CALL|bots|resources.resolveModel|自动提炼会话标题前确认模型已在 providers 中配置", "plugins/bots/SessionTitleHelper.js:93",
     "plugins/bots/SessionTitleHelper.js:93      bots -> resources.resolveModel           | "
       + "说明： 自动提炼会话标题前确认模型已在 providers 中配置"],
-  ["CALL|bots|sessions.create|统一渠道收件：窗口收口后新建 20 位并发会话并开跑", "plugins/bots/ChannelInbox.js:466",
-    "plugins/bots/ChannelInbox.js:466           bots -> sessions.create                  | "
+  ["CALL|bots|sessions.create|统一渠道收件：窗口收口后新建 20 位并发会话并开跑", "plugins/bots/ChannelInbox.js:482",
+    "plugins/bots/ChannelInbox.js:482           bots -> sessions.create                  | "
       + "说明： 统一渠道收件：窗口收口后新建 20 位并发会话并开跑"],
   ["CALL|bots|sessions.get|查找同机器人同工作区目标会话以追加消息", "plugins/bots/SessionTools.js:196",
     "plugins/bots/SessionTools.js:196           bots -> sessions.get                     | "
@@ -199,8 +199,8 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL|bots|sessions.listRunning|查询同机器人且同工作区下除当前会话外仍在运行的会话", "plugins/bots/SessionTools.js:31",
     "plugins/bots/SessionTools.js:31            bots -> sessions.listRunning             | "
       + "说明： 查询同机器人且同工作区下除当前会话外仍在运行的会话"],
-  ["CALL|bots|sessions.peek|纯内存模式下只读核验分叉来源父会话的工作区归属", "plugins/bots/ChannelInbox.js:290",
-    "plugins/bots/ChannelInbox.js:290           bots -> sessions.peek                    | "
+  ["CALL|bots|sessions.peek|纯内存模式下只读核验分叉来源父会话的工作区归属", "plugins/bots/ChannelInbox.js:291",
+    "plugins/bots/ChannelInbox.js:291           bots -> sessions.peek                    | "
       + "说明： 纯内存模式下只读核验分叉来源父会话的工作区归属"],
   ["CALL|bots|sessions.peek|只读查看内存中活跃会话快照以补全审计文档", "plugins/bots/Index.js:239",
     "plugins/bots/Index.js:239                  bots -> sessions.peek                    | "
@@ -211,14 +211,14 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL|bots|sessionStore.getSessionDetail|按会话编号读取持久化详情以动态渲染可读审计文档", "plugins/bots/Index.js:257",
     "plugins/bots/Index.js:257                  bots -> sessionStore.getSessionDetail    | "
       + "说明： 按会话编号读取持久化详情以动态渲染可读审计文档"],
-  ["CALL|bots|sessionStore.getSessionWorkspaceInfo|查询分叉来源父会话的工作区归属与状态，拦截跨工作区分叉", "plugins/bots/ChannelInbox.js:276",
-    "plugins/bots/ChannelInbox.js:276           bots -> sessionStore.getSessionWorkspaceInfo | "
+  ["CALL|bots|sessionStore.getSessionWorkspaceInfo|查询分叉来源父会话的工作区归属与状态，拦截跨工作区分叉", "plugins/bots/ChannelInbox.js:277",
+    "plugins/bots/ChannelInbox.js:277           bots -> sessionStore.getSessionWorkspaceInfo | "
       + "说明： 查询分叉来源父会话的工作区归属与状态，拦截跨工作区分叉"],
-  ["CALL|bots|store.registerTable|初始化：单点注册外置中继收件箱 relay_messages 表与联合索引", "plugins/bots/ChannelInbox.js:75",
-    "plugins/bots/ChannelInbox.js:75            bots -> store.registerTable              | "
+  ["CALL|bots|store.registerTable|初始化：单点注册外置中继收件箱 relay_messages 表与联合索引", "plugins/bots/ChannelInbox.js:76",
+    "plugins/bots/ChannelInbox.js:76            bots -> store.registerTable              | "
       + "初始化： 单点注册外置中继收件箱 relay_messages 表与联合索引"],
-  ["CALL|bots|store.runSql|外置模式入站分流：将消息写入 relay_messages 供外置程序拉取", "plugins/bots/ChannelInbox.js:152",
-    "plugins/bots/ChannelInbox.js:152           bots -> store.runSql                     | "
+  ["CALL|bots|store.runSql|外置模式入站分流：将消息写入 relay_messages 供外置程序拉取", "plugins/bots/ChannelInbox.js:153",
+    "plugins/bots/ChannelInbox.js:153           bots -> store.runSql                     | "
       + "说明： 外置模式入站分流：将消息写入 relay_messages 供外置程序拉取"],
   ["CALL|bots|tools.register|初始化：登记 append_to_session 会话追加消息工具", "plugins/bots/Index.js:132",
     "plugins/bots/Index.js:132                  bots -> tools.register                   | "

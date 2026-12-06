@@ -1,11 +1,11 @@
 {
-  "generatedAt": "2026-12-06T20:42:52.170Z",
+  "generatedAt": "2026-12-06T20:48:45.134Z",
   "summary": {
-    "files": 123,
-    "symbols": 847,
-    "busCalls": 294,
-    "staticKeys": 471,
-    "preformattedKeys": 280,
+    "files": 124,
+    "symbols": 851,
+    "busCalls": 295,
+    "staticKeys": 472,
+    "preformattedKeys": 281,
     "prefixKeys": 5,
     "shards": 3,
     "exactCollisions": 0
@@ -513,14 +513,14 @@
     },
     {
       "file": "plugins/bots/ChannelInbox.js",
-      "totalLines": 509,
+      "totalLines": 525,
       "symbols": [
         {
           "name": "注册外置中继数据表",
           "kind": "function",
           "exported": true,
-          "startLine": 65,
-          "endLine": 89,
+          "startLine": 66,
+          "endLine": 90,
           "lineCount": 25,
           "summary": "向 Store 单点幂等登记 relay_messages 收件表与联合索引（仅在 store 插件在线时执行，全仓唯一建表维护点）。"
         },
@@ -528,8 +528,8 @@
           "name": "解析分叉来源编号",
           "kind": "function",
           "exported": false,
-          "startLine": 97,
-          "endLine": 106,
+          "startLine": 98,
+          "endLine": 107,
           "lineCount": 10,
           "summary": "校验并提取可选的 20 位分叉来源会话编号。"
         },
@@ -537,8 +537,8 @@
           "name": "写入外置中继收件",
           "kind": "function",
           "exported": false,
-          "startLine": 122,
-          "endLine": 183,
+          "startLine": 123,
+          "endLine": 184,
           "lineCount": 62,
           "summary": "将外置模式机器人收到的消息落盘至 relay_messages 表，供外置程序通过 GET /api/relay/inbox 拉取。"
         },
@@ -546,8 +546,8 @@
           "name": "解析机器人与模型",
           "kind": "function",
           "exported": false,
-          "startLine": 195,
-          "endLine": 203,
+          "startLine": 196,
+          "endLine": 204,
           "lineCount": 9,
           "summary": "解析目标机器人配置与生效模型标识（委派 resources.resolveBotAndModel 统一兜底链）。"
         },
@@ -555,8 +555,8 @@
           "name": "构造会话元数据",
           "kind": "function",
           "exported": false,
-          "startLine": 219,
-          "endLine": 247,
+          "startLine": 220,
+          "endLine": 248,
           "lineCount": 29,
           "summary": "构造写入新会话 meta 的安全扩展元数据字典（过滤原型污染键并锁定核心标识字段）。"
         },
@@ -564,8 +564,8 @@
           "name": "校验同工作区分叉",
           "kind": "function",
           "exported": false,
-          "startLine": 259,
-          "endLine": 321,
+          "startLine": 260,
+          "endLine": 322,
           "lineCount": 63,
           "summary": "校验同工作区分叉边界：经 sessionStore.getSessionWorkspaceInfo 查询父会话归属，归档或跨区直接抛 409 拒绝。"
         },
@@ -573,8 +573,8 @@
           "name": "计算合并分组键",
           "kind": "function",
           "exported": false,
-          "startLine": 339,
-          "endLine": 365,
+          "startLine": 340,
+          "endLine": 366,
           "lineCount": 27,
           "summary": "生成 1 秒合并分组键（含 channel/botId/scopeKey/sender/model/sessionKind/fork，自定义键强制加前缀命名空间）。"
         },
@@ -582,9 +582,9 @@
           "name": "接收渠道消息",
           "kind": "function",
           "exported": true,
-          "startLine": 380,
-          "endLine": 508,
-          "lineCount": 129,
+          "startLine": 381,
+          "endLine": 524,
+          "lineCount": 144,
           "summary": "统一渠道收件核心流程：校验正文、定位机器人与模型、1 秒窗口合并并创建 20 位并发会话压入 appendMessage 开跑。"
         }
       ],
@@ -592,8 +592,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 66,
-          "endLine": 72,
+          "startLine": 67,
+          "endLine": 73,
           "enclosingFn": "isStoreOnline",
           "from": "bots",
           "target": "resources.isPluginOnline",
@@ -606,8 +606,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 75,
-          "endLine": 88,
+          "startLine": 76,
+          "endLine": 89,
           "enclosingFn": "注册外置中继数据表",
           "from": "bots",
           "target": "store.registerTable",
@@ -620,8 +620,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 127,
-          "endLine": 133,
+          "startLine": 128,
+          "endLine": 134,
           "enclosingFn": "isStoreOnline",
           "from": "bots",
           "target": "resources.isPluginOnline",
@@ -634,8 +634,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 152,
-          "endLine": 175,
+          "startLine": 153,
+          "endLine": 176,
           "enclosingFn": "写入外置中继收件",
           "from": "bots",
           "target": "store.runSql",
@@ -648,8 +648,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 196,
-          "endLine": 202,
+          "startLine": 197,
+          "endLine": 203,
           "enclosingFn": "解析机器人与模型",
           "from": "bots",
           "target": "resources.resolveBotAndModel",
@@ -662,8 +662,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 268,
-          "endLine": 274,
+          "startLine": 269,
+          "endLine": 275,
           "enclosingFn": "isSessionStoreOnline",
           "from": "bots",
           "target": "resources.isPluginOnline",
@@ -676,8 +676,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 276,
-          "endLine": 282,
+          "startLine": 277,
+          "endLine": 283,
           "enclosingFn": "parentInfo",
           "from": "bots",
           "target": "sessionStore.getSessionWorkspaceInfo",
@@ -690,8 +690,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 290,
-          "endLine": 296,
+          "startLine": 291,
+          "endLine": 297,
           "enclosingFn": "memParent",
           "from": "bots",
           "target": "sessions.peek",
@@ -704,8 +704,8 @@
         {
           "kind": "READ",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 405,
-          "endLine": 410,
+          "startLine": 406,
+          "endLine": 411,
           "enclosingFn": "config",
           "from": "bots",
           "target": "resources.config",
@@ -716,10 +716,24 @@
           "fallbackKey": "READ_FB|bots|resources.config"
         },
         {
+          "kind": "READ",
+          "file": "plugins/bots/ChannelInbox.js",
+          "startLine": 464,
+          "endLine": 469,
+          "enclosingFn": "routeConfig",
+          "from": "bots",
+          "target": "resources.config",
+          "reason": "读取配置快照解析飞书好友私聊、群聊与前缀多路外置中继路由",
+          "reasonPrefix": "读取配置快照解析飞书好友私聊、群聊与前缀多路外置中继路由",
+          "isTemplateReason": false,
+          "exactKey": "READ|bots|resources.config|读取配置快照解析飞书好友私聊、群聊与前缀多路外置中继路由",
+          "fallbackKey": "READ_FB|bots|resources.config"
+        },
+        {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 466,
-          "endLine": 483,
+          "startLine": 482,
+          "endLine": 499,
           "enclosingFn": "session",
           "from": "bots",
           "target": "sessions.create",
@@ -1150,6 +1164,49 @@
           "fallbackKey": "CALL_FB|bots|resources.getRuntimeDir"
         }
       ]
+    },
+    {
+      "file": "plugins/bots/RelayRoutingHelper.js",
+      "totalLines": 162,
+      "symbols": [
+        {
+          "name": "读取中继配置块",
+          "kind": "function",
+          "exported": false,
+          "startLine": 16,
+          "endLine": 22,
+          "lineCount": 7,
+          "summary": "从配置快照安全提取 config.raw.relay 原始映射表。"
+        },
+        {
+          "name": "匹配规则列表",
+          "kind": "function",
+          "exported": false,
+          "startLine": 32,
+          "endLine": 43,
+          "lineCount": 12,
+          "summary": "判断入站对象列表中的首条命中规则并返回目标 helper 名称。"
+        },
+        {
+          "name": "匹配助手前缀",
+          "kind": "function",
+          "exported": false,
+          "startLine": 50,
+          "endLine": 70,
+          "lineCount": 21,
+          "summary": "检查消息正文是否命中 relay.helpers[] 中声明的前缀指令，命中则剥离前缀并返回目标 helper。"
+        },
+        {
+          "name": "解析外置中继路由",
+          "kind": "function",
+          "exported": true,
+          "startLine": 87,
+          "endLine": 161,
+          "lineCount": 75,
+          "summary": "结合 config.yaml 的 relay 规则、发信人 open_id、群聊 chat_id 与老板身份，解析最终外置工作节点与正文。"
+        }
+      ],
+      "busCalls": []
     },
     {
       "file": "plugins/bots/SessionDocDiskHelper.js",
