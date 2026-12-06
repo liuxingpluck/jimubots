@@ -1,0 +1,134 @@
+/**
+ * 积木 AI 应用内内容弹窗样式（纯语义 Sass，禁止紫色系）：
+ * 完整适配 dark-tech 与 light 双主题变量，支撑提示词/工具正文滚动查看与外链信息卡片。
+ */
+@use './tokens.scss' as tokens;
+
+.jb-inapp-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+
+  &__head-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding-right: 24px;
+  }
+
+  &__title-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 9px;
+    border: 1px solid var(--jb-border-strong);
+    background: var(--jb-bg-elevated);
+  }
+
+  &__meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 200px;
+  }
+
+  &__path {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+  }
+
+  &__body {
+    max-height: 68vh;
+    overflow-y: auto;
+    padding: 14px 16px;
+    border-radius: 10px;
+    border: 1px solid var(--jb-border-strong);
+    background: var(--jb-bg-surface);
+    min-width: 0;
+  }
+
+  &__pre {
+    margin: 0;
+    font-family: tokens.$jb-mono-font;
+    font-size: 12px;
+    line-height: 1.58;
+    color: var(--jb-text-primary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  &__link-box {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+    border-radius: 10px;
+    border: 1px solid var(--jb-cyan-border);
+    background: var(--jb-bg-elevated);
+  }
+
+  &__link-hint {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--jb-text-secondary);
+  }
+
+  &__link-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  &__link-key {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--jb-text-muted);
+  }
+
+  &__link-val {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--jb-text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  &__link-url {
+    display: block;
+    padding: 9px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--jb-border-strong);
+    background: var(--jb-bg-code);
+    color: var(--jb-cyan);
+    font-family: tokens.$jb-mono-font;
+    font-size: 12px;
+    line-height: 1.5;
+    user-select: all;
+    overflow-wrap: anywhere;
+  }
+}

@@ -1,12 +1,13 @@
 // @ts-check
 /**
- * 积木 AI HTTP 渠道多工作区接口模块（归属 ch_web_api 插件目录）：
- * 提供工作区列表、创建、安全文件清单、工作区会话树形地图与发起/任意节点分叉 5 条 REST 路由；
- * 全量校验本机/Bearer 鉴权且绝不向响应体泄露任何宿主机绝对路径。
+ * 积木 AI HTTP 渠道多工作区接口路由（归属 ch_web_api 插件目录）：
+ * 1. 核心职责：提供工作区列表、创建、安全文件清单、工作区会话树形地图与发起/任意节点分叉 5 条 REST 路由；
+ * 2. 边界收口：复用 RouteUtils.js 统一执行鉴权、插件在线检查与 HTTP 入口唯一一次长度上限校验，
+ *    且对全部异常执行宿主机绝对路径擦除，绝不向外泄露本机目录。
  */
+import * as tracer from '../../trace/Tracer.ts';
 import * as recordUtils from '../../utils/RecordUtils.js';
-import * as traceFormat from '../../utils/TraceFormat.js';
-import * as chatHelpers from './ChatHelpers.js';
+import * as routeUtils from './RouteUtils.js';
 
 /** 默认工作区会话地图返回节点上限。 */
 const DEFAULT_WORKSPACE_MAP_LIMIT = 200;
@@ -14,19 +15,19 @@ const DEFAULT_WORKSPACE_MAP_LIMIT = 200;
 /** 允许单次请求的最大地图节点上限。 */
 const MAX_WORKSPACE_MAP_LIMIT = 400;
 
-/** 创建工作区显示名称最大长度。 */
+/** 创建工作区显示名称最大长度（入口唯一校验点）。 */
 const MAX_WS_NAME_LENGTH = 80;
 
-/** 创建工作区描述文本最大长度。 */
+/** 创建工作区描述文本最大长度（入口唯一校验点）。 */
 const MAX_WS_DESC_LENGTH = 500;
 
-/** 机器人/模型/发言人/分叉 ID 等标识字段最大长度。 */
+/** 机器人/模型/发言人/分叉 ID 等标识字段最大长度（入口唯一校验点）。 */
 const MAX_WS_FIELD_LENGTH = 128;
 
 /** 文件清单相对子路径最大长度（前置拦截超长路径触发 ENAMETOOLONG）。 */
 const MAX_WS_SUBPATH_LENGTH = 512;
 
-/** 工作区会话首条消息正文最大长度。 */
+/** 工作区会话首条消息正文最大长度（入口唯一校验点）。 */
 const MAX_WS_TEXT_LENGTH = 32768;
 
 /** 匹配 Windows 盘符、UNC 与 POSIX 系统绝对路径的脱敏正则。 */
@@ -40,7 +41,7 @@ const ABS_PATH_SANITIZE_RE = new RegExp(
 );
 
 /** 明确允许对外透传安全提示的 4xx 状态码集合。 */
-const SAFE_CLIENT_STATUS_CODES = new Set([400, 404, 409, 429]);
+const SAFE_CLIENT_STATUS_CODES = new Set([400, 404, 409]);
 
 /**
  * 擦除异常文本中的宿主机绝对路径片段。
@@ -52,50 +53,22 @@ function stripHostPaths(rawText) {
 }
 
 /**
- * 构造携带指定 HTTP 状态码的路由校验错误。
- * @param {{ readonly statusCode: number, readonly message: string }} input 状态码与安全提示。
- * @returns {Error & { statusCode: number }} 错误实例。
- */
-function createRouteError(input) {
-  const err = /** @type {Error & { statusCode: number }} */ (new Error(input.message));
-  err.statusCode = input.statusCode;
-  return err;
-}
-
-/**
- * 检查 workspaces 服务是否已挂载在线。
- * @param {{ readonly bus: import('../../Bus.ts').Bus }} input 总线门面依赖。
- * @returns {boolean} 已挂载且在线时返回 true。
- */
-function 是否工作区服务在线(input) {
-  const onlinePlugins = input.bus.callFn({
-    from: 'ch_web_api',
-    plugin: 'resources',
-    fn: 'listOnlinePlugins',
-    args: [],
-    reason: '查询在线插件清单判断 workspaces 是否已挂载',
-  });
-  return onlinePlugins.some((item) => item.name === 'workspaces' && item.state === 'ok');
-}
-
-/**
  * 将工作区业务错误映射为语义准确的 HTTP 状态码，并彻底擦除未知底层异常中的宿主机绝对路径。
  * @param {unknown} err 捕获的错误对象。
  * @returns {{ readonly statusCode: number, readonly errorText: string }} 状态码与安全错误文本。
  */
 function mapWorkspaceError(err) {
-  const rawMsg = recordUtils.getErrorMessage(err);
-  const safeMsg = stripHostPaths(rawMsg);
-  let errCode = '';
-  let explicitStatus = 0;
+  const rawMsg = recordUtils.getErrorMessage(err);                             // 原始异常文本
+  const safeMsg = stripHostPaths(rawMsg);                                      // 擦除宿主机路径后的安全文本
+  let errCode = '';                                                            // 底层系统/SQLite 错误码
   if (typeof err === 'object' && err !== null) {
-    /** @type {unknown} */
+    /** 反射读取异常对象上的系统错误码 @type {unknown} */
     const rawCode = Reflect.get(err, 'code');
-    if (typeof rawCode === 'string') errCode = rawCode;
-    /** @type {unknown} */
-    const rawStatus = Reflect.get(err, 'statusCode');
-    if (typeof rawStatus === 'number' && Number.isInteger(rawStatus)) explicitStatus = rawStatus;
+    if (typeof rawCode === 'string') {
+      errCode = rawCode;
+    }
   }
+  const explicitStatus = routeUtils.readErrorStatusCode(err);                  // 显式附着的 HTTP 状态码
 
   if (explicitStatus === 401) {
     return { statusCode: 401, errorText: '未授权的远端请求' };
@@ -118,9 +91,6 @@ function mapWorkspaceError(err) {
   if (rawMsg.includes('已存在') || rawMsg.includes('禁止跨工作区') || rawMsg.includes('已归档')) {
     return { statusCode: 409, errorText: safeMsg };
   }
-  if (rawMsg.includes('已达上限')) {
-    return { statusCode: 429, errorText: safeMsg };
-  }
   if (
     rawMsg.includes('非法')
     || rawMsg.includes('禁止')
@@ -131,7 +101,6 @@ function mapWorkspaceError(err) {
     || rawMsg.includes('逃逸')
     || rawMsg.includes('层级过深')
     || rawMsg.includes('不是目录')
-    || rawMsg.includes('不是有效目录')
     || rawMsg.includes('缺少 model')
     || rawMsg.includes('超出限制')
   ) {
@@ -143,93 +112,8 @@ function mapWorkspaceError(err) {
 }
 
 /**
- * 从请求体安全读取可选非空字符串字段并校验最大字符上限。
- * @param {{
- *   readonly body: Record<string, unknown>,
- *   readonly keys: readonly string[],
- *   readonly maxLength: number,
- *   readonly label: string,
- * }} input 请求体、候选键名、最大长度与中文字段名。
- * @returns {string | undefined} 非空文本或 undefined。
- */
-function readOptionalBoundedString(input) {
-  for (const key of input.keys) {
-    const rawVal = input.body[key];
-    if (rawVal === undefined || rawVal === null) {
-      continue;
-    }
-    if (typeof rawVal !== 'string') {
-      throw createRouteError({ statusCode: 400, message: `参数 ${input.label} 必须为字符串` });
-    }
-    if (rawVal.length > input.maxLength) {
-      throw createRouteError({
-        statusCode: 400,
-        message: `参数 ${input.label} 长度超出限制（最大 ${String(input.maxLength)} 字符）`,
-      });
-    }
-    const trimmed = rawVal.trim();
-    if (trimmed.length > 0) return trimmed;
-  }
-  return undefined;
-}
-
-/**
- * 从请求体读取必填文本字段并提前拦截超长输入（不截断或吞并超长文本）。
- * @param {{
- *   readonly body: Record<string, unknown>,
- *   readonly keys: readonly string[],
- *   readonly maxLength: number,
- *   readonly label: string,
- * }} input 请求体、候选键名、最大长度与字段名称。
- * @returns {string} 裁剪后的文本（为空串时由下游或路由校验拒绝）。
- */
-function readRequiredBoundedString(input) {
-  for (const key of input.keys) {
-    const rawVal = input.body[key];
-    if (rawVal === undefined || rawVal === null) {
-      continue;
-    }
-    if (typeof rawVal !== 'string') {
-      throw createRouteError({ statusCode: 400, message: `参数 ${input.label} 必须为字符串` });
-    }
-    if (rawVal.length > input.maxLength) {
-      throw createRouteError({
-        statusCode: 400,
-        message: `参数 ${input.label} 长度超出限制（最大 ${String(input.maxLength)} 字符）`,
-      });
-    }
-    const trimmed = rawVal.trim();
-    if (trimmed.length > 0) return trimmed;
-  }
-  return '';
-}
-
-/**
- * 从 Fastify query 安全读取单个标量字符串（显式拦截重复多值数组参数与超长路径，不擅自 trim）。
- * @param {{
- *   readonly query: Record<string, unknown>,
- *   readonly key: string,
- *   readonly maxLength: number,
- * }} input 查询参数对象、键名与最大长度。
- * @returns {string | undefined} 原始标量字符串或 undefined。
- */
-function readScalarQueryString(input) {
-  const rawVal = input.query[input.key];
-  if (rawVal === undefined) return undefined;
-  if (Array.isArray(rawVal) || typeof rawVal !== 'string') {
-    throw createRouteError({ statusCode: 400, message: `查询参数 ${input.key} 格式非法，禁止重复多值参数` });
-  }
-  if (rawVal.length > input.maxLength) {
-    throw createRouteError({
-      statusCode: 400,
-      message: `查询参数 ${input.key} 长度超出限制（最大 ${String(input.maxLength)} 字符）`,
-    });
-  }
-  return rawVal;
-}
-
-/**
- * 注册全部 `/api/workspaces*` HTTP 路由（统一鉴权、入参边界校验与 100% 异常脱敏收口）。
+ * 注册全部 `/api/workspaces*` HTTP 路由（统一鉴权、入口唯一一次长度边界校验与 100% 异常脱敏收口）。
+ * 调用方：由 src/plugins/ch_web_api/Index.js 的 WebApiChannel.constructor 在路由装配阶段调用。
  * 建议英文：registerWorkspaceRoutes
  * @param {{
  *   readonly app: import('fastify').FastifyInstance,
@@ -237,18 +121,19 @@ function readScalarQueryString(input) {
  * }} deps Fastify 实例与总线门面依赖。
  */
 export function 注册工作区路由(deps) {
-  const app = deps.app;
-  const bus = deps.bus;
+  const app = deps.app;                                                        // Fastify HTTP 实例引用
+  const bus = deps.bus;                                                        // 强类型总线门面引用
+  const workspaceGuardInput = { pluginName: 'workspaces', unavailableError: 'workspaces_unavailable' };
 
+  //==========================================================
+  //  1. 工作区列表与新建路由（GET / POST /api/workspaces）
+  //==========================================================
   app.get('/api/workspaces', async (req, reply) => {
     try {
-      chatHelpers.assertSessionRequestAuthorized({ bus, req });
-      if (!是否工作区服务在线({ bus })) {
-        await reply.code(503).send({ ok: false, error: 'workspaces_unavailable' });
-        return;
-      }
+      const ready = await routeUtils.guardPluginRoute({ bus, req, reply, ...workspaceGuardInput });
+      if (!ready) return;
 
-      const workspaces = await bus.callFn({
+      const workspaces = await bus.CallFn({
         from: 'ch_web_api',
         plugin: 'workspaces',
         fn: 'listWorkspaces',
@@ -264,27 +149,29 @@ export function 注册工作区路由(deps) {
 
   app.post('/api/workspaces', async (req, reply) => {
     try {
-      chatHelpers.assertSessionRequestAuthorized({ bus, req });
-      if (!是否工作区服务在线({ bus })) {
-        await reply.code(503).send({ ok: false, error: 'workspaces_unavailable' });
-        return;
-      }
+      const ready = await routeUtils.guardPluginRoute({ bus, req, reply, ...workspaceGuardInput });
+      if (!ready) return;
 
       const body = recordUtils.toPlainObject(req.body);
-      const id = readRequiredBoundedString({
-        body, keys: ['id'], maxLength: MAX_WS_FIELD_LENGTH, label: 'id',
+      let id = routeUtils.readOptionalBodyString({
+        body, keys: ['id'], maxLength: MAX_WS_FIELD_LENGTH, label: 'id', trimNonEmpty: true,
       });
-      const name = readOptionalBoundedString({
-        body, keys: ['name', 'title'], maxLength: MAX_WS_NAME_LENGTH, label: 'name',
+      if (id === undefined) id = '';
+      const name = routeUtils.readOptionalBodyString({
+        body, keys: ['name', 'title'], maxLength: MAX_WS_NAME_LENGTH, label: 'name', trimNonEmpty: true,
       });
-      const description = readOptionalBoundedString({
-        body, keys: ['description'], maxLength: MAX_WS_DESC_LENGTH, label: 'description',
+      const description = routeUtils.readOptionalBodyString({
+        body, keys: ['description'], maxLength: MAX_WS_DESC_LENGTH, label: 'description', trimNonEmpty: true,
       });
-      const defaultBotId = readOptionalBoundedString({
-        body, keys: ['defaultBotId', 'default_bot_id'], maxLength: MAX_WS_FIELD_LENGTH, label: 'defaultBotId',
+      const defaultBotId = routeUtils.readOptionalBodyString({
+        body,
+        keys: ['defaultBotId', 'default_bot_id'],
+        maxLength: MAX_WS_FIELD_LENGTH,
+        label: 'defaultBotId',
+        trimNonEmpty: true,
       });
 
-      const workspace = await bus.callFn({
+      const workspace = await bus.CallFn({
         from: 'ch_web_api',
         plugin: 'workspaces',
         fn: 'createWorkspace',
@@ -298,24 +185,24 @@ export function 注册工作区路由(deps) {
     }
   });
 
+  //==========================================================
+  //  2. 工作区安全文件清单与树形会话地图路由（GET /files & /sessions/map）
+  //==========================================================
   app.get('/api/workspaces/:workspaceId/files', async (req, reply) => {
     try {
-      chatHelpers.assertSessionRequestAuthorized({ bus, req });
-      if (!是否工作区服务在线({ bus })) {
-        await reply.code(503).send({ ok: false, error: 'workspaces_unavailable' });
-        return;
-      }
+      const ready = await routeUtils.guardPluginRoute({ bus, req, reply, ...workspaceGuardInput });
+      if (!ready) return;
 
       const paramsObj = recordUtils.toPlainObject(req.params);
       const queryObj = recordUtils.toPlainObject(req.query);
       const workspaceId = recordUtils.readStringField({ record: paramsObj, keys: ['workspaceId'] });
-      const subPath = readScalarQueryString({
+      const subPath = routeUtils.readScalarQueryString({
         query: queryObj,
         key: 'path',
         maxLength: MAX_WS_SUBPATH_LENGTH,
       });
 
-      const result = await bus.callFn({
+      const result = await bus.CallFn({
         from: 'ch_web_api',
         plugin: 'workspaces',
         fn: 'listWorkspaceFiles',
@@ -331,30 +218,37 @@ export function 注册工作区路由(deps) {
 
   app.get('/api/workspaces/:workspaceId/sessions/map', async (req, reply) => {
     try {
-      chatHelpers.assertSessionRequestAuthorized({ bus, req });
-      if (!是否工作区服务在线({ bus })) {
-        await reply.code(503).send({ ok: false, error: 'workspaces_unavailable' });
-        return;
-      }
+      const ready = await routeUtils.guardPluginRoute({ bus, req, reply, ...workspaceGuardInput });
+      if (!ready) return;
 
       const paramsObj = recordUtils.toPlainObject(req.params);
       const queryObj = recordUtils.toPlainObject(req.query);
       const workspaceId = recordUtils.readStringField({ record: paramsObj, keys: ['workspaceId'] });
-      const rawLimit = readScalarQueryString({ query: queryObj, key: 'limit', maxLength: 16 });
-      let limit = DEFAULT_WORKSPACE_MAP_LIMIT;
+      const rawLimit = routeUtils.readScalarQueryString({ query: queryObj, key: 'limit', maxLength: 16 });
+      let limit = DEFAULT_WORKSPACE_MAP_LIMIT;                                 // 本次工作区地图节点返回上限
       if (rawLimit !== undefined && rawLimit.trim().length > 0) {
         const parsedLimit = Number(rawLimit.trim());
         if (!Number.isInteger(parsedLimit) || parsedLimit <= 0) {
-          throw createRouteError({ statusCode: 400, message: '查询参数 limit 必须为正整数' });
+          throw routeUtils.createRouteError({ statusCode: 400, message: '查询参数 limit 必须为正整数' });
         }
         limit = Math.min(parsedLimit, MAX_WORKSPACE_MAP_LIMIT);
       }
+      const rawIncludeArchived = routeUtils.readScalarQueryString({
+        query: queryObj,
+        key: 'includeArchived',
+        maxLength: 16,
+      });
+      let includeArchived = false;                                             // 是否包含已归档隐藏会话
+      if (rawIncludeArchived !== undefined) {
+        const normFlag = rawIncludeArchived.trim().toLowerCase();
+        includeArchived = normFlag === '1' || normFlag === 'true';
+      }
 
-      const mapResult = await bus.callFn({
+      const mapResult = await bus.CallFn({
         from: 'ch_web_api',
         plugin: 'workspaces',
         fn: 'buildWorkspaceSessionMap',
-        args: [{ workspaceId, limit }],
+        args: [{ workspaceId, limit, includeArchived }],
         reason: '组装工作区内全部会话的树形分层地图快照',
       });
       await reply.code(200).send(mapResult);
@@ -364,38 +258,47 @@ export function 注册工作区路由(deps) {
     }
   });
 
+  //==========================================================
+  //  3. 工作区新开会话与任意节点分叉路由（POST /sessions）
+  //==========================================================
   app.post('/api/workspaces/:workspaceId/sessions', async (req, reply) => {
     try {
-      chatHelpers.assertSessionRequestAuthorized({ bus, req });
-      if (!是否工作区服务在线({ bus })) {
-        await reply.code(503).send({ ok: false, error: 'workspaces_unavailable' });
-        return;
-      }
+      const ready = await routeUtils.guardPluginRoute({ bus, req, reply, ...workspaceGuardInput });
+      if (!ready) return;
 
       const paramsObj = recordUtils.toPlainObject(req.params);
       const body = recordUtils.toPlainObject(req.body);
       const workspaceId = recordUtils.readStringField({ record: paramsObj, keys: ['workspaceId'] });
-      const text = readRequiredBoundedString({
-        body, keys: ['text', 'message'], maxLength: MAX_WS_TEXT_LENGTH, label: 'text',
+      let text = routeUtils.readOptionalBodyString({
+        body, keys: ['text', 'message'], maxLength: MAX_WS_TEXT_LENGTH, label: 'text', trimNonEmpty: true,
       });
-      const botId = readOptionalBoundedString({
-        body, keys: ['botId', 'bot'], maxLength: MAX_WS_FIELD_LENGTH, label: 'botId',
+      if (text === undefined) text = '';
+      const botId = routeUtils.readOptionalBodyString({
+        body, keys: ['botId', 'bot'], maxLength: MAX_WS_FIELD_LENGTH, label: 'botId', trimNonEmpty: true,
       });
-      const model = readOptionalBoundedString({
-        body, keys: ['model'], maxLength: MAX_WS_FIELD_LENGTH, label: 'model',
+      const model = routeUtils.readOptionalBodyString({
+        body, keys: ['model'], maxLength: MAX_WS_FIELD_LENGTH, label: 'model', trimNonEmpty: true,
       });
-      const kind = readOptionalBoundedString({
-        body, keys: ['kind'], maxLength: 32, label: 'kind',
+      const kind = routeUtils.readOptionalBodyString({
+        body, keys: ['kind'], maxLength: 32, label: 'kind', trimNonEmpty: true,
       });
-      const forkFromSessionId = readOptionalBoundedString({
-        body, keys: ['forkFromSessionId'], maxLength: 64, label: 'forkFromSessionId',
+      const forkFromSessionId = routeUtils.readOptionalBodyString({
+        body, keys: ['forkFromSessionId'], maxLength: 64, label: 'forkFromSessionId', trimNonEmpty: true,
       });
-      const sender = readOptionalBoundedString({
-        body, keys: ['sender'], maxLength: MAX_WS_FIELD_LENGTH, label: 'sender',
+      const sender = routeUtils.readOptionalBodyString({
+        body, keys: ['sender'], maxLength: MAX_WS_FIELD_LENGTH, label: 'sender', trimNonEmpty: true,
       });
+      const rawThinkingEffort = routeUtils.readOptionalBodyString({
+        body,
+        keys: ['thinkingEffort'],
+        maxLength: 32,
+        label: 'thinkingEffort',
+        trimNonEmpty: true,
+      });
+      const thinkingEffort = recordUtils.normalizeThinkingEffort({ value: rawThinkingEffort });
 
-      const sourceLocation = traceFormat.捕捉入口源码位置();
-      const started = await bus.callFn({
+      const sourceLocation = tracer.ResolveEntryLocation('POST /api/workspaces/:workspaceId/sessions');
+      const started = await bus.CallFn({
         from: 'ch_web_api',
         plugin: 'workspaces',
         fn: 'startOrForkSession',
@@ -408,6 +311,7 @@ export function 注册工作区路由(deps) {
             kind,
             forkFromSessionId,
             sender,
+            thinkingEffort,
             entryTrace: {
               channel: 'workspace',
               endpoint: 'POST /api/workspaces/:workspaceId/sessions',

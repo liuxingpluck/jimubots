@@ -1,0 +1,192 @@
+/**
+ * 积木 AI 轨迹抽屉「可读详情 (.md)」与系统提示词快照折叠卡片样式（纯语义 Sass）：
+ * 完整适配 dark-tech（默认）与 light 双主题令牌，零 Tailwind。
+ */
+@use './tokens.scss' as tokens;
+
+.jb-readable-md {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+
+  &__bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 9px;
+    border: 1px solid var(--jb-border-strong);
+    background: var(--jb-bg-elevated);
+  }
+
+  &__path {
+    flex: 1 1 200px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  &__path-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__bar-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+  }
+
+  &__body {
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--jb-border-strong);
+    background: var(--jb-bg-surface);
+    min-width: 0;
+  }
+}
+
+.jb-prompt-snapshots {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-panel);
+
+  &__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  &__title {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--jb-text-primary);
+  }
+
+  &__actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  &__empty {
+    font-size: 12px;
+    color: var(--jb-text-muted);
+    padding: 2px 0;
+  }
+
+  &__list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+}
+
+.jb-prompt-snap-card {
+  border-radius: 8px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-surface);
+  overflow: hidden;
+  transition: border-color 0.14s ease, background 0.14s ease;
+
+  &:hover,
+  &.is-expanded {
+    border-color: var(--jb-cyan-border);
+  }
+
+  &__head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 8px 6px 10px;
+    cursor: pointer;
+    user-select: none;
+    min-width: 0;
+
+    &:hover {
+      background: var(--jb-bg-surface-hover);
+    }
+  }
+
+  &__caret {
+    display: inline-flex;
+    align-items: center;
+    color: var(--jb-text-muted);
+    font-size: 10px;
+    flex: 0 0 auto;
+  }
+
+  &__step {
+    padding: 1px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--jb-cyan-border);
+    background: var(--jb-cyan-soft);
+    color: var(--jb-cyan);
+    font-family: tokens.$jb-mono-font;
+    font-size: 11px;
+    font-weight: 600;
+    flex: 0 0 auto;
+  }
+
+  &__path {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-family: tokens.$jb-mono-font;
+    font-size: 11.5px;
+    color: var(--jb-text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__chars {
+    font-family: tokens.$jb-mono-font;
+    font-size: 11px;
+    color: var(--jb-text-muted);
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  &__copy {
+    flex: 0 0 auto;
+  }
+
+  &__body {
+    border-top: 1px solid var(--jb-divider);
+    background: var(--jb-bg-code);
+  }
+
+  &__pre {
+    margin: 0;
+    padding: 10px 12px;
+    max-height: 360px;
+    overflow: auto;
+    font-family: tokens.$jb-mono-font;
+    font-size: 11.5px;
+    line-height: 1.54;
+    color: var(--jb-text-primary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  &__empty {
+    padding: 10px 12px;
+    font-size: 12px;
+    color: var(--jb-text-muted);
+  }
+}

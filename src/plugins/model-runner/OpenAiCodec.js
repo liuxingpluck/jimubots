@@ -46,17 +46,24 @@ import * as recordUtils from '../../utils/RecordUtils.js';
 
 /**
  * 将 积木 AI 会话消息列表与系统提示词转换为 OpenAI Chat Completions 消息数组。
+ * 调用方：由 model-runner/Index.js 与 src/Check_App.ts 探针调用。
  * 关键不变量：序列化 assistant 消息时必须保留 tool_calls，确保多步工具调用上下文合法。
  * @param {{
  *   readonly systemPrompts: readonly string[],
- *   readonly messages: readonly import('../../Types.ts').SessionMessage[],
+ *   readonly messages: readonly import('../../types/Types.ts').SessionMessage[],
  * }} input 系统提示词列表与会话历史消息列表。
  * @returns {OpenAiMessagePayload[]} 标准 OpenAI messages 请求数组。
  */
 export function buildOpenAiMessages(input) {
-  /** @type {OpenAiMessagePayload[]} */
+  /**
+   * 序列化后的 OpenAI 消息数组。
+   * @type {OpenAiMessagePayload[]}
+   */
   const result = [];
-  /** @type {string[]} */
+  /**
+   * 过滤空白后的有效系统提示词片段列表。
+   * @type {string[]}
+   */
   const cleanPrompts = [];
   for (const line of input.systemPrompts) {
     const trimmed = line.trim();
@@ -82,7 +89,10 @@ export function buildOpenAiMessages(input) {
 
     // 保留助手消息的 tool_calls，避免后续 role=tool 消息因缺少前置 tool_calls 导致上游 400 报错。
     if (item.role === 'assistant' && item.toolCalls !== undefined && item.toolCalls.length > 0) {
-      /** @type {OpenAiToolCallPayload[]} */
+      /**
+       * 序列化后的助手工具调用列表。
+       * @type {OpenAiToolCallPayload[]}
+       */
       const serializedCalls = [];
       for (const call of item.toolCalls) {
         serializedCalls.push({
@@ -105,14 +115,21 @@ export function buildOpenAiMessages(input) {
 
 /**
  * 将 积木 AI 工具摘要清单转换为 OpenAI function tools 数组。
- * @param {readonly import('../../Types.ts').ToolSummary[]} tools 当前会话可见的工具摘要清单。
+ * 调用方：由 model-runner/Index.js 在构造上游模型请求载荷时调用。
+ * @param {readonly import('../../types/Types.ts').ToolSummary[]} tools 当前会话可见的工具摘要清单。
  * @returns {OpenAiToolPayload[]} OpenAI 协议 tools 声明数组。
  */
 export function buildOpenAiTools(tools) {
-  /** @type {OpenAiToolPayload[]} */
+  /**
+   * 序列化后的 OpenAI 工具声明数组。
+   * @type {OpenAiToolPayload[]}
+   */
   const result = [];
   for (const tool of tools) {
-    /** @type {Record<string, unknown>} */
+    /**
+     * 当前工具入参 JSON Schema 对象。
+     * @type {Record<string, unknown>}
+     */
     let parameters = { type: 'object', properties: {}, required: [] };
     if (tool.parameters !== undefined) {
       parameters = tool.parameters;
@@ -131,29 +148,41 @@ export function buildOpenAiTools(tools) {
 
 /**
  * 解析上游 OpenAI Chat Completions 响应 JSON 为标准 ModelAnswer。
+ * 调用方：由 model-runner/Index.js（请求兼容模型接口）与 CheckP1Probes.js 调用。
  * @param {unknown} rawJson 上游返回的解析后 JSON 对象。
- * @returns {import('../../Types.ts').ModelAnswer} 结构化的文本回复与工具调用清单。
+ * @returns {import('../../types/Types.ts').ModelAnswer} 结构化的文本回复与工具调用清单。
  */
 export function parseOpenAiResponse(rawJson) {
-  const root = recordUtils.toPlainObject(rawJson);
-  /** @type {unknown[]} */
-  let choices = [];
-  if (Array.isArray(root.choices)) {
-    choices = root.choices;
+  if (!recordUtils.isPlainObject(rawJson)) {
+    throw new Error('上游模型响应格式异常，预期 JSON 对象');
   }
-  const firstChoice = recordUtils.toPlainObject(choices[0]);
-  const message = recordUtils.toPlainObject(firstChoice.message);
+  if (!Array.isArray(rawJson.choices) || rawJson.choices.length === 0) {
+    throw new Error('上游模型返回空 choices，缺少有效响应消息');
+  }
+  /** 上游模型响应候选列表 @type {unknown[]} */
+  const choices = rawJson.choices;
+  const firstChoice = choices[0];                                              // 上游返回的首条候选响应对象
+  if (!recordUtils.isPlainObject(firstChoice) || !recordUtils.isPlainObject(firstChoice.message)) {
+    throw new Error('上游模型响应缺少有效的 choice.message 对象');
+  }
+  const message = firstChoice.message;
 
   let replyText = '';
   if (typeof message.content === 'string') {
     replyText = message.content;
   }
-  /** @type {unknown[]} */
+  /**
+   * 上游消息附带的原始工具调用列表。
+   * @type {unknown[]}
+   */
   let rawToolCalls = [];
   if (Array.isArray(message.tool_calls)) {
     rawToolCalls = message.tool_calls;
   }
-  /** @type {import('../../Types.ts').ToolCall[]} */
+  /**
+   * 解析并校验后的内部结构化工具调用清单。
+   * @type {import('../../types/Types.ts').ToolCall[]}
+   */
   const toolCalls = [];
   for (const rawItem of rawToolCalls) {
     if (typeof rawItem !== 'object' || rawItem === null) {
@@ -169,11 +198,17 @@ export function parseOpenAiResponse(rawJson) {
     if (toolName.length === 0) {
       continue;
     }
-    /** @type {Record<string, unknown>} */
+    /**
+     * 反序列化后的单个工具调用入参对象。
+     * @type {Record<string, unknown>}
+     */
     let parsedArgs = {};
     if (typeof fn.arguments === 'string' && fn.arguments.trim().length > 0) {
       try {
-        /** @type {unknown} */
+        /**
+         * 从 JSON 字符串解码出的原始参数未知值。
+         * @type {unknown}
+         */
         const decoded = JSON.parse(fn.arguments);
         if (!recordUtils.isPlainObject(decoded)) {
           throw new Error(`模型返回的工具调用 ${toolName} 参数不是 JSON 对象`);

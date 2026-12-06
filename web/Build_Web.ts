@@ -191,6 +191,10 @@ function createAntdSubpathPlugin(input: { readonly repoRoot: string }): BunPlugi
 export async function buildChatWeb(options?: {
   readonly outDir?: string;
 }): Promise<{ readonly outDir: string; readonly fileCount: number }> {
+
+  //==========================================================
+  //  1. 解析输出目录、清空旧产物并启动 Bun.build 全量打包
+  //==========================================================
   let targetOutDir = OUT_DIR;
   if (options !== undefined && options.outDir !== undefined && options.outDir.trim().length > 0) {
     targetOutDir = path.resolve(options.outDir);
@@ -213,6 +217,9 @@ export async function buildChatWeb(options?: {
     define: { 'process.env.NODE_ENV': '"production"' },
   });
 
+  //==========================================================
+  //  2. 校验构建结果、复制公开静态资源并打印产物体积统计
+  //==========================================================
   if (!buildResult.success) {
     for (const logItem of buildResult.logs) {
       console.error(logItem);

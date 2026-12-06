@@ -1,30 +1,8 @@
 /**
- * 积木 AI 「工作区」导航页、侧栏条目、文件抽屉与任意节点分叉控件样式（纯语义 Sass）：
- * 完整适配 dark-tech（默认）与 light 双主题令牌，零 Tailwind。
+ * 积木 AI 「工作区」清爽两栏右侧宽屏真多轮聊天舞台、文件浏览抽屉与分叉样式（纯语义 Sass）：
+ * 左侧工作区组与紧凑树形会话列表见 workspaceTree.scss；完整适配 dark-tech（默认）与 light 双主题令牌。
  */
 @use './tokens.scss' as tokens;
-
-.jb-ws-item {
-  &__avatar {
-    background: var(--jb-cyan-soft);
-    color: var(--jb-cyan);
-  }
-
-  &__badges {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    flex: 0 0 auto;
-  }
-
-  &__sub {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    min-width: 0;
-  }
-}
 
 .jb-ws-badge {
   display: inline-flex;
@@ -46,14 +24,134 @@
   }
 }
 
-.jb-ws-context-bar {
+.jb-ws-left-pane {
+  min-width: 260px;
+  max-width: 520px;
+}
+
+.jb-ws-chat-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--jb-bg-stage);
+
+  &__new-bar {
+    padding: 9px 18px;
+  }
+
+  &__head {
+    flex: 0 0 auto;
+    padding: 11px 20px 10px;
+    border-bottom: 1px solid var(--jb-divider);
+    background: var(--jb-bg-elevated);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  &__head-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+  }
+
+  &__title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  &__attr-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
   &__actions {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     flex-wrap: wrap;
-    flex: 0 0 auto;
+    padding-top: 2px;
   }
+
+  &__fork-collapse {
+    margin-top: 4px;
+  }
+
+  &__stream {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-gutter: stable;
+    padding: 18px 0 22px;
+    display: flex;
+    flex-direction: column;
+    background: var(--jb-bg-stage);
+  }
+
+  &__composer {
+    flex: 0 0 auto;
+    padding: 6px 0 16px;
+    border-top: none;
+    background: transparent;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
+
+  &__bot-select {
+    min-width: 130px;
+    max-width: 210px;
+    font-size: 12px;
+  }
+
+  &__model-select {
+    min-width: 160px;
+    max-width: 250px;
+    font-family: tokens.$jb-mono-font;
+    font-size: 12px;
+  }
+
+  &__error-alert {
+    margin: 0 0 8px;
+  }
+}
+
+.jb-ws-turns-inner,
+.jb-ws-composer-inner {
+  width: 82%;
+  max-width: 1920px;
+  margin-inline: auto;
+  min-width: 0;
+}
+
+.jb-ws-chat-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+}
+
+.jb-ws-chat-fork-box {
+  border: 1px solid var(--jb-border-strong);
+  border-radius: 9px;
+  padding: 10px 12px;
 }
 
 .jb-ws-fork-controls {
@@ -63,28 +161,10 @@
   flex-wrap: wrap;
 
   &__bot {
-    flex: 1 1 140px;
-    min-width: 120px;
+    flex: 1 1 160px;
+    min-width: 140px;
+    max-width: 320px;
   }
-}
-
-.jb-ws-modal-form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding-top: 6px;
-}
-
-.jb-ws-modal-field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.jb-ws-modal-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--jb-text-secondary);
 }
 
 .jb-ws-files {
@@ -207,5 +287,29 @@
     font-size: 11px;
     color: var(--jb-text-muted);
     flex: 0 0 auto;
+  }
+}
+
+@media (max-width: 900px) {
+  .jb-ws-turns-inner,
+  .jb-ws-composer-inner {
+    width: 96%;
+  }
+}
+
+@media (max-width: 820px) {
+  .jb-ws-chat-pane {
+    &__head,
+    &__new-bar {
+      padding: 10px 12px;
+    }
+
+    &__stream {
+      padding: 14px 0 18px;
+    }
+
+    &__composer {
+      padding: 4px 0 12px;
+    }
   }
 }

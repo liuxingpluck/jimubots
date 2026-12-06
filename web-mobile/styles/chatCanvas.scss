@@ -1,0 +1,513 @@
+/**
+ * 积木 AI 独立手机端内嵌触控交互 SVG 画布与全屏横竖屏浮层样式：
+ * 1. 内嵌态宽度 100%、高度在 260px ~ 42vh 自适应，支持 touch-action: none 单指平移与双指捏合缩放；
+ * 2. 全屏态经 createPortal 占满 100vw × 100dvh，并支持 `.is-rotated` 90° 横屏旋转查看。
+ */
+@use './tokens.scss' as tokens;
+
+.jb-canvas-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-panel);
+  box-shadow: 0 5px 18px rgba(0, 0, 0, 0.24);
+
+  &--inline {
+    width: 100%;
+    max-width: 100%;
+    min-height: 260px;
+    max-height: 42vh;
+    margin: 9px 0;
+  }
+
+  &--fullscreen {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    min-height: 0;
+    margin: 0;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+
+    &.is-rotated {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      width: 100vh;
+      height: 100vw;
+      padding: env(safe-area-inset-left, 0px) env(safe-area-inset-bottom, 0px)
+        env(safe-area-inset-right, 0px) env(safe-area-inset-top, 0px);
+      transform: translate(-50%, -50%) rotate(90deg);
+      transform-origin: center center;
+    }
+  }
+
+  &__head {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-height: 42px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--jb-border);
+    background: var(--jb-bg-elevated);
+  }
+
+  &__meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 150px;
+  }
+
+  &__badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+
+    &--mindmap {
+      border: 1px solid var(--jb-cyan-border);
+      background: var(--jb-cyan-soft);
+      color: var(--jb-cyan);
+    }
+
+    &--flowchart {
+      border: 1px solid var(--jb-accent-border);
+      background: var(--jb-accent-soft);
+      color: var(--jb-accent-bright);
+    }
+  }
+
+  &__title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--jb-text-primary);
+  }
+
+  &__stats {
+    flex: 0 0 auto;
+    font-family: tokens.$jb-mono-font;
+    font-size: 10.5px;
+    color: var(--jb-text-muted);
+    white-space: nowrap;
+  }
+
+  &__tools {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    flex: 0 0 auto;
+  }
+
+  &__zoom-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 3px;
+    border-radius: 7px;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-bg-surface);
+  }
+
+  &__zoom-val {
+    min-width: 36px;
+    text-align: center;
+    font-family: tokens.$jb-mono-font;
+    font-size: 11px;
+    color: var(--jb-text-secondary);
+    user-select: none;
+  }
+
+  &__fs-btn {
+    font-weight: 600;
+  }
+
+  &__viewport {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    cursor: grab;
+    user-select: none;
+    touch-action: none;
+    background-color: var(--jb-bg-stage);
+    background-image: radial-gradient(circle, rgba(124, 152, 209, 0.22) 1.15px, transparent 1.15px);
+
+    &.is-panning {
+      cursor: grabbing;
+    }
+  }
+
+  &__hint {
+    position: absolute;
+    left: 10px;
+    bottom: 8px;
+    z-index: 2;
+    pointer-events: none;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-glass-bg);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    font-size: 10.5px;
+    color: var(--jb-text-muted);
+    white-space: nowrap;
+    max-width: calc(100% - 20px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  &__source {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding: 11px 12px;
+    background: var(--jb-bg-code);
+
+    pre {
+      margin: 0;
+      padding: 0;
+      border: none;
+      background: transparent;
+
+      code {
+        padding: 0;
+        background: transparent;
+        font-family: tokens.$jb-mono-font;
+        font-size: 12px;
+        line-height: 1.5;
+        color: var(--jb-text-primary);
+      }
+    }
+  }
+
+  &__placeholder {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    padding: 18px;
+    text-align: center;
+    background: var(--jb-bg-stage);
+  }
+
+  &__placeholder-title {
+    font-size: 14px;
+    color: var(--jb-text-primary);
+  }
+
+  &__placeholder-desc {
+    font-size: 12px;
+    color: var(--jb-text-muted);
+  }
+}
+
+.jb-canvas-portal {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  z-index: 1080;
+  display: flex;
+  flex-direction: column;
+  background: var(--jb-bg-app);
+}
+
+.jb-canvas-fallback {
+  margin: 8px 0;
+
+  &__notice {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    margin-bottom: 6px;
+    border-radius: 8px;
+    border: 1px solid var(--jb-warn-border);
+    background: var(--jb-warn-soft);
+    color: var(--jb-warn);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .jb-pre-wrap {
+    margin-top: 0;
+  }
+}
+
+.jb-canvas-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.jb-canvas-edge {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+
+  &--mindmap {
+    stroke: rgba(148, 163, 184, 0.52);
+    stroke-width: 1.75;
+  }
+
+  &--root-link {
+    stroke: var(--jb-cyan-border);
+    stroke-width: 2.15;
+  }
+
+  &--flow {
+    stroke: var(--jb-accent-bright);
+    stroke-width: 1.9;
+  }
+
+  &--back {
+    stroke: var(--jb-warn);
+    stroke-width: 1.8;
+    stroke-dasharray: 5 4;
+  }
+}
+
+.jb-canvas-anchor-dot {
+  fill: var(--jb-cyan);
+  opacity: 0.72;
+}
+
+.jb-canvas-arrow {
+  &--forward {
+    fill: var(--jb-accent-bright);
+  }
+
+  &--back {
+    fill: var(--jb-warn);
+  }
+}
+
+.jb-canvas-node {
+  &__shape {
+    fill: var(--jb-bg-card);
+    stroke: var(--jb-border-strong);
+    stroke-width: 1.4;
+    filter: drop-shadow(0 3px 10px rgba(0, 0, 0, 0.28));
+  }
+
+  &__inner-ring {
+    fill: none;
+    stroke: var(--jb-cyan);
+    stroke-width: 1;
+    opacity: 0.55;
+  }
+
+  &__text {
+    fill: var(--jb-text-primary);
+    font-family: tokens.$jb-sans-font;
+    font-weight: 500;
+    pointer-events: none;
+  }
+
+  &--root {
+    .jb-canvas-node__shape {
+      fill: rgba(76, 141, 255, 0.2);
+      stroke: var(--jb-accent);
+      stroke-width: 2.1;
+      filter: drop-shadow(0 4px 14px rgba(76, 141, 255, 0.28));
+    }
+
+    .jb-canvas-node__text {
+      font-weight: 700;
+    }
+  }
+
+  &--branch {
+    .jb-canvas-node__shape {
+      fill: var(--jb-cyan-soft);
+      stroke: var(--jb-cyan);
+      stroke-width: 1.75;
+    }
+
+    .jb-canvas-node__text {
+      font-weight: 620;
+    }
+
+    &.jb-canvas-node--b1 .jb-canvas-node__shape {
+      fill: var(--jb-accent-soft);
+      stroke: var(--jb-accent-bright);
+    }
+
+    &.jb-canvas-node--b2 .jb-canvas-node__shape {
+      fill: rgba(167, 139, 250, 0.15);
+      stroke: #a78bfa;
+    }
+
+    &.jb-canvas-node--b3 .jb-canvas-node__shape {
+      fill: var(--jb-ok-soft);
+      stroke: var(--jb-ok);
+    }
+  }
+
+  &--sub {
+    .jb-canvas-node__shape {
+      fill: var(--jb-bg-elevated);
+      stroke: var(--jb-cyan-border);
+      stroke-width: 1.35;
+    }
+
+    &.jb-canvas-node--b1 .jb-canvas-node__shape {
+      stroke: var(--jb-accent-border);
+    }
+
+    &.jb-canvas-node--b2 .jb-canvas-node__shape {
+      stroke: rgba(167, 139, 250, 0.42);
+    }
+
+    &.jb-canvas-node--b3 .jb-canvas-node__shape {
+      stroke: var(--jb-ok-border);
+    }
+  }
+
+  &--leaf {
+    .jb-canvas-node__shape {
+      fill: var(--jb-bg-surface);
+      stroke: var(--jb-border-strong);
+      stroke-width: 1.2;
+    }
+
+    .jb-canvas-node__text {
+      fill: var(--jb-text-secondary);
+    }
+  }
+
+  &--start {
+    .jb-canvas-node__shape {
+      fill: var(--jb-ok-soft);
+      stroke: var(--jb-ok);
+      stroke-width: 1.9;
+    }
+
+    .jb-canvas-node__text {
+      font-weight: 650;
+    }
+  }
+
+  &--decision {
+    .jb-canvas-node__shape {
+      fill: var(--jb-warn-soft);
+      stroke: var(--jb-warn);
+      stroke-width: 1.85;
+    }
+
+    .jb-canvas-node__text {
+      font-weight: 620;
+    }
+  }
+
+  &--step {
+    .jb-canvas-node__shape {
+      fill: var(--jb-bg-card);
+      stroke: var(--jb-accent-border);
+      stroke-width: 1.5;
+    }
+  }
+
+  &--end {
+    .jb-canvas-node__shape {
+      fill: var(--jb-cyan-soft);
+      stroke: var(--jb-cyan);
+      stroke-width: 1.9;
+    }
+
+    .jb-canvas-node__text {
+      font-weight: 650;
+    }
+  }
+}
+
+.jb-canvas-edge-label {
+  &__bg {
+    fill: var(--jb-bg-panel);
+    stroke: var(--jb-border-strong);
+    stroke-width: 1.1;
+  }
+
+  &__text {
+    fill: var(--jb-text-primary);
+    font-family: tokens.$jb-sans-font;
+    font-size: 11.5px;
+    font-weight: 600;
+    pointer-events: none;
+  }
+
+  &--back {
+    .jb-canvas-edge-label__bg {
+      stroke: var(--jb-warn-border);
+    }
+
+    .jb-canvas-edge-label__text {
+      fill: var(--jb-warn);
+    }
+  }
+}
+
+[data-theme='light'] {
+  .jb-canvas-card {
+    box-shadow: 0 5px 16px rgba(15, 23, 42, 0.08);
+
+    &__viewport {
+      background-color: #f6f8fc;
+      background-image: radial-gradient(circle, rgba(15, 23, 42, 0.13) 1.15px, transparent 1.15px);
+    }
+  }
+
+  .jb-canvas-node {
+    &__shape {
+      filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.08));
+    }
+
+    &--root .jb-canvas-node__shape {
+      fill: #e8f0fe;
+      stroke: var(--jb-accent);
+      filter: drop-shadow(0 3px 10px rgba(37, 99, 235, 0.14));
+    }
+
+    &--branch.jb-canvas-node--b2 .jb-canvas-node__shape {
+      fill: rgba(124, 58, 237, 0.09);
+      stroke: #7c3aed;
+    }
+
+    &--sub.jb-canvas-node--b2 .jb-canvas-node__shape {
+      stroke: rgba(124, 58, 237, 0.34);
+    }
+  }
+
+  .jb-canvas-edge {
+    &--mindmap {
+      stroke: rgba(71, 84, 103, 0.38);
+    }
+  }
+}

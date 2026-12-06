@@ -110,3 +110,15 @@
   right: 8px;
   z-index: 2;
 }
+
+.jb-md-img-blocked {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 5px;
+  border: 1px dashed var(--jb-border-strong);
+  background: var(--jb-bg-elevated);
+  color: var(--jb-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}

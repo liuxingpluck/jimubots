@@ -300,6 +300,12 @@
     color: var(--jb-text-muted);
   }
 
+  &--archived {
+    background: var(--jb-bg-elevated);
+    color: var(--jb-text-muted);
+    border: 1px dashed var(--jb-border-strong);
+  }
+
   &__pulse {
     width: 7px;
     height: 7px;

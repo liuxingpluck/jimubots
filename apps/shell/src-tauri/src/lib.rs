@@ -35,15 +35,16 @@ use crate::control_api::{
 use crate::job::{apply_no_window_flag, ProcessJob};
 use crate::native_window::{
     build_ext_window_label, build_jb_window_label, build_loopback_window_label,
-    classify_native_target, derive_window_title, is_main_navigation_allowed, is_same_origin_url,
-    is_trusted_ipc_label, resolve_ext_webview2_dir, NativeTarget, NativeWindowKind,
-    MAX_EXT_WINDOWS,
+    classify_native_target_with_ports, derive_window_title_with_brand, is_main_navigation_allowed,
+    is_same_origin_url, is_trusted_ipc_label, resolve_ext_webview2_dir, NativeTarget,
+    NativeWindowKind, MAX_EXT_WINDOWS,
 };
 use crate::supervisor::{
-    dispatch_window_mode, format_hot_update_tray_label, format_window_title,
-    validate_loopback_url, BackendSupervisor, ProgramDispatchAction, ProgramItem, ShellConfig,
-    SupervisorStatus, DEFAULT_SERVER_PORT, DEFAULT_SHELL_CONTROL_PORT, DEFAULT_SHELL_VERSION,
-    LOOPBACK_HOST, SHELL_VERSION,
+    build_single_instance_mutex_name, dispatch_window_mode, format_hot_update_tray_label,
+    format_window_title_for_profile, resolve_current_shell_profile, validate_loopback_url,
+    BackendSupervisor, ProgramDispatchAction, ProgramItem, ShellConfig, ShellProfile,
+    SupervisorStatus, DEFAULT_SHELL_CONTROL_PORT, DEFAULT_SHELL_VERSION,
+    DEFAULT_TRIAL_PORT, LOOPBACK_HOST, SHELL_VERSION,
 };
 
 const MAIN_WINDOW_LABEL: &str = "main";
@@ -151,13 +152,21 @@ pub fn dispatch_desktop_notification(payload: control_api::NotifyPayload) -> boo
     }
 }
 
-/// 生成桌面壳子启动阶段主窗口默认标题（统一读取 `version.json` 注入的 `SHELL_VERSION`）。
-pub fn initial_main_window_title() -> String {
-    format_window_title(SHELL_VERSION)
+/// 按运行档案生成桌面壳子启动阶段主窗口默认标题（统一读取 `version.json` 注入的 `SHELL_VERSION`）。
+pub fn initial_main_window_title_for_profile(profile: &ShellProfile) -> String {
+    format_window_title_for_profile(profile, SHELL_VERSION)
 }
 
-/// 当后端健康探针就绪且返回有效 `version` 时，计算需同步至原生标题栏的窗口标题。
-pub fn resolve_synced_window_title(status: &SupervisorStatus) -> Option<String> {
+/// 生成桌面壳子启动阶段主窗口默认标题（统一读取 `version.json` 注入的 `SHELL_VERSION`）。
+pub fn initial_main_window_title() -> String {
+    initial_main_window_title_for_profile(&ShellProfile::legacy())
+}
+
+/// 当后端健康探针就绪且返回有效 `version` 时，按运行档案计算需同步至原生标题栏的窗口标题。
+pub fn resolve_synced_window_title_for_profile(
+    profile: &ShellProfile,
+    status: &SupervisorStatus,
+) -> Option<String> {
     if !status.health_ok {
         return None;
     }
@@ -165,7 +174,31 @@ pub fn resolve_synced_window_title(status: &SupervisorStatus) -> Option<String> 
     if ver.is_empty() {
         return None;
     }
-    Some(format_window_title(ver))
+    Some(format_window_title_for_profile(profile, ver))
+}
+
+/// 当后端健康探针就绪且返回有效 `version` 时，计算需同步至原生标题栏的窗口标题。
+pub fn resolve_synced_window_title(status: &SupervisorStatus) -> Option<String> {
+    resolve_synced_window_title_for_profile(&ShellProfile::legacy(), status)
+}
+
+/// 构建注入主 WebView 的初始化脚本（按运行档案注入后端地址、壳子版本号、控制 API 端口与实例显示名）。
+pub fn build_init_script_with_profile(
+    server_url: &str,
+    shell_version: &str,
+    control_port: u16,
+    profile: &ShellProfile,
+) -> String {
+    let default_server = format!("http://{LOOPBACK_HOST}:{}", profile.default_server_port);
+    let server_json = serde_json::to_string(server_url)
+        .unwrap_or_else(|_| serde_json::to_string(&default_server).unwrap_or_default());
+    let version_json = serde_json::to_string(shell_version)
+        .unwrap_or_else(|_| format!("\"{DEFAULT_SHELL_VERSION}\""));
+    let app_name_json = serde_json::to_string(&profile.app_display_name)
+        .unwrap_or_else(|_| "\"积木AI\"".to_string());
+    format!(
+        "window.__JIMUBOTS_SERVER__ = {server_json};\nwindow.__JIMUBOTS_SHELL_VERSION__ = {version_json};\nwindow.__JIMUBOTS_SHELL_CONTROL_PORT__ = {control_port};\nwindow.__JIMUBOTS_APP_NAME__ = {app_name_json};"
+    )
 }
 
 /// 构建注入主 WebView 的初始化脚本（在每次文档加载前注入后端地址、壳子版本号与控制 API 端口）。
@@ -174,13 +207,11 @@ pub fn build_init_script_with_control(
     shell_version: &str,
     control_port: u16,
 ) -> String {
-    let default_server = format!("http://{LOOPBACK_HOST}:{DEFAULT_SERVER_PORT}");
-    let server_json = serde_json::to_string(server_url)
-        .unwrap_or_else(|_| serde_json::to_string(&default_server).unwrap_or_default());
-    let version_json = serde_json::to_string(shell_version)
-        .unwrap_or_else(|_| format!("\"{DEFAULT_SHELL_VERSION}\""));
-    format!(
-        "window.__JIMUBOTS_SERVER__ = {server_json};\nwindow.__JIMUBOTS_SHELL_VERSION__ = {version_json};\nwindow.__JIMUBOTS_SHELL_CONTROL_PORT__ = {control_port};"
+    build_init_script_with_profile(
+        server_url,
+        shell_version,
+        control_port,
+        &ShellProfile::legacy(),
     )
 }
 
@@ -727,16 +758,24 @@ fn open_window_error(reason: impl Into<String>) -> OpenWindowOutcome {
     }
 }
 
-/// 在主线程安全创建或聚焦分类隔离后的 Tauri 原生窗口（`jb-*` / `prog-*` / `ext-*`）。
-pub fn open_native_window_on_main(
+/// 在主线程安全创建或聚焦分类隔离后的 Tauri 原生窗口（支持传入运行档案的控制/试跑端口与品牌名）。
+pub fn open_native_window_on_main_for_profile(
     app: &AppHandle,
     webview2_dir: &Path,
     server_port: u16,
+    control_port: u16,
+    trial_port: u16,
+    brand_name: &str,
     port_cell: Option<&Arc<AtomicU16>>,
     init_script_opt: Option<&str>,
     payload: &OpenWindowPayload,
 ) -> OpenWindowOutcome {
-    let target = classify_native_target(&payload.url, server_port);
+    let target = classify_native_target_with_ports(
+        &payload.url,
+        server_port,
+        control_port,
+        trial_port,
+    );
     let (kind, normalized_url) = match target {
         NativeTarget::SameOrigin { url } => (NativeWindowKind::SameOrigin, url),
         NativeTarget::Loopback { url } => (NativeWindowKind::Loopback, url),
@@ -758,7 +797,8 @@ pub fn open_native_window_on_main(
         NativeWindowKind::External => build_ext_window_label(&normalized_url),
     };
 
-    let display_title = derive_window_title(kind, &parsed_url, payload.title.as_deref());
+    let display_title =
+        derive_window_title_with_brand(kind, &parsed_url, payload.title.as_deref(), brand_name);
 
     if let Some(existing) = app.get_webview_window(&label) {
         let _ = existing.unminimize();
@@ -844,7 +884,12 @@ pub fn open_native_window_on_main(
                     return true;
                 }
                 if matches!(
-                    classify_native_target(next_url.as_str(), server_port),
+                    classify_native_target_with_ports(
+                        next_url.as_str(),
+                        server_port,
+                        control_port,
+                        trial_port,
+                    ),
                     NativeTarget::External { .. }
                 ) {
                     dispatch_native_open_async(&app_for_nav, next_url.to_string(), None, None);
@@ -855,7 +900,12 @@ pub fn open_native_window_on_main(
         NativeWindowKind::External => {
             builder = builder.on_navigation(move |next_url| {
                 matches!(
-                    classify_native_target(next_url.as_str(), server_port),
+                    classify_native_target_with_ports(
+                        next_url.as_str(),
+                        server_port,
+                        control_port,
+                        trial_port,
+                    ),
                     NativeTarget::External { .. }
                 )
             });
@@ -876,15 +926,40 @@ pub fn open_native_window_on_main(
     }
 }
 
+/// 在主线程安全创建或聚焦分类隔离后的 Tauri 原生窗口（`jb-*` / `prog-*` / `ext-*`）。
+pub fn open_native_window_on_main(
+    app: &AppHandle,
+    webview2_dir: &Path,
+    server_port: u16,
+    port_cell: Option<&Arc<AtomicU16>>,
+    init_script_opt: Option<&str>,
+    payload: &OpenWindowPayload,
+) -> OpenWindowOutcome {
+    open_native_window_on_main_for_profile(
+        app,
+        webview2_dir,
+        server_port,
+        DEFAULT_SHELL_CONTROL_PORT,
+        DEFAULT_TRIAL_PORT,
+        "积木AI",
+        port_cell,
+        init_script_opt,
+        payload,
+    )
+}
+
 fn dispatch_native_open_from_app(app: &AppHandle, payload: &OpenWindowPayload) -> OpenWindowOutcome {
     let Some(state) = app.try_state::<ShellState>() else {
         return open_window_error("壳子运行时状态尚未初始化");
     };
     let server_port = state.port_cell.load(Ordering::SeqCst);
-    open_native_window_on_main(
+    open_native_window_on_main_for_profile(
         app,
         &state.config.webview2_dir_path,
         server_port,
+        state.config.control_port,
+        state.config.trial_port,
+        &state.config.profile.app_display_name,
         Some(&state.port_cell),
         Some(&state.init_script),
         payload,
@@ -941,16 +1016,27 @@ pub fn open_program_window_internal(
         title.trim().to_string()
     };
 
-    let (server_port, port_cell, init_script) = app
+    let fallback_profile = resolve_current_shell_profile();
+    let (server_port, control_port, trial_port, brand_name, port_cell, init_script) = app
         .try_state::<ShellState>()
         .map(|s| {
             (
                 s.port_cell.load(Ordering::SeqCst),
+                s.config.control_port,
+                s.config.trial_port,
+                s.config.profile.app_display_name.clone(),
                 Some(Arc::clone(&s.port_cell)),
                 Some(s.init_script.clone()),
             )
         })
-        .unwrap_or((DEFAULT_SERVER_PORT, None, None));
+        .unwrap_or((
+            fallback_profile.default_server_port,
+            fallback_profile.default_control_port,
+            fallback_profile.default_trial_port,
+            fallback_profile.app_display_name,
+            None,
+            None,
+        ));
 
     let payload = OpenWindowPayload {
         url: validated_url.clone(),
@@ -958,10 +1044,13 @@ pub fn open_program_window_internal(
         name: Some(clean_name.to_string()),
         kind_hint: Some("program".to_string()),
     };
-    let outcome = open_native_window_on_main(
+    let outcome = open_native_window_on_main_for_profile(
         app,
         webview2_dir,
         server_port,
+        control_port,
+        trial_port,
+        &brand_name,
         port_cell.as_ref(),
         init_script.as_deref(),
         &payload,
@@ -1014,7 +1103,7 @@ fn trigger_reload_main_window(app: &AppHandle) {
             let st = s.supervisor.snapshot();
             (st.port, st.health_ok)
         })
-        .unwrap_or((DEFAULT_SERVER_PORT, false));
+        .unwrap_or_else(|| (resolve_current_shell_profile().default_server_port, false));
     reload_main_window(app, port, health_ok);
 }
 
@@ -1058,13 +1147,74 @@ fn graceful_exit_app(app: &AppHandle) {
     }
 }
 
+fn tray_id_for_profile(profile: &ShellProfile) -> String {
+    if profile.is_isolated {
+        format!("{TRAY_ID}-{}", profile.exe_stem)
+    } else {
+        TRAY_ID.to_string()
+    }
+}
+
+/// 为隔离开发档（如 S8）在托盘图标右下角绘制高对比度翠绿圆点角标，方便一眼区分 `:30186` 与 `:30086`。
+pub fn paint_isolated_tray_badge(rgba: &mut [u8], width: u32, height: u32) {
+    let required_len = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+    if width == 0 || height == 0 || rgba.len() < required_len {
+        return;
+    }
+    let min_dim = width.min(height) as f32;
+    let cx = width as f32 * 0.74;
+    let cy = height as f32 * 0.74;
+    let r_in = (min_dim * 0.19).max(2.0);
+    let r_out = r_in + (min_dim * 0.06).max(1.0);
+    let r_in_sq = r_in * r_in;
+    let r_out_sq = r_out * r_out;
+
+    for y in 0..height {
+        let dy = y as f32 + 0.5 - cy;
+        for x in 0..width {
+            let dx = x as f32 + 0.5 - cx;
+            let dist_sq = dx * dx + dy * dy;
+            if dist_sq <= r_out_sq {
+                let idx = ((y as usize) * (width as usize) + (x as usize)) * 4;
+                if dist_sq <= r_in_sq {
+                    rgba[idx] = 16;
+                    rgba[idx + 1] = 185;
+                    rgba[idx + 2] = 129;
+                    rgba[idx + 3] = 255;
+                } else {
+                    rgba[idx] = 255;
+                    rgba[idx + 1] = 255;
+                    rgba[idx + 2] = 255;
+                    rgba[idx + 3] = 255;
+                }
+            }
+        }
+    }
+}
+
+fn build_tray_icon_for_profile(
+    app: &AppHandle,
+    profile: &ShellProfile,
+) -> Option<tauri::image::Image<'static>> {
+    let base = app.default_window_icon()?;
+    let mut rgba = base.rgba().to_vec();
+    if profile.is_isolated {
+        paint_isolated_tray_badge(&mut rgba, base.width(), base.height());
+    }
+    Some(tauri::image::Image::new_owned(
+        rgba,
+        base.width(),
+        base.height(),
+    ))
+}
+
 fn sync_main_window_on_status(app: &AppHandle, status: &SupervisorStatus) {
     let Some(state) = app.try_state::<ShellState>() else {
         return;
     };
     state.port_cell.store(status.port, Ordering::SeqCst);
 
-    if let Some(next_title) = resolve_synced_window_title(status) {
+    if let Some(next_title) = resolve_synced_window_title_for_profile(&state.config.profile, status) {
         let title_changed = state
             .last_window_title
             .lock()
@@ -1082,7 +1232,8 @@ fn sync_main_window_on_status(app: &AppHandle, status: &SupervisorStatus) {
             if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                 let _ = window.set_title(&next_title);
             }
-            if let Some(tray) = app.tray_by_id(TRAY_ID) {
+            let tray_id = tray_id_for_profile(&state.config.profile);
+            if let Some(tray) = app.tray_by_id(&tray_id) {
                 let _ = tray.set_tooltip(Some(next_title.clone()));
             }
         }
@@ -1118,17 +1269,24 @@ fn toggle_main_window(app: &AppHandle) {
 
 fn build_tray_menu(
     app: &AppHandle,
+    app_display_name: &str,
     programs: &[ProgramItem],
     hot_update_label: &str,
     map_out: &mut HashMap<String, ProgramItem>,
 ) -> tauri::Result<Menu<tauri::Wry>> {
     map_out.clear();
 
-    let open_main = MenuItem::with_id(app, MENU_OPEN_MAIN, "打开 积木AI 主窗口", true, None::<&str>)?;
+    let open_main = MenuItem::with_id(
+        app,
+        MENU_OPEN_MAIN,
+        format!("打开 {app_display_name} 主窗口"),
+        true,
+        None::<&str>,
+    )?;
     let open_ctlist = MenuItem::with_id(
         app,
         MENU_OPEN_CTLIST,
-        "打开 积木AI 内容任务清单 (CTList)",
+        format!("打开 {app_display_name} 内容任务清单 (CTList)"),
         true,
         None::<&str>,
     )?;
@@ -1155,7 +1313,7 @@ fn build_tray_menu(
     let quit_btn = MenuItem::with_id(
         app,
         MENU_QUIT_APP,
-        "彻底退出 积木AI",
+        format!("彻底退出 {app_display_name}"),
         true,
         None::<&str>,
     )?;
@@ -1226,14 +1384,16 @@ fn update_tray_menu_if_changed(app: &AppHandle, programs: &[ProgramItem], hot_up
     }
 
     let mut new_map = HashMap::new();
-    if let Ok(menu) = build_tray_menu(app, programs, hot_update_label, &mut new_map) {
+    let app_display_name = state.config.profile.app_display_name.clone();
+    if let Ok(menu) = build_tray_menu(app, &app_display_name, programs, hot_update_label, &mut new_map) {
         if let Ok(mut guard) = state.tray_programs.lock() {
             *guard = new_map;
         }
         if let Ok(mut sig_guard) = state.last_tray_signature.lock() {
             *sig_guard = next_sig;
         }
-        if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let tray_id = tray_id_for_profile(&state.config.profile);
+        if let Some(tray) = app.tray_by_id(&tray_id) {
             let _ = tray.set_menu(Some(menu));
         }
     }
@@ -1271,17 +1431,23 @@ fn handle_tray_program_click(app: &AppHandle, menu_id: &str) {
     }
 }
 
-fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+fn setup_tray(
+    app: &tauri::App,
+    profile: &ShellProfile,
+    log_path: Option<&Path>,
+) -> tauri::Result<()> {
     let mut initial_map = HashMap::new();
     let menu = build_tray_menu(
         app.handle(),
+        &profile.app_display_name,
         &[],
         "热更新状态：待命（监听 updates/）",
         &mut initial_map,
     )?;
 
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip(initial_main_window_title())
+    let tray_id = tray_id_for_profile(profile);
+    let mut builder = TrayIconBuilder::with_id(tray_id.clone())
+        .tooltip(initial_main_window_title_for_profile(profile))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
@@ -1296,14 +1462,20 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                     let url = format!("http://{LOOPBACK_HOST}:{port}/ctlist/");
                     let payload = OpenWindowPayload {
                         url,
-                        title: Some("积木AI 内容任务清单 (CTList)".to_string()),
+                        title: Some(format!(
+                            "{} 内容任务清单 (CTList)",
+                            state.config.profile.app_display_name
+                        )),
                         name: Some("ctlist".to_string()),
                         kind_hint: Some("same_origin".to_string()),
                     };
-                    let _ = open_native_window_on_main(
+                    let _ = open_native_window_on_main_for_profile(
                         app,
                         &state.config.webview2_dir_path,
                         port,
+                        state.config.control_port,
+                        state.config.trial_port,
+                        &state.config.profile.app_display_name,
                         Some(&state.port_cell),
                         Some(&state.init_script),
                         &payload,
@@ -1353,10 +1525,53 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         });
 
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.to_owned());
+    if let Some(icon) = build_tray_icon_for_profile(app.handle(), profile) {
+        builder = builder.icon(icon);
     }
-    builder.build(app)?;
+    let tray = builder.build(app)?;
+    let initial_rect = tray.rect().ok().flatten();
+    if let Some(path) = log_path {
+        control_api::append_control_log(
+            path,
+            &format!("[jimubots-shell] 托盘初始化完成 id={tray_id} rect={initial_rect:?}"),
+        );
+    }
+
+    let verify_handle = app.handle().clone();
+    let verify_tray_id = tray_id;
+    let verify_profile = profile.clone();
+    let verify_log_path = log_path.map(Path::to_path_buf);
+    let _ = std::thread::Builder::new()
+        .name("jimubots-tray-verify".to_string())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            let main_handle = verify_handle.clone();
+            let _ = verify_handle.run_on_main_thread(move || {
+                let Some(tray) = main_handle.tray_by_id(&verify_tray_id) else {
+                    if let Some(ref path) = verify_log_path {
+                        control_api::append_control_log(
+                            path,
+                            &format!("[jimubots-shell] 托盘复核 id={verify_tray_id} rect=None (missing tray handle)"),
+                        );
+                    }
+                    return;
+                };
+                let mut verified_rect = tray.rect().ok().flatten();
+                if verified_rect.is_none() {
+                    let _ = tray.set_visible(true);
+                    if let Some(icon) = build_tray_icon_for_profile(&main_handle, &verify_profile) {
+                        let _ = tray.set_icon(Some(icon));
+                    }
+                    verified_rect = tray.rect().ok().flatten();
+                }
+                if let Some(ref path) = verify_log_path {
+                    control_api::append_control_log(
+                        path,
+                        &format!("[jimubots-shell] 托盘复核 id={verify_tray_id} rect={verified_rect:?}"),
+                    );
+                }
+            });
+        });
     Ok(())
 }
 
@@ -1374,7 +1589,17 @@ fn encode_wide_z(text: &str) -> Vec<u16> {
 }
 
 #[cfg(windows)]
-fn find_existing_main_hwnd(initial_title: &str) -> windows_sys::Win32::Foundation::HWND {
+struct EnumMainHwndSearch<'a> {
+    prefix: String,
+    legacy_prefix: Option<&'a str>,
+    found: windows_sys::Win32::Foundation::HWND,
+}
+
+#[cfg(windows)]
+fn find_existing_main_hwnd(
+    initial_title: &str,
+    profile: &ShellProfile,
+) -> windows_sys::Win32::Foundation::HWND {
     use windows_sys::core::BOOL;
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -1388,29 +1613,47 @@ fn find_existing_main_hwnd(initial_title: &str) -> windows_sys::Win32::Foundatio
     }
 
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let search_ptr = lparam as *mut EnumMainHwndSearch<'_>;
+        if search_ptr.is_null() {
+            return 0;
+        }
         let mut buf = [0u16; 256];
         let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
         if len > 0 {
             let text = String::from_utf16_lossy(&buf[..len as usize]);
-            if text.starts_with("积木AI v") || text.starts_with("JimuBots v") {
-                let target_ptr = lparam as *mut HWND;
-                if !target_ptr.is_null() {
-                    *target_ptr = hwnd;
-                }
+            let search = unsafe { &mut *search_ptr };
+            let matched = text.starts_with(&search.prefix)
+                || search.legacy_prefix.is_some_and(|p| text.starts_with(p));
+            if matched {
+                search.found = hwnd;
                 return 0;
             }
         }
         1
     }
 
-    let mut found: HWND = std::ptr::null_mut();
+    let mut search = EnumMainHwndSearch {
+        prefix: format!("{} v", profile.app_display_name),
+        legacy_prefix: if profile.is_isolated {
+            None
+        } else {
+            Some("JimuBots v")
+        },
+        found: std::ptr::null_mut(),
+    };
     unsafe {
-        EnumWindows(Some(enum_proc), (&mut found as *mut HWND) as LPARAM);
+        EnumWindows(
+            Some(enum_proc),
+            (&mut search as *mut EnumMainHwndSearch<'_>) as LPARAM,
+        );
     }
-    found
+    search.found
 }
 
-fn acquire_single_instance_lock(data_dir: &Path) -> Option<SingleInstanceGuard> {
+fn acquire_single_instance_lock(
+    profile: &ShellProfile,
+    data_dir: &Path,
+) -> Option<SingleInstanceGuard> {
     #[cfg(windows)]
     {
         use std::os::windows::io::FromRawHandle;
@@ -1420,13 +1663,7 @@ fn acquire_single_instance_lock(data_dir: &Path) -> Option<SingleInstanceGuard> 
             SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
         };
 
-        let norm = data_dir.to_string_lossy().to_ascii_lowercase();
-        let mut hash: u32 = 0x811c_9dc5;
-        for b in norm.as_bytes() {
-            hash ^= u32::from(*b);
-            hash = hash.wrapping_mul(0x0100_0193);
-        }
-        let mutex_name = encode_wide_z(&format!("Local\\JimuBotsShell_v08_{hash:08x}"));
+        let mutex_name = encode_wide_z(&build_single_instance_mutex_name(profile, data_dir));
         let handle = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
         if handle.is_null() {
             return Some(SingleInstanceGuard(None));
@@ -1434,7 +1671,8 @@ fn acquire_single_instance_lock(data_dir: &Path) -> Option<SingleInstanceGuard> 
         let already_exists = unsafe { GetLastError() == ERROR_ALREADY_EXISTS };
         let owned = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) };
         if already_exists {
-            let hwnd = find_existing_main_hwnd(&initial_main_window_title());
+            let initial_title = initial_main_window_title_for_profile(profile);
+            let hwnd = find_existing_main_hwnd(&initial_title, profile);
             if !hwnd.is_null() {
                 unsafe {
                     ShowWindow(hwnd, SW_SHOW);
@@ -1448,7 +1686,7 @@ fn acquire_single_instance_lock(data_dir: &Path) -> Option<SingleInstanceGuard> 
     }
     #[cfg(not(windows))]
     {
-        let _ = data_dir;
+        let _ = (profile, data_dir);
         Some(SingleInstanceGuard)
     }
 }
@@ -1457,24 +1695,26 @@ fn acquire_single_instance_lock(data_dir: &Path) -> Option<SingleInstanceGuard> 
 pub fn run(config: ShellConfig) {
     let crash_log_dir = config.log_file_path.parent().map_or_else(|| config.data_dir_path.join("logs"), Path::to_path_buf);
     crash_log::install_panic_hook(crash_log_dir);
-    let Some(_instance_guard) = acquire_single_instance_lock(&config.data_dir_path) else { return; };
+    let Some(_instance_guard) = acquire_single_instance_lock(&config.profile, &config.data_dir_path) else { return; };
     let _outer_job = ProcessJob::attach_current_process().ok();
 
     let webview2_dir = config.webview2_dir_path.clone();
     let tray_only = config.tray_only;
-    let initial_title = initial_main_window_title();
+    let initial_title = initial_main_window_title_for_profile(&config.profile);
     let initial_server_url = format!("http://{LOOPBACK_HOST}:{}", config.port);
-    let init_script = build_init_script_with_control(
+    let init_script = build_init_script_with_profile(
         &initial_server_url,
         SHELL_VERSION,
         config.control_port,
+        &config.profile,
     );
     let port_cell = Arc::new(AtomicU16::new(config.port));
+    let profile_for_tray = config.profile.clone();
 
     let app = tauri::Builder::default()
         .setup(move |app| {
             // 双锁 WebView2 数据目录至 `<dataDir>\cache\webview2\`，绝不写入 `C:\`。
-            // 纯黑无边框 + 默认最大化 + 隐身加载首帧完成再显窗，彻底杜绝冷启动白闪。
+            // 保留系统原生标题栏与最小化/最大化/关闭按钮 + 合理居中尺寸 + 隐身加载首帧完成再显窗，彻底杜绝冷启动白闪。
             let port_for_nav = Arc::clone(&port_cell);
             let app_for_nav = app.handle().clone();
             let app_for_new_win = app.handle().clone();
@@ -1488,10 +1728,11 @@ pub fn run(config: ShellConfig) {
                 WebviewUrl::App("index.html".into()),
             )
             .title(&initial_title)
-            .decorations(false)
+            .decorations(true)
             .transparent(false)
-            .maximized(true)
-            .shadow(false)
+            .inner_size(1360.0, 860.0)
+            .center()
+            .shadow(true)
             .background_color(STARTUP_DARK_COLOR)
             .visible(false)
             .min_inner_size(720.0, 480.0)
@@ -1515,7 +1756,6 @@ pub fn run(config: ShellConfig) {
                 if matches!(payload.event(), PageLoadEvent::Finished) {
                     if !tray_only && !first_shown_load.swap(true, Ordering::SeqCst) {
                         let _ = window.show();
-                        let _ = window.maximize();
                         let _ = window.set_focus();
                     }
 
@@ -1549,7 +1789,6 @@ pub fn run(config: ShellConfig) {
                             let _ = app_for_fallback_show.run_on_main_thread(move || {
                                 if let Some(win) = handle.get_webview_window(MAIN_WINDOW_LABEL) {
                                     let _ = win.show();
-                                    let _ = win.maximize();
                                     let _ = win.set_focus();
                                 }
                             });
@@ -1573,7 +1812,11 @@ pub fn run(config: ShellConfig) {
                 }
             });
 
-            setup_tray(app)?;
+            let control_log_path = config
+                .log_file_path
+                .parent()
+                .map(|dir| dir.join("shell-control.log"));
+            setup_tray(app, &profile_for_tray, control_log_path.as_deref())?;
 
             let app_for_progs = app.handle().clone();
             let app_for_status = app.handle().clone();
@@ -1601,10 +1844,6 @@ pub fn run(config: ShellConfig) {
             );
 
             let control_port = config.control_port;
-            let control_log_path = config
-                .log_file_path
-                .parent()
-                .map(|dir| dir.join("shell-control.log"));
             let sup_for_health = Arc::clone(&supervisor);
             let app_for_reload = app.handle().clone();
             let app_for_shutdown = app.handle().clone();
@@ -1865,5 +2104,48 @@ mod tests {
             theme_window_chrome("light"),
             (Theme::Light, Color(255, 255, 255, 255))
         );
+    }
+
+    #[test]
+    fn profile_titles_and_init_script_isolate_s8_and_28() {
+        let legacy = crate::supervisor::resolve_shell_profile("jimubots");
+        let s8 = crate::supervisor::resolve_shell_profile("jimubotsS8");
+        let p28 = crate::supervisor::resolve_shell_profile("jimubots28");
+
+        assert_eq!(
+            initial_main_window_title_for_profile(&s8),
+            format!("积木AI S8 v{SHELL_VERSION}")
+        );
+        assert_eq!(
+            initial_main_window_title_for_profile(&p28),
+            format!("积木AI 28 v{SHELL_VERSION}")
+        );
+        assert_eq!(
+            resolve_synced_window_title_for_profile(&s8, &sample_status(true, Some("0.8.047"))),
+            Some("积木AI S8 v0.8.047".to_string())
+        );
+        assert_eq!(
+            resolve_synced_window_title_for_profile(&legacy, &sample_status(true, Some("0.8.047"))),
+            Some("积木AI v0.8.047".to_string())
+        );
+
+        let s8_script = build_init_script_with_profile("http://127.0.0.1:30086", "0.8.003", 30085, &s8);
+        assert!(s8_script.contains(r#"window.__JIMUBOTS_SERVER__ = "http://127.0.0.1:30086";"#));
+        assert!(s8_script.contains("window.__JIMUBOTS_SHELL_CONTROL_PORT__ = 30085;"));
+        assert!(s8_script.contains(r#"window.__JIMUBOTS_APP_NAME__ = "积木AI S8";"#));
+    }
+
+    #[test]
+    fn tray_id_and_s8_badge_distinguish_isolated_profile() {
+        let legacy = crate::supervisor::resolve_shell_profile("jimubots");
+        let s8 = crate::supervisor::resolve_shell_profile("jimubotsS8");
+        assert_eq!(tray_id_for_profile(&legacy), "jimubots-tray");
+        assert_eq!(tray_id_for_profile(&s8), "jimubots-tray-jimubotsS8");
+
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        paint_isolated_tray_badge(&mut rgba, 32, 32);
+        let corner = ((24 * 32) + 24) * 4;
+        assert_eq!(&rgba[corner..corner + 4], &[16, 185, 129, 255]);
+        assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
     }
 }

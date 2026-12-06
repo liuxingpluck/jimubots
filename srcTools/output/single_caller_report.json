@@ -1,0 +1,4570 @@
+{
+  "generatedAt": "2026-12-06T19:31:55.033Z",
+  "summary": {
+    "trackedFunctions": 537,
+    "zeroCallers": 1,
+    "singleCrossFile": 160,
+    "singleSameFile": 143
+  },
+  "zeroCallers": [
+    {
+      "file": "plugins/ch_feishu/Config.js",
+      "name": "maskFeishuConfig",
+      "exported": true,
+      "startLine": 184,
+      "endLine": 199,
+      "lineCount": 16,
+      "callerCount": 0,
+      "callers": []
+    }
+  ],
+  "singleCrossFile": [
+    {
+      "file": "plugins/bots/ChannelInbox.js",
+      "name": "注册外置中继数据表",
+      "exported": true,
+      "startLine": 65,
+      "endLine": 89,
+      "lineCount": 25,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/Index.js",
+          "line": 113
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/ChannelInbox.js",
+      "name": "接收渠道消息",
+      "exported": true,
+      "startLine": 380,
+      "endLine": 508,
+      "lineCount": 129,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/Index.js",
+          "line": 186
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/MessageMerge.js",
+      "name": "创建连发合并器",
+      "exported": true,
+      "startLine": 18,
+      "endLine": 95,
+      "lineCount": 78,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/Index.js",
+          "line": 73
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/PromptFilesHelper.js",
+      "name": "初始化提示词目录",
+      "exported": true,
+      "startLine": 107,
+      "endLine": 132,
+      "lineCount": 26,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/Index.js",
+          "line": 92
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionDocDiskHelper.js",
+      "name": "buildFallbackMetaAndMessages",
+      "exported": true,
+      "startLine": 94,
+      "endLine": 135,
+      "lineCount": 42,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/SessionReadableDoc.js",
+          "line": 183
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionDocDiskHelper.js",
+      "name": "searchSessionDocAcrossDays",
+      "exported": true,
+      "startLine": 214,
+      "endLine": 226,
+      "lineCount": 13,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/SessionReadableDoc.js",
+          "line": 147
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionDocDiskHelper.js",
+      "name": "persistLongToolResults",
+      "exported": true,
+      "startLine": 303,
+      "endLine": 330,
+      "lineCount": 28,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/SessionReadableDoc.js",
+          "line": 341
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionDocRender.js",
+      "name": "sanitizeToolCallIdForFile",
+      "exported": true,
+      "startLine": 51,
+      "endLine": 68,
+      "lineCount": 18,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/SessionDocDiskHelper.js",
+          "line": 317
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionTitleHelper.js",
+      "name": "scheduleSessionTitleUpdate",
+      "exported": true,
+      "startLine": 216,
+      "endLine": 235,
+      "lineCount": 20,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/Index.js",
+          "line": 157
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionTools.js",
+      "name": "构造列出运行中会话工具",
+      "exported": true,
+      "startLine": 48,
+      "endLine": 58,
+      "lineCount": 11,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/Index.js",
+          "line": 122
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionTools.js",
+      "name": "构造停止会话工具",
+      "exported": true,
+      "startLine": 84,
+      "endLine": 102,
+      "lineCount": 19,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/Index.js",
+          "line": 129
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionTools.js",
+      "name": "构造追加到会话工具",
+      "exported": true,
+      "startLine": 149,
+      "endLine": 167,
+      "lineCount": 19,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/Index.js",
+          "line": 136
+        }
+      ]
+    },
+    {
+      "file": "plugins/builtin-tools/FileToolOps.js",
+      "name": "执行列出目录",
+      "exported": true,
+      "startLine": 231,
+      "endLine": 288,
+      "lineCount": 58,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/builtin-tools/ToolSpecs.js",
+          "line": 194
+        }
+      ]
+    },
+    {
+      "file": "plugins/builtin-tools/FileToolOps.js",
+      "name": "执行读取文件",
+      "exported": true,
+      "startLine": 296,
+      "endLine": 316,
+      "lineCount": 21,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/builtin-tools/ToolSpecs.js",
+          "line": 211
+        }
+      ]
+    },
+    {
+      "file": "plugins/builtin-tools/FileToolOps.js",
+      "name": "执行搜索文件",
+      "exported": true,
+      "startLine": 324,
+      "endLine": 391,
+      "lineCount": 68,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/builtin-tools/ToolSpecs.js",
+          "line": 227
+        }
+      ]
+    },
+    {
+      "file": "plugins/builtin-tools/FileToolOps.js",
+      "name": "执行写入文件",
+      "exported": true,
+      "startLine": 399,
+      "endLine": 409,
+      "lineCount": 11,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/builtin-tools/ToolSpecs.js",
+          "line": 243
+        }
+      ]
+    },
+    {
+      "file": "plugins/builtin-tools/FileToolOps.js",
+      "name": "执行编辑文件",
+      "exported": true,
+      "startLine": 417,
+      "endLine": 440,
+      "lineCount": 24,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/builtin-tools/ToolSpecs.js",
+          "line": 260
+        }
+      ]
+    },
+    {
+      "file": "plugins/builtin-tools/FileToolOps.js",
+      "name": "执行删除文件",
+      "exported": true,
+      "startLine": 448,
+      "endLine": 462,
+      "lineCount": 15,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/builtin-tools/ToolSpecs.js",
+          "line": 273
+        }
+      ]
+    },
+    {
+      "file": "plugins/builtin-tools/SessionPathGuard.js",
+      "name": "解析工作区安全路径",
+      "exported": true,
+      "startLine": 74,
+      "endLine": 103,
+      "lineCount": 30,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/builtin-tools/FileToolOps.js",
+          "line": 219
+        }
+      ]
+    },
+    {
+      "file": "plugins/builtin-tools/ToolSpecs.js",
+      "name": "构造内建工具清单",
+      "exported": true,
+      "startLine": 181,
+      "endLine": 296,
+      "lineCount": 116,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/builtin-tools/Index.js",
+          "line": 67
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_feishu/Media.js",
+      "name": "resolveInboundContent",
+      "exported": true,
+      "startLine": 134,
+      "endLine": 205,
+      "lineCount": 72,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_feishu/Index.js",
+          "line": 311
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_feishu/MessageParser.js",
+      "name": "parseInboundEvent",
+      "exported": true,
+      "startLine": 325,
+      "endLine": 372,
+      "lineCount": 48,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_feishu/Index.js",
+          "line": 266
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_feishu/SdkAdapter.js",
+      "name": "createDefaultSdkFactory",
+      "exported": true,
+      "startLine": 122,
+      "endLine": 163,
+      "lineCount": 42,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_feishu/ClientRuntime.js",
+          "line": 58
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/ApiRoutes.js",
+      "name": "注册系统与配置路由",
+      "exported": true,
+      "startLine": 162,
+      "endLine": 547,
+      "lineCount": 386,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 176
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/AttachmentRoutes.js",
+      "name": "注册附件托管路由",
+      "exported": true,
+      "startLine": 445,
+      "endLine": 597,
+      "lineCount": 153,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 222
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/CatalogRoutes.js",
+      "name": "注册目录查询路由",
+      "exported": true,
+      "startLine": 86,
+      "endLine": 170,
+      "lineCount": 85,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 182
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/ChecklistRoutes.js",
+      "name": "注册工作清单路由",
+      "exported": true,
+      "startLine": 101,
+      "endLine": 363,
+      "lineCount": 263,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 202
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/CompanionProbeHelper.js",
+      "name": "probeCompanionPrograms",
+      "exported": true,
+      "startLine": 123,
+      "endLine": 136,
+      "lineCount": 14,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/ApiRoutes.js",
+          "line": 233
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/DevRoutes.js",
+      "name": "注册开发调试路由",
+      "exported": true,
+      "startLine": 132,
+      "endLine": 168,
+      "lineCount": 37,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 190
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/FeishuRoutes.js",
+      "name": "注册飞书控制路由",
+      "exported": true,
+      "startLine": 19,
+      "endLine": 80,
+      "lineCount": 62,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 186
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/HttpTrace.js",
+      "name": "挂载请求日志钩子",
+      "exported": true,
+      "startLine": 221,
+      "endLine": 273,
+      "lineCount": 53,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 170
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/KnowledgeApiRoutes.js",
+      "name": "注册知识库路由",
+      "exported": true,
+      "startLine": 63,
+      "endLine": 229,
+      "lineCount": 167,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 238
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/ModelCapabilitiesHelper.js",
+      "name": "buildSanitizedModelCatalog",
+      "exported": true,
+      "startLine": 179,
+      "endLine": 213,
+      "lineCount": 35,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/CatalogRoutes.js",
+          "line": 97
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/RelayHelpers.js",
+      "name": "发送飞书回复",
+      "exported": true,
+      "startLine": 181,
+      "endLine": 258,
+      "lineCount": 78,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/RelayRoutes.js",
+          "line": 332
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/RelayRoutes.js",
+      "name": "注册外置中继路由",
+      "exported": true,
+      "startLine": 30,
+      "endLine": 414,
+      "lineCount": 385,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 218
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/SchedulerRoutes.js",
+      "name": "注册定时任务路由",
+      "exported": true,
+      "startLine": 62,
+      "endLine": 260,
+      "lineCount": 199,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 206
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/SessionArtifactRoutes.js",
+      "name": "注册会话产物路由",
+      "exported": true,
+      "startLine": 134,
+      "endLine": 170,
+      "lineCount": 37,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 214
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/SessionMapRoute.js",
+      "name": "注册会话地图路由",
+      "exported": true,
+      "startLine": 28,
+      "endLine": 77,
+      "lineCount": 50,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 194
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/SessionRouteHelpers.js",
+      "name": "读取日志文件尾部",
+      "exported": true,
+      "startLine": 35,
+      "endLine": 68,
+      "lineCount": 34,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/SessionRoutes.js",
+          "line": 344
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/SessionRouteHelpers.js",
+      "name": "buildMemorySessionSnapshot",
+      "exported": true,
+      "startLine": 149,
+      "endLine": 196,
+      "lineCount": 48,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/SessionRoutes.js",
+          "line": 130
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/SessionRouteHelpers.js",
+      "name": "buildMergedSessionDetail",
+      "exported": true,
+      "startLine": 207,
+      "endLine": 262,
+      "lineCount": 56,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/SessionRoutes.js",
+          "line": 124
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/SessionRouteHelpers.js",
+      "name": "mergeLiveEffortIntoSessionSummaries",
+      "exported": true,
+      "startLine": 273,
+      "endLine": 298,
+      "lineCount": 26,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/SessionRoutes.js",
+          "line": 92
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/SessionRouteHelpers.js",
+      "name": "mergeLiveSessionStateIntoBotMessages",
+      "exported": true,
+      "startLine": 309,
+      "endLine": 355,
+      "lineCount": 47,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/SessionRoutes.js",
+          "line": 67
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/SessionRouteHelpers.js",
+      "name": "resolveSessionForAppend",
+      "exported": true,
+      "startLine": 405,
+      "endLine": 556,
+      "lineCount": 152,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/SessionRoutes.js",
+          "line": 565
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/SessionRouteHelpers.js",
+      "name": "loadSessionReadableMd",
+      "exported": true,
+      "startLine": 567,
+      "endLine": 592,
+      "lineCount": 26,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/SessionRoutes.js",
+          "line": 369
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/SessionRoutes.js",
+      "name": "注册会话与对话路由",
+      "exported": true,
+      "startLine": 35,
+      "endLine": 594,
+      "lineCount": 560,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 210
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/StaticServe.js",
+      "name": "挂载前端静态路由",
+      "exported": true,
+      "startLine": 236,
+      "endLine": 278,
+      "lineCount": 43,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 171
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/ThinkingGraphRoutes.js",
+      "name": "注册思考图路由",
+      "exported": true,
+      "startLine": 87,
+      "endLine": 226,
+      "lineCount": 140,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 234
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/TraceClientLog.js",
+      "name": "格式化前端日志行",
+      "exported": true,
+      "startLine": 67,
+      "endLine": 120,
+      "lineCount": 54,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/ApiRoutes.js",
+          "line": 493
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/VgrDbReader.js",
+      "name": "queryVgrDocs",
+      "exported": true,
+      "startLine": 131,
+      "endLine": 184,
+      "lineCount": 54,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/VgrRoutes.js",
+          "line": 551
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/VgrDbReader.js",
+      "name": "queryVgrGraph",
+      "exported": true,
+      "startLine": 215,
+      "endLine": 317,
+      "lineCount": 103,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/VgrRoutes.js",
+          "line": 566
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/VgrRoutes.js",
+      "name": "注册Vgr记忆库路由",
+      "exported": true,
+      "startLine": 430,
+      "endLine": 571,
+      "lineCount": 142,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 226
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/VgrUiScript.js",
+      "name": "renderVgrScript",
+      "exported": true,
+      "startLine": 14,
+      "endLine": 349,
+      "lineCount": 336,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/VgrUiTemplate.js",
+          "line": 18
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/VgrUiStyles.js",
+      "name": "renderVgrStyles",
+      "exported": true,
+      "startLine": 14,
+      "endLine": 176,
+      "lineCount": 163,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/VgrUiTemplate.js",
+          "line": 17
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/VgrUiTemplate.js",
+      "name": "renderVgrPageHtml",
+      "exported": true,
+      "startLine": 16,
+      "endLine": 221,
+      "lineCount": 206,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/VgrRoutes.js",
+          "line": 460
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/VoiceDecisionRoutes.js",
+      "name": "注册语音与决策路由",
+      "exported": true,
+      "startLine": 49,
+      "endLine": 275,
+      "lineCount": 227,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 230
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/WorkspaceRoutes.js",
+      "name": "注册工作区路由",
+      "exported": true,
+      "startLine": 123,
+      "endLine": 332,
+      "lineCount": 210,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/Index.js",
+          "line": 198
+        }
+      ]
+    },
+    {
+      "file": "plugins/checklist/BlockOps.js",
+      "name": "addChecklistBlock",
+      "exported": true,
+      "startLine": 21,
+      "endLine": 89,
+      "lineCount": 69,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/checklist/Index.js",
+          "line": 190
+        }
+      ]
+    },
+    {
+      "file": "plugins/checklist/BlockOps.js",
+      "name": "updateChecklistBlock",
+      "exported": true,
+      "startLine": 100,
+      "endLine": 166,
+      "lineCount": 67,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/checklist/Index.js",
+          "line": 202
+        }
+      ]
+    },
+    {
+      "file": "plugins/checklist/BlockOps.js",
+      "name": "deleteChecklistBlock",
+      "exported": true,
+      "startLine": 177,
+      "endLine": 215,
+      "lineCount": 39,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/checklist/Index.js",
+          "line": 214
+        }
+      ]
+    },
+    {
+      "file": "plugins/checklist/ChecklistOps.js",
+      "name": "getChecklistMeta",
+      "exported": true,
+      "startLine": 160,
+      "endLine": 188,
+      "lineCount": 29,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/checklist/Index.js",
+          "line": 124
+        }
+      ]
+    },
+    {
+      "file": "plugins/checklist/ChecklistOps.js",
+      "name": "listChecklistItems",
+      "exported": true,
+      "startLine": 199,
+      "endLine": 305,
+      "lineCount": 107,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/checklist/Index.js",
+          "line": 134
+        }
+      ]
+    },
+    {
+      "file": "plugins/checklist/ChecklistOps.js",
+      "name": "createChecklistItem",
+      "exported": true,
+      "startLine": 337,
+      "endLine": 424,
+      "lineCount": 88,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/checklist/Index.js",
+          "line": 154
+        }
+      ]
+    },
+    {
+      "file": "plugins/checklist/ChecklistOps.js",
+      "name": "updateChecklistItem",
+      "exported": true,
+      "startLine": 435,
+      "endLine": 518,
+      "lineCount": 84,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/checklist/Index.js",
+          "line": 166
+        }
+      ]
+    },
+    {
+      "file": "plugins/checklist/ChecklistOps.js",
+      "name": "deleteChecklistItem",
+      "exported": true,
+      "startLine": 529,
+      "endLine": 559,
+      "lineCount": 31,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/checklist/Index.js",
+          "line": 178
+        }
+      ]
+    },
+    {
+      "file": "plugins/checklist/Schema.js",
+      "name": "ensureChecklistSchema",
+      "exported": true,
+      "startLine": 85,
+      "endLine": 122,
+      "lineCount": 38,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/checklist/Index.js",
+          "line": 78
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/DecisionPromptHelper.js",
+      "name": "解析模型决策结果",
+      "exported": true,
+      "startLine": 59,
+      "endLine": 121,
+      "lineCount": 63,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/Index.js",
+          "line": 245
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/KnowledgeVaultFsHelper.js",
+      "name": "listKnowledgeDocs",
+      "exported": true,
+      "startLine": 263,
+      "endLine": 304,
+      "lineCount": 42,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/Index.js",
+          "line": 145
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/KnowledgeVaultFsHelper.js",
+      "name": "getKnowledgeDoc",
+      "exported": true,
+      "startLine": 311,
+      "endLine": 332,
+      "lineCount": 22,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/Index.js",
+          "line": 154
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/KnowledgeVaultSync.js",
+      "name": "removeNodeFilesFromVault",
+      "exported": true,
+      "startLine": 198,
+      "endLine": 217,
+      "lineCount": 20,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/Index.js",
+          "line": 121
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/KnowledgeVaultSync.js",
+      "name": "upsertKnowledgeDoc",
+      "exported": true,
+      "startLine": 227,
+      "endLine": 245,
+      "lineCount": 19,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/Index.js",
+          "line": 163
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/KnowledgeVaultSync.js",
+      "name": "batchImportKnowledgeNodes",
+      "exported": true,
+      "startLine": 256,
+      "endLine": 360,
+      "lineCount": 105,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/Index.js",
+          "line": 172
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/ThinkingGraphExtHelper.js",
+      "name": "解析检查扩展",
+      "exported": true,
+      "startLine": 287,
+      "endLine": 290,
+      "lineCount": 4,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/ThinkingGraphStore.js",
+          "line": 73
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/ThinkingGraphExtHelper.js",
+      "name": "序列化检查扩展",
+      "exported": true,
+      "startLine": 298,
+      "endLine": 300,
+      "lineCount": 3,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/ThinkingGraphStore.js",
+          "line": 528
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/ThinkingGraphExtHelper.js",
+      "name": "计算节点演进历史",
+      "exported": true,
+      "startLine": 327,
+      "endLine": 367,
+      "lineCount": 41,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/ThinkingGraphStore.js",
+          "line": 362
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/ThinkingGraphExtHelper.js",
+      "name": "解析双链变更",
+      "exported": true,
+      "startLine": 443,
+      "endLine": 482,
+      "lineCount": 40,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/ThinkingGraphStore.js",
+          "line": 350
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/ThinkingGraphExtHelper.js",
+      "name": "清理残留节点双链",
+      "exported": true,
+      "startLine": 493,
+      "endLine": 523,
+      "lineCount": 31,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/ThinkingGraphStore.js",
+          "line": 471
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/ThinkingGraphStore.js",
+      "name": "初始化思考图表",
+      "exported": true,
+      "startLine": 242,
+      "endLine": 259,
+      "lineCount": 18,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/Index.js",
+          "line": 69
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/ThinkingGraphStore.js",
+      "name": "删除思考节点",
+      "exported": true,
+      "startLine": 441,
+      "endLine": 473,
+      "lineCount": 33,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/Index.js",
+          "line": 119
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/ThinkingGraphTools.js",
+      "name": "注册思考图工具",
+      "exported": true,
+      "startLine": 84,
+      "endLine": 251,
+      "lineCount": 168,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/Index.js",
+          "line": 70
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/VoiceAsrHelper.js",
+      "name": "getVoiceAsrCapabilityStatus",
+      "exported": true,
+      "startLine": 171,
+      "endLine": 181,
+      "lineCount": 11,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/VoiceDecisionRoutes.js",
+          "line": 117
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/VoiceAsrHelper.js",
+      "name": "createVoiceAsrStream",
+      "exported": true,
+      "startLine": 197,
+      "endLine": 263,
+      "lineCount": 67,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/VoiceDecisionRoutes.js",
+          "line": 116
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/VoiceDecisionActions.js",
+      "name": "解析决策模型标识",
+      "exported": true,
+      "startLine": 19,
+      "endLine": 73,
+      "lineCount": 55,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/Index.js",
+          "line": 198
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/VoiceDecisionActions.js",
+      "name": "匹配目标节点编号",
+      "exported": true,
+      "startLine": 84,
+      "endLine": 98,
+      "lineCount": 15,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/Index.js",
+          "line": 246
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/VoiceDecisionActions.js",
+      "name": "创建标准动作表",
+      "exported": true,
+      "startLine": 147,
+      "endLine": 274,
+      "lineCount": 128,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/Index.js",
+          "line": 68
+        }
+      ]
+    },
+    {
+      "file": "plugins/Index.js",
+      "name": "mountBuiltinPlugins",
+      "exported": true,
+      "startLine": 29,
+      "endLine": 184,
+      "lineCount": 156,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "Main.js",
+          "line": 107
+        }
+      ]
+    },
+    {
+      "file": "plugins/model-runner/AgyCliRunner.js",
+      "name": "callAgyCliSession",
+      "exported": true,
+      "startLine": 261,
+      "endLine": 292,
+      "lineCount": 32,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/model-runner/Index.js",
+          "line": 486
+        }
+      ]
+    },
+    {
+      "file": "plugins/model-runner/AgyCliRunner.js",
+      "name": "callAgyCliSimple",
+      "exported": true,
+      "startLine": 307,
+      "endLine": 322,
+      "lineCount": 16,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/model-runner/Index.js",
+          "line": 434
+        }
+      ]
+    },
+    {
+      "file": "plugins/model-runner/OpenAiCodec.js",
+      "name": "buildOpenAiTools",
+      "exported": true,
+      "startLine": 122,
+      "endLine": 147,
+      "lineCount": 26,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/model-runner/Index.js",
+          "line": 276
+        }
+      ]
+    },
+    {
+      "file": "plugins/scheduler/SchedulerOps.js",
+      "name": "listScheduledJobs",
+      "exported": true,
+      "startLine": 89,
+      "endLine": 132,
+      "lineCount": 44,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/scheduler/Index.js",
+          "line": 142
+        }
+      ]
+    },
+    {
+      "file": "plugins/scheduler/SchedulerOps.js",
+      "name": "createScheduledJob",
+      "exported": true,
+      "startLine": 163,
+      "endLine": 221,
+      "lineCount": 59,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/scheduler/Index.js",
+          "line": 162
+        }
+      ]
+    },
+    {
+      "file": "plugins/scheduler/SchedulerOps.js",
+      "name": "updateScheduledJob",
+      "exported": true,
+      "startLine": 232,
+      "endLine": 318,
+      "lineCount": 87,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/scheduler/Index.js",
+          "line": 172
+        }
+      ]
+    },
+    {
+      "file": "plugins/scheduler/SchedulerOps.js",
+      "name": "deleteScheduledJob",
+      "exported": true,
+      "startLine": 329,
+      "endLine": 341,
+      "lineCount": 13,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/scheduler/Index.js",
+          "line": 182
+        }
+      ]
+    },
+    {
+      "file": "plugins/scheduler/SchedulerOps.js",
+      "name": "scanDueScheduledJobs",
+      "exported": true,
+      "startLine": 478,
+      "endLine": 526,
+      "lineCount": 49,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/scheduler/Index.js",
+          "line": 202
+        }
+      ]
+    },
+    {
+      "file": "plugins/scheduler/Schema.js",
+      "name": "ensureSchedulerSchema",
+      "exported": true,
+      "startLine": 58,
+      "endLine": 77,
+      "lineCount": 20,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/scheduler/Index.js",
+          "line": 72
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/MapQueryHelper.js",
+      "name": "buildSessionMapGraph",
+      "exported": true,
+      "startLine": 435,
+      "endLine": 554,
+      "lineCount": 120,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/Index.js",
+          "line": 347
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/MessageQueryHelper.js",
+      "name": "确保旧库结构与回填",
+      "exported": true,
+      "startLine": 116,
+      "endLine": 157,
+      "lineCount": 42,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/Index.js",
+          "line": 154
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/MessageQueryHelper.js",
+      "name": "回填未迁移消息",
+      "exported": true,
+      "startLine": 168,
+      "endLine": 236,
+      "lineCount": 69,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/Index.js",
+          "line": 203
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/MessageQueryHelper.js",
+      "name": "分页查询Bot消息",
+      "exported": true,
+      "startLine": 292,
+      "endLine": 342,
+      "lineCount": 51,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/SessionQueryFacade.js",
+          "line": 161
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/Schema.js",
+      "name": "buildSessionMessage",
+      "exported": true,
+      "startLine": 408,
+      "endLine": 433,
+      "lineCount": 26,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/SessionQueryFacade.js",
+          "line": 105
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/SessionExtWriteHelper.js",
+      "name": "updateSessionArchiveStateInDb",
+      "exported": true,
+      "startLine": 71,
+      "endLine": 107,
+      "lineCount": 37,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/WriteHelper.js",
+          "line": 350
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/SessionExtWriteHelper.js",
+      "name": "updateSessionTitleInDb",
+      "exported": true,
+      "startLine": 123,
+      "endLine": 195,
+      "lineCount": 73,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/WriteHelper.js",
+          "line": 369
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/SessionExtWriteHelper.js",
+      "name": "updateSessionMapMetaInDb",
+      "exported": true,
+      "startLine": 213,
+      "endLine": 299,
+      "lineCount": 87,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/WriteHelper.js",
+          "line": 390
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/SessionExtWriteHelper.js",
+      "name": "formatSessionWriteSummary",
+      "exported": true,
+      "startLine": 311,
+      "endLine": 318,
+      "lineCount": 8,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/Index.js",
+          "line": 243
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/SessionExtWriteHelper.js",
+      "name": "formatMessageWriteSummary",
+      "exported": true,
+      "startLine": 326,
+      "endLine": 335,
+      "lineCount": 10,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/Index.js",
+          "line": 228
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/SessionMapCore.js",
+      "name": "assembleMapGraph",
+      "exported": true,
+      "startLine": 178,
+      "endLine": 349,
+      "lineCount": 172,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/MapQueryHelper.js",
+          "line": 541
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/SessionQueryFacade.js",
+      "name": "listRecentSessionsFromStore",
+      "exported": true,
+      "startLine": 31,
+      "endLine": 68,
+      "lineCount": 38,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/Index.js",
+          "line": 273
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/SessionQueryFacade.js",
+      "name": "getSessionDetailFromStore",
+      "exported": true,
+      "startLine": 119,
+      "endLine": 139,
+      "lineCount": 21,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/Index.js",
+          "line": 287
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/SessionQueryFacade.js",
+      "name": "listBotMessagesFromStore",
+      "exported": true,
+      "startLine": 150,
+      "endLine": 167,
+      "lineCount": 18,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/Index.js",
+          "line": 315
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/SessionQueryFacade.js",
+      "name": "recordExternalMessageInStore",
+      "exported": true,
+      "startLine": 181,
+      "endLine": 266,
+      "lineCount": 86,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/Index.js",
+          "line": 329
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/WorkspaceStatsHelper.js",
+      "name": "resolveSessionRowWorkspaceId",
+      "exported": true,
+      "startLine": 45,
+      "endLine": 61,
+      "lineCount": 17,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/MessageQueryHelper.js",
+          "line": 94
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/WorkspaceStatsHelper.js",
+      "name": "queryWorkspaceStatsFromStore",
+      "exported": true,
+      "startLine": 85,
+      "endLine": 215,
+      "lineCount": 131,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/Index.js",
+          "line": 357
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/WorkspaceStatsHelper.js",
+      "name": "getSessionWorkspaceInfoFromStore",
+      "exported": true,
+      "startLine": 228,
+      "endLine": 268,
+      "lineCount": 41,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/Index.js",
+          "line": 367
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/WriteHelper.js",
+      "name": "writeSessionAndMessage",
+      "exported": true,
+      "startLine": 132,
+      "endLine": 203,
+      "lineCount": 72,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/Index.js",
+          "line": 219
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/WriteHelper.js",
+      "name": "writeExternalMessage",
+      "exported": true,
+      "startLine": 225,
+      "endLine": 336,
+      "lineCount": 112,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/SessionQueryFacade.js",
+          "line": 232
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/WriteHelper.js",
+      "name": "updateSessionArchiveStateInDb",
+      "exported": true,
+      "startLine": 349,
+      "endLine": 354,
+      "lineCount": 6,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/Index.js",
+          "line": 434
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/WriteHelper.js",
+      "name": "updateSessionTitleInDb",
+      "exported": true,
+      "startLine": 368,
+      "endLine": 373,
+      "lineCount": 6,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/Index.js",
+          "line": 454
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/WriteHelper.js",
+      "name": "updateSessionMapMetaInDb",
+      "exported": true,
+      "startLine": 389,
+      "endLine": 394,
+      "lineCount": 6,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/Index.js",
+          "line": 475
+        }
+      ]
+    },
+    {
+      "file": "plugins/store/DbUtils.js",
+      "name": "resolveDbPath",
+      "exported": true,
+      "startLine": 61,
+      "endLine": 69,
+      "lineCount": 9,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/store/Index.js",
+          "line": 83
+        }
+      ]
+    },
+    {
+      "file": "plugins/store/DbUtils.js",
+      "name": "assertSafeTableName",
+      "exported": true,
+      "startLine": 77,
+      "endLine": 83,
+      "lineCount": 7,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/store/Index.js",
+          "line": 152
+        }
+      ]
+    },
+    {
+      "file": "plugins/store/DbUtils.js",
+      "name": "trackPreparedStatements",
+      "exported": true,
+      "startLine": 91,
+      "endLine": 148,
+      "lineCount": 58,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/store/Index.js",
+          "line": 100
+        }
+      ]
+    },
+    {
+      "file": "plugins/workspaces/Schema.js",
+      "name": "ensureWorkspacesSchema",
+      "exported": true,
+      "startLine": 46,
+      "endLine": 85,
+      "lineCount": 40,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/workspaces/Index.js",
+          "line": 86
+        }
+      ]
+    },
+    {
+      "file": "plugins/workspaces/WorkspaceFileOps.js",
+      "name": "listSafeWorkspaceFiles",
+      "exported": true,
+      "startLine": 73,
+      "endLine": 155,
+      "lineCount": 83,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/workspaces/WorkspaceOps.js",
+          "line": 250
+        }
+      ]
+    },
+    {
+      "file": "plugins/workspaces/WorkspaceHelpers.js",
+      "name": "parseConfiguredWorkspaces",
+      "exported": true,
+      "startLine": 142,
+      "endLine": 225,
+      "lineCount": 84,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/workspaces/WorkspaceOps.js",
+          "line": 64
+        }
+      ]
+    },
+    {
+      "file": "plugins/workspaces/WorkspaceOps.js",
+      "name": "syncConfiguredWorkspaces",
+      "exported": true,
+      "startLine": 57,
+      "endLine": 98,
+      "lineCount": 42,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/workspaces/Index.js",
+          "line": 103
+        }
+      ]
+    },
+    {
+      "file": "plugins/workspaces/WorkspaceOps.js",
+      "name": "listWorkspaces",
+      "exported": true,
+      "startLine": 129,
+      "endLine": 163,
+      "lineCount": 35,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/workspaces/Index.js",
+          "line": 200
+        }
+      ]
+    },
+    {
+      "file": "plugins/workspaces/WorkspaceOps.js",
+      "name": "createWorkspace",
+      "exported": true,
+      "startLine": 175,
+      "endLine": 232,
+      "lineCount": 58,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/workspaces/Index.js",
+          "line": 210
+        }
+      ]
+    },
+    {
+      "file": "plugins/workspaces/WorkspaceOps.js",
+      "name": "listWorkspaceFiles",
+      "exported": true,
+      "startLine": 244,
+      "endLine": 256,
+      "lineCount": 13,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/workspaces/Index.js",
+          "line": 220
+        }
+      ]
+    },
+    {
+      "file": "plugins/workspaces/WorkspaceSessionGuards.js",
+      "name": "resolveTargetBotAndModel",
+      "exported": true,
+      "startLine": 21,
+      "endLine": 41,
+      "lineCount": 21,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/workspaces/WorkspaceSessionOps.js",
+          "line": 77
+        }
+      ]
+    },
+    {
+      "file": "plugins/workspaces/WorkspaceSessionGuards.js",
+      "name": "assertForkParentInWorkspace",
+      "exported": true,
+      "startLine": 53,
+      "endLine": 90,
+      "lineCount": 38,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/workspaces/WorkspaceSessionOps.js",
+          "line": 71
+        }
+      ]
+    },
+    {
+      "file": "plugins/workspaces/WorkspaceSessionOps.js",
+      "name": "startOrForkSession",
+      "exported": true,
+      "startLine": 34,
+      "endLine": 174,
+      "lineCount": 141,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/workspaces/Index.js",
+          "line": 230
+        }
+      ]
+    },
+    {
+      "file": "plugins/workspaces/WorkspaceSessionOps.js",
+      "name": "buildWorkspaceSessionMap",
+      "exported": true,
+      "startLine": 186,
+      "endLine": 215,
+      "lineCount": 30,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/workspaces/Index.js",
+          "line": 240
+        }
+      ]
+    },
+    {
+      "file": "sessions/LoopHelper.js",
+      "name": "筛选会话实例",
+      "exported": true,
+      "startLine": 54,
+      "endLine": 94,
+      "lineCount": 41,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/Sessions.js",
+          "line": 482
+        }
+      ]
+    },
+    {
+      "file": "sessions/LoopHelper.js",
+      "name": "筛选运行中同Bot会话",
+      "exported": true,
+      "startLine": 106,
+      "endLine": 133,
+      "lineCount": 28,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/Sessions.js",
+          "line": 491
+        }
+      ]
+    },
+    {
+      "file": "sessions/LoopHelper.js",
+      "name": "清理空闲会话记录",
+      "exported": true,
+      "startLine": 144,
+      "endLine": 156,
+      "lineCount": 13,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/TurnHelper.js",
+          "line": 189
+        }
+      ]
+    },
+    {
+      "file": "sessions/LoopHelper.js",
+      "name": "执行主循环生命周期",
+      "exported": true,
+      "startLine": 228,
+      "endLine": 263,
+      "lineCount": 36,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/TurnHelper.js",
+          "line": 135
+        }
+      ]
+    },
+    {
+      "file": "sessions/LoopHelper.js",
+      "name": "执行单步模型循环",
+      "exported": true,
+      "startLine": 286,
+      "endLine": 364,
+      "lineCount": 79,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/Sessions.js",
+          "line": 262
+        }
+      ]
+    },
+    {
+      "file": "sessions/StateHelper.js",
+      "name": "构造初始会话行",
+      "exported": true,
+      "startLine": 40,
+      "endLine": 175,
+      "lineCount": 136,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/TurnHelper.js",
+          "line": 184
+        }
+      ]
+    },
+    {
+      "file": "sessions/StateHelper.js",
+      "name": "applySwitchCurrentBot",
+      "exported": true,
+      "startLine": 217,
+      "endLine": 246,
+      "lineCount": 30,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/Sessions.js",
+          "line": 188
+        }
+      ]
+    },
+    {
+      "file": "sessions/StateHelper.js",
+      "name": "applyExternalSessionMessage",
+      "exported": true,
+      "startLine": 256,
+      "endLine": 273,
+      "lineCount": 18,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/Sessions.js",
+          "line": 116
+        }
+      ]
+    },
+    {
+      "file": "sessions/StateHelper.js",
+      "name": "resolveSessionWorkspaceId",
+      "exported": true,
+      "startLine": 281,
+      "endLine": 289,
+      "lineCount": 9,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/Sessions.js",
+          "line": 108
+        }
+      ]
+    },
+    {
+      "file": "sessions/StateHelper.js",
+      "name": "applySetSessionArchived",
+      "exported": true,
+      "startLine": 405,
+      "endLine": 458,
+      "lineCount": 54,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/Sessions.js",
+          "line": 525
+        }
+      ]
+    },
+    {
+      "file": "sessions/StateHelper.js",
+      "name": "applySetSessionTitle",
+      "exported": true,
+      "startLine": 470,
+      "endLine": 555,
+      "lineCount": 86,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/Sessions.js",
+          "line": 542
+        }
+      ]
+    },
+    {
+      "file": "sessions/TurnHelper.js",
+      "name": "enqueueSessionAppend",
+      "exported": true,
+      "startLine": 23,
+      "endLine": 35,
+      "lineCount": 13,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/Sessions.js",
+          "line": 138
+        }
+      ]
+    },
+    {
+      "file": "sessions/TurnHelper.js",
+      "name": "executeSessionStop",
+      "exported": true,
+      "startLine": 50,
+      "endLine": 69,
+      "lineCount": 20,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/Sessions.js",
+          "line": 167
+        }
+      ]
+    },
+    {
+      "file": "sessions/TurnHelper.js",
+      "name": "createOrReuseSession",
+      "exported": true,
+      "startLine": 166,
+      "endLine": 194,
+      "lineCount": 29,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/Sessions.js",
+          "line": 435
+        }
+      ]
+    },
+    {
+      "file": "sessions/TurnHelper.js",
+      "name": "stopAllRunningSessions",
+      "exported": true,
+      "startLine": 204,
+      "endLine": 217,
+      "lineCount": 14,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/Sessions.js",
+          "line": 500
+        }
+      ]
+    },
+    {
+      "file": "trace/TraceFormat.js",
+      "name": "formatOptionalEntryLine",
+      "exported": true,
+      "startLine": 362,
+      "endLine": 389,
+      "lineCount": 28,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/Tracer.ts",
+          "line": 26
+        }
+      ]
+    },
+    {
+      "file": "trace/TracePayloadStore.js",
+      "name": "savePayloadSnapshot",
+      "exported": true,
+      "startLine": 153,
+      "endLine": 213,
+      "lineCount": 61,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/TraceFormat.js",
+          "line": 196
+        }
+      ]
+    },
+    {
+      "file": "trace/TraceStepBuilder.js",
+      "name": "extractEntryFallbackMeta",
+      "exported": true,
+      "startLine": 37,
+      "endLine": 61,
+      "lineCount": 25,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/Tracer.ts",
+          "line": 56
+        }
+      ]
+    },
+    {
+      "file": "trace/TraceStepBuilder.js",
+      "name": "buildEntryStep",
+      "exported": true,
+      "startLine": 72,
+      "endLine": 111,
+      "lineCount": 40,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/Tracer.ts",
+          "line": 59
+        }
+      ]
+    },
+    {
+      "file": "trace/TraceStepBuilder.js",
+      "name": "buildTraceStep",
+      "exported": true,
+      "startLine": 304,
+      "endLine": 340,
+      "lineCount": 37,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/Tracer.ts",
+          "line": 62
+        }
+      ]
+    },
+    {
+      "file": "trace/TraceStepBuilder.js",
+      "name": "readTailSteps",
+      "exported": true,
+      "startLine": 347,
+      "endLine": 381,
+      "lineCount": 35,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/Tracer.ts",
+          "line": 50
+        }
+      ]
+    },
+    {
+      "file": "utils/BotConfigWriter.js",
+      "name": "校验与规整Bot补丁",
+      "exported": true,
+      "startLine": 119,
+      "endLine": 240,
+      "lineCount": 122,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "Resources.js",
+          "line": 243
+        }
+      ]
+    },
+    {
+      "file": "utils/BotConfigWriter.js",
+      "name": "无损写回BotYaml",
+      "exported": true,
+      "startLine": 291,
+      "endLine": 388,
+      "lineCount": 98,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "Resources.js",
+          "line": 253
+        }
+      ]
+    },
+    {
+      "file": "utils/BotConfigWriter.js",
+      "name": "内存更新配置快照",
+      "exported": true,
+      "startLine": 425,
+      "endLine": 474,
+      "lineCount": 50,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "Resources.js",
+          "line": 267
+        }
+      ]
+    },
+    {
+      "file": "utils/BotConfigWriter.js",
+      "name": "校验与规整Dev配置",
+      "exported": true,
+      "startLine": 487,
+      "endLine": 529,
+      "lineCount": 43,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "Resources.js",
+          "line": 292
+        }
+      ]
+    },
+    {
+      "file": "utils/BotConfigWriter.js",
+      "name": "无损写回DevYaml",
+      "exported": true,
+      "startLine": 539,
+      "endLine": 564,
+      "lineCount": 26,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "Resources.js",
+          "line": 298
+        }
+      ]
+    },
+    {
+      "file": "utils/BotConfigWriter.js",
+      "name": "内存更新Dev配置快照",
+      "exported": true,
+      "startLine": 575,
+      "endLine": 592,
+      "lineCount": 18,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "Resources.js",
+          "line": 309
+        }
+      ]
+    },
+    {
+      "file": "utils/ConfigParser.js",
+      "name": "readServerHostFromConfig",
+      "exported": true,
+      "startLine": 264,
+      "endLine": 283,
+      "lineCount": 20,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "Serve.js",
+          "line": 114
+        }
+      ]
+    }
+  ],
+  "singleSameFile": [
+    {
+      "file": "Cli.js",
+      "name": "parseCliArgs",
+      "exported": true,
+      "startLine": 17,
+      "endLine": 59,
+      "lineCount": 43,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "Cli.js",
+          "line": 72
+        }
+      ]
+    },
+    {
+      "file": "Cli.js",
+      "name": "runCli",
+      "exported": true,
+      "startLine": 67,
+      "endLine": 172,
+      "lineCount": 106,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "Cli.js",
+          "line": 178
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/ChannelInbox.js",
+      "name": "解析分叉来源编号",
+      "exported": false,
+      "startLine": 97,
+      "endLine": 106,
+      "lineCount": 10,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/ChannelInbox.js",
+          "line": 399
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/ChannelInbox.js",
+      "name": "写入外置中继收件",
+      "exported": false,
+      "startLine": 122,
+      "endLine": 183,
+      "lineCount": 62,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/ChannelInbox.js",
+          "line": 489
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/ChannelInbox.js",
+      "name": "解析机器人与模型",
+      "exported": false,
+      "startLine": 195,
+      "endLine": 203,
+      "lineCount": 9,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/ChannelInbox.js",
+          "line": 400
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/ChannelInbox.js",
+      "name": "构造会话元数据",
+      "exported": false,
+      "startLine": 219,
+      "endLine": 247,
+      "lineCount": 29,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/ChannelInbox.js",
+          "line": 423
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/ChannelInbox.js",
+      "name": "校验同工作区分叉",
+      "exported": false,
+      "startLine": 259,
+      "endLine": 321,
+      "lineCount": 63,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/ChannelInbox.js",
+          "line": 401
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/ChannelInbox.js",
+      "name": "计算合并分组键",
+      "exported": false,
+      "startLine": 339,
+      "endLine": 365,
+      "lineCount": 27,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/ChannelInbox.js",
+          "line": 442
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/HarnessPrompt.js",
+      "name": "提取用户首句",
+      "exported": true,
+      "startLine": 84,
+      "endLine": 92,
+      "lineCount": 9,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/HarnessPrompt.js",
+          "line": 108
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/HarnessPrompt.js",
+      "name": "格式化运行中会话行",
+      "exported": true,
+      "startLine": 101,
+      "endLine": 110,
+      "lineCount": 10,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/HarnessPrompt.js",
+          "line": 131
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/PromptFilesHelper.js",
+      "name": "resolveBotSpecificPrompt",
+      "exported": false,
+      "startLine": 71,
+      "endLine": 99,
+      "lineCount": 29,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/PromptFilesHelper.js",
+          "line": 196
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionDocRender.js",
+      "name": "renderMetadataSection",
+      "exported": false,
+      "startLine": 116,
+      "endLine": 163,
+      "lineCount": 48,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/SessionDocRender.js",
+          "line": 375
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionDocRender.js",
+      "name": "renderPromptsAndToolsSections",
+      "exported": false,
+      "startLine": 180,
+      "endLine": 225,
+      "lineCount": 46,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/SessionDocRender.js",
+          "line": 376
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionDocRender.js",
+      "name": "renderTimelineSection",
+      "exported": false,
+      "startLine": 263,
+      "endLine": 340,
+      "lineCount": 78,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/SessionDocRender.js",
+          "line": 381
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionTitleHelper.js",
+      "name": "cleanSessionTitleText",
+      "exported": true,
+      "startLine": 30,
+      "endLine": 46,
+      "lineCount": 17,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/SessionTitleHelper.js",
+          "line": 194
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionTitleHelper.js",
+      "name": "buildTitleUserPrompt",
+      "exported": false,
+      "startLine": 53,
+      "endLine": 75,
+      "lineCount": 23,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/SessionTitleHelper.js",
+          "line": 220
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionTitleHelper.js",
+      "name": "resolveTitleSummaryModel",
+      "exported": false,
+      "startLine": 90,
+      "endLine": 127,
+      "lineCount": 38,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/SessionTitleHelper.js",
+          "line": 158
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionTitleHelper.js",
+      "name": "resolveSessionTitleTargetModel",
+      "exported": false,
+      "startLine": 139,
+      "endLine": 159,
+      "lineCount": 21,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/SessionTitleHelper.js",
+          "line": 217
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionTitleHelper.js",
+      "name": "runSessionTitleTask",
+      "exported": false,
+      "startLine": 173,
+      "endLine": 204,
+      "lineCount": 32,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/SessionTitleHelper.js",
+          "line": 224
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionTools.js",
+      "name": "执行列出运行中会话",
+      "exported": false,
+      "startLine": 69,
+      "endLine": 75,
+      "lineCount": 7,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/SessionTools.js",
+          "line": 56
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionTools.js",
+      "name": "执行停止会话",
+      "exported": false,
+      "startLine": 113,
+      "endLine": 140,
+      "lineCount": 28,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/SessionTools.js",
+          "line": 100
+        }
+      ]
+    },
+    {
+      "file": "plugins/bots/SessionTools.js",
+      "name": "执行追加到会话",
+      "exported": false,
+      "startLine": 178,
+      "endLine": 225,
+      "lineCount": 48,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/bots/SessionTools.js",
+          "line": 165
+        }
+      ]
+    },
+    {
+      "file": "plugins/builtin-tools/FileToolOps.js",
+      "name": "让出事件循环",
+      "exported": false,
+      "startLine": 54,
+      "endLine": 58,
+      "lineCount": 5,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/builtin-tools/FileToolOps.js",
+          "line": 344
+        }
+      ]
+    },
+    {
+      "file": "plugins/builtin-tools/FileToolOps.js",
+      "name": "计算路径写锁键",
+      "exported": false,
+      "startLine": 66,
+      "endLine": 84,
+      "lineCount": 19,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/builtin-tools/FileToolOps.js",
+          "line": 94
+        }
+      ]
+    },
+    {
+      "file": "plugins/builtin-tools/SessionPathGuard.js",
+      "name": "解析会话工作区根目录",
+      "exported": true,
+      "startLine": 22,
+      "endLine": 54,
+      "lineCount": 33,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/builtin-tools/SessionPathGuard.js",
+          "line": 79
+        }
+      ]
+    },
+    {
+      "file": "plugins/builtin-tools/ToolSpecs.js",
+      "name": "格式化子会话摘要",
+      "exported": false,
+      "startLine": 34,
+      "endLine": 52,
+      "lineCount": 19,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/builtin-tools/ToolSpecs.js",
+          "line": 171
+        }
+      ]
+    },
+    {
+      "file": "plugins/builtin-tools/ToolSpecs.js",
+      "name": "执行创建工作会话",
+      "exported": false,
+      "startLine": 62,
+      "endLine": 172,
+      "lineCount": 111,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/builtin-tools/ToolSpecs.js",
+          "line": 293
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_feishu/Config.js",
+      "name": "readClampedIntField",
+      "exported": false,
+      "startLine": 48,
+      "endLine": 56,
+      "lineCount": 9,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_feishu/Config.js",
+          "line": 123
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_feishu/Config.js",
+      "name": "readRawFeishuRecord",
+      "exported": false,
+      "startLine": 75,
+      "endLine": 84,
+      "lineCount": 10,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_feishu/Config.js",
+          "line": 112
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_feishu/Media.js",
+      "name": "streamResourceToTemp",
+      "exported": false,
+      "startLine": 43,
+      "endLine": 83,
+      "lineCount": 41,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_feishu/Media.js",
+          "line": 172
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_feishu/Media.js",
+      "name": "fetchQuotedParentSummary",
+      "exported": true,
+      "startLine": 94,
+      "endLine": 118,
+      "lineCount": 25,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_feishu/Media.js",
+          "line": 139
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_feishu/Media.js",
+      "name": "splitReplyChunks",
+      "exported": true,
+      "startLine": 213,
+      "endLine": 243,
+      "lineCount": 31,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_feishu/Media.js",
+          "line": 257
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_feishu/MessageParser.js",
+      "name": "extractPostBody",
+      "exported": false,
+      "startLine": 100,
+      "endLine": 174,
+      "lineCount": 75,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_feishu/MessageParser.js",
+          "line": 308
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_feishu/MessageParser.js",
+      "name": "hasBotMention",
+      "exported": false,
+      "startLine": 184,
+      "endLine": 236,
+      "lineCount": 53,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_feishu/MessageParser.js",
+          "line": 351
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/ApiRoutes.js",
+      "name": "resolveBotFeishuBinding",
+      "exported": false,
+      "startLine": 33,
+      "endLine": 85,
+      "lineCount": 53,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/ApiRoutes.js",
+          "line": 121
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/ApiRoutes.js",
+      "name": "构造前端能力开关",
+      "exported": false,
+      "startLine": 136,
+      "endLine": 148,
+      "lineCount": 13,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/ApiRoutes.js",
+          "line": 227
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/AttachmentRoutes.js",
+      "name": "清洗附件文件名",
+      "exported": false,
+      "startLine": 72,
+      "endLine": 101,
+      "lineCount": 30,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/AttachmentRoutes.js",
+          "line": 464
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/AttachmentRoutes.js",
+      "name": "嗅探魔数类型",
+      "exported": false,
+      "startLine": 122,
+      "endLine": 133,
+      "lineCount": 12,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/AttachmentRoutes.js",
+          "line": 169
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/AttachmentRoutes.js",
+      "name": "推断附件类型",
+      "exported": false,
+      "startLine": 146,
+      "endLine": 177,
+      "lineCount": 32,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/AttachmentRoutes.js",
+          "line": 473
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/AttachmentRoutes.js",
+      "name": "解析Base64载荷",
+      "exported": false,
+      "startLine": 185,
+      "endLine": 224,
+      "lineCount": 40,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/AttachmentRoutes.js",
+          "line": 471
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/AttachmentRoutes.js",
+      "name": "查找落盘附件",
+      "exported": false,
+      "startLine": 298,
+      "endLine": 360,
+      "lineCount": 63,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/AttachmentRoutes.js",
+          "line": 525
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/AttachmentRoutes.js",
+      "name": "构造下载头值",
+      "exported": false,
+      "startLine": 368,
+      "endLine": 382,
+      "lineCount": 15,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/AttachmentRoutes.js",
+          "line": 534
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/AttachmentRoutes.js",
+      "name": "核验附件下载鉴权",
+      "exported": false,
+      "startLine": 390,
+      "endLine": 417,
+      "lineCount": 28,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/AttachmentRoutes.js",
+          "line": 522
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/CatalogRoutes.js",
+      "name": "解析工具执行会话",
+      "exported": false,
+      "startLine": 25,
+      "endLine": 75,
+      "lineCount": 51,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/CatalogRoutes.js",
+          "line": 134
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/ChecklistRoutes.js",
+      "name": "readOptionalSeedBlocks",
+      "exported": false,
+      "startLine": 61,
+      "endLine": 89,
+      "lineCount": 29,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/ChecklistRoutes.js",
+          "line": 201
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/CompanionProbeHelper.js",
+      "name": "probeSingleTarget",
+      "exported": false,
+      "startLine": 71,
+      "endLine": 111,
+      "lineCount": 41,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/CompanionProbeHelper.js",
+          "line": 129
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/DevRoutes.js",
+      "name": "isBunVirtualRoot",
+      "exported": false,
+      "startLine": 22,
+      "endLine": 25,
+      "lineCount": 4,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/DevRoutes.js",
+          "line": 53
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/DevRoutes.js",
+      "name": "resolveAllowedOpenTarget",
+      "exported": false,
+      "startLine": 63,
+      "endLine": 125,
+      "lineCount": 63,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/DevRoutes.js",
+          "line": 143
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/HttpTrace.js",
+      "name": "脱敏请求网址",
+      "exported": true,
+      "startLine": 80,
+      "endLine": 84,
+      "lineCount": 5,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/HttpTrace.js",
+          "line": 246
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/HttpTrace.js",
+      "name": "getHttpReason",
+      "exported": false,
+      "startLine": 124,
+      "endLine": 142,
+      "lineCount": 19,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/HttpTrace.js",
+          "line": 255
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/HttpTrace.js",
+      "name": "readHttpSessionId",
+      "exported": false,
+      "startLine": 149,
+      "endLine": 163,
+      "lineCount": 15,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/HttpTrace.js",
+          "line": 247
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/HttpTrace.js",
+      "name": "extractSessionEntryInfo",
+      "exported": false,
+      "startLine": 175,
+      "endLine": 209,
+      "lineCount": 35,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/HttpTrace.js",
+          "line": 261
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/KnowledgeApiRoutes.js",
+      "name": "parseOptionalNodeType",
+      "exported": false,
+      "startLine": 28,
+      "endLine": 32,
+      "lineCount": 5,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/KnowledgeApiRoutes.js",
+          "line": 143
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/KnowledgeApiRoutes.js",
+      "name": "readOptionalFiniteNumber",
+      "exported": false,
+      "startLine": 51,
+      "endLine": 56,
+      "lineCount": 6,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/KnowledgeApiRoutes.js",
+          "line": 149
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/ModelCapabilitiesHelper.js",
+      "name": "readStaticThinking",
+      "exported": false,
+      "startLine": 48,
+      "endLine": 56,
+      "lineCount": 9,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/ModelCapabilitiesHelper.js",
+          "line": 168
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/ModelCapabilitiesHelper.js",
+      "name": "parseUpstreamModelsPayload",
+      "exported": false,
+      "startLine": 63,
+      "endLine": 86,
+      "lineCount": 24,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/ModelCapabilitiesHelper.js",
+          "line": 132
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/ModelCapabilitiesHelper.js",
+      "name": "probeProviderCapabilities",
+      "exported": false,
+      "startLine": 104,
+      "endLine": 146,
+      "lineCount": 43,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/ModelCapabilitiesHelper.js",
+          "line": 187
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/SchedulerRoutes.js",
+      "name": "parseOptionalEnabledQuery",
+      "exported": false,
+      "startLine": 42,
+      "endLine": 50,
+      "lineCount": 9,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/SchedulerRoutes.js",
+          "line": 81
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/SessionArtifactRoutes.js",
+      "name": "normalizeArtifactFileName",
+      "exported": false,
+      "startLine": 28,
+      "endLine": 44,
+      "lineCount": 17,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/SessionArtifactRoutes.js",
+          "line": 149
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/SessionArtifactRoutes.js",
+      "name": "listCandidateDayDirs",
+      "exported": false,
+      "startLine": 51,
+      "endLine": 76,
+      "lineCount": 26,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/SessionArtifactRoutes.js",
+          "line": 96
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/SessionArtifactRoutes.js",
+      "name": "readSessionPromptArtifact",
+      "exported": false,
+      "startLine": 87,
+      "endLine": 124,
+      "lineCount": 38,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/SessionArtifactRoutes.js",
+          "line": 155
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/SessionRouteHelpers.js",
+      "name": "buildRestoredSessionMeta",
+      "exported": false,
+      "startLine": 362,
+      "endLine": 388,
+      "lineCount": 27,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/SessionRouteHelpers.js",
+          "line": 444
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/StaticServe.js",
+      "name": "getStaticMimeType",
+      "exported": false,
+      "startLine": 78,
+      "endLine": 84,
+      "lineCount": 7,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/StaticServe.js",
+          "line": 166
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/StaticServe.js",
+      "name": "isForbiddenRelativePath",
+      "exported": false,
+      "startLine": 91,
+      "endLine": 114,
+      "lineCount": 24,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/StaticServe.js",
+          "line": 134
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/ThinkingGraphRoutes.js",
+      "name": "读取节点类别",
+      "exported": false,
+      "startLine": 34,
+      "endLine": 38,
+      "lineCount": 5,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/ThinkingGraphRoutes.js",
+          "line": 146
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/ThinkingGraphRoutes.js",
+      "name": "读取使用类型",
+      "exported": false,
+      "startLine": 46,
+      "endLine": 50,
+      "lineCount": 5,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/ThinkingGraphRoutes.js",
+          "line": 219
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/TraceClientLog.js",
+      "name": "解析前端时钟",
+      "exported": false,
+      "startLine": 30,
+      "endLine": 44,
+      "lineCount": 15,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/TraceClientLog.js",
+          "line": 77
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/VgrRoutes.js",
+      "name": "readVgrGatewayConfig",
+      "exported": false,
+      "startLine": 50,
+      "endLine": 81,
+      "lineCount": 32,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/VgrRoutes.js",
+          "line": 397
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/VgrRoutes.js",
+      "name": "assertVgrAuthorized",
+      "exported": true,
+      "startLine": 99,
+      "endLine": 134,
+      "lineCount": 36,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/VgrRoutes.js",
+          "line": 396
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/VgrRoutes.js",
+      "name": "sanitizeHealthPayload",
+      "exported": false,
+      "startLine": 207,
+      "endLine": 234,
+      "lineCount": 28,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/VgrRoutes.js",
+          "line": 470
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/VgrRoutes.js",
+      "name": "normalizeIngestDocs",
+      "exported": false,
+      "startLine": 294,
+      "endLine": 311,
+      "lineCount": 18,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/VgrRoutes.js",
+          "line": 474
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/VgrRoutes.js",
+      "name": "buildSearchRequestBody",
+      "exported": false,
+      "startLine": 342,
+      "endLine": 380,
+      "lineCount": 39,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/VgrRoutes.js",
+          "line": 482
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/VgrRoutes.js",
+      "name": "createGuardedVgrHandler",
+      "exported": false,
+      "startLine": 392,
+      "endLine": 421,
+      "lineCount": 30,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/VgrRoutes.js",
+          "line": 439
+        }
+      ]
+    },
+    {
+      "file": "plugins/ch_web_api/WorkspaceRoutes.js",
+      "name": "stripHostPaths",
+      "exported": false,
+      "startLine": 51,
+      "endLine": 53,
+      "lineCount": 3,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/ch_web_api/WorkspaceRoutes.js",
+          "line": 62
+        }
+      ]
+    },
+    {
+      "file": "plugins/checklist/ChecklistOps.js",
+      "name": "loadBlocksForItem",
+      "exported": false,
+      "startLine": 90,
+      "endLine": 105,
+      "lineCount": 16,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/checklist/ChecklistOps.js",
+          "line": 324
+        }
+      ]
+    },
+    {
+      "file": "plugins/checklist/ChecklistOps.js",
+      "name": "parseTagFilters",
+      "exported": false,
+      "startLine": 112,
+      "endLine": 124,
+      "lineCount": 13,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/checklist/ChecklistOps.js",
+          "line": 218
+        }
+      ]
+    },
+    {
+      "file": "plugins/checklist/ChecklistOps.js",
+      "name": "matchesKeywordQuery",
+      "exported": false,
+      "startLine": 134,
+      "endLine": 149,
+      "lineCount": 16,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/checklist/ChecklistOps.js",
+          "line": 294
+        }
+      ]
+    },
+    {
+      "file": "plugins/checklist/ChecklistTools.js",
+      "name": "resolveBlockAuthor",
+      "exported": false,
+      "startLine": 33,
+      "endLine": 44,
+      "lineCount": 12,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/checklist/ChecklistTools.js",
+          "line": 245
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/KnowledgeVaultFsHelper.js",
+      "name": "buildNodeMarkdown",
+      "exported": false,
+      "startLine": 72,
+      "endLine": 94,
+      "lineCount": 23,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/KnowledgeVaultFsHelper.js",
+          "line": 235
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/KnowledgeVaultSync.js",
+      "name": "collectAffectedSubtreeIds",
+      "exported": false,
+      "startLine": 46,
+      "endLine": 79,
+      "lineCount": 34,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/KnowledgeVaultSync.js",
+          "line": 160
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/ThinkingGraphExtHelper.js",
+      "name": "规整演进历史",
+      "exported": true,
+      "startLine": 199,
+      "endLine": 229,
+      "lineCount": 31,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/ThinkingGraphExtHelper.js",
+          "line": 254
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/ThinkingGraphExtHelper.js",
+      "name": "文本列表相等",
+      "exported": false,
+      "startLine": 308,
+      "endLine": 315,
+      "lineCount": 8,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/ThinkingGraphExtHelper.js",
+          "line": 363
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/ThinkingGraphStore.js",
+      "name": "转换检查行",
+      "exported": false,
+      "startLine": 72,
+      "endLine": 87,
+      "lineCount": 16,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/ThinkingGraphStore.js",
+          "line": 292
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/ThinkingGraphStore.js",
+      "name": "收集待删子树编号",
+      "exported": false,
+      "startLine": 95,
+      "endLine": 133,
+      "lineCount": 39,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/ThinkingGraphStore.js",
+          "line": 459
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/ThinkingGraphStore.js",
+      "name": "合并节点基础字段",
+      "exported": false,
+      "startLine": 150,
+      "endLine": 234,
+      "lineCount": 85,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/ThinkingGraphStore.js",
+          "line": 349
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/ThinkingGraphTools.js",
+      "name": "读取可选节点类别",
+      "exported": false,
+      "startLine": 34,
+      "endLine": 38,
+      "lineCount": 5,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/ThinkingGraphTools.js",
+          "line": 172
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/ThinkingGraphTools.js",
+      "name": "读取可选检查用途",
+      "exported": false,
+      "startLine": 46,
+      "endLine": 50,
+      "lineCount": 5,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/ThinkingGraphTools.js",
+          "line": 242
+        }
+      ]
+    },
+    {
+      "file": "plugins/decision/VoiceAsrHelper.js",
+      "name": "获取流式识别器",
+      "exported": false,
+      "startLine": 113,
+      "endLine": 163,
+      "lineCount": 51,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/decision/VoiceAsrHelper.js",
+          "line": 208
+        }
+      ]
+    },
+    {
+      "file": "plugins/model-runner/AgyCliRunner.js",
+      "name": "解析默认Agy路径",
+      "exported": false,
+      "startLine": 19,
+      "endLine": 29,
+      "lineCount": 11,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/model-runner/AgyCliRunner.js",
+          "line": 240
+        }
+      ]
+    },
+    {
+      "file": "plugins/model-runner/AgyCliRunner.js",
+      "name": "构造无代理子进程环境",
+      "exported": false,
+      "startLine": 35,
+      "endLine": 50,
+      "lineCount": 16,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/model-runner/AgyCliRunner.js",
+          "line": 165
+        }
+      ]
+    },
+    {
+      "file": "plugins/model-runner/AgyCliRunner.js",
+      "name": "解析AgyJson输出",
+      "exported": false,
+      "startLine": 103,
+      "endLine": 139,
+      "lineCount": 37,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/model-runner/AgyCliRunner.js",
+          "line": 229
+        }
+      ]
+    },
+    {
+      "file": "plugins/model-runner/Index.js",
+      "name": "解析请求超时毫秒",
+      "exported": false,
+      "startLine": 50,
+      "endLine": 59,
+      "lineCount": 10,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/model-runner/Index.js",
+          "line": 283
+        }
+      ]
+    },
+    {
+      "file": "plugins/model-runner/Index.js",
+      "name": "计算重试等待毫秒",
+      "exported": false,
+      "startLine": 67,
+      "endLine": 82,
+      "lineCount": 16,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/model-runner/Index.js",
+          "line": 325
+        }
+      ]
+    },
+    {
+      "file": "plugins/model-runner/Index.js",
+      "name": "可中止休眠",
+      "exported": false,
+      "startLine": 90,
+      "endLine": 108,
+      "lineCount": 19,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/model-runner/Index.js",
+          "line": 327
+        }
+      ]
+    },
+    {
+      "file": "plugins/model-runner/Index.js",
+      "name": "是否不支持思考档位400报错",
+      "exported": false,
+      "startLine": 226,
+      "endLine": 231,
+      "lineCount": 6,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/model-runner/Index.js",
+          "line": 310
+        }
+      ]
+    },
+    {
+      "file": "plugins/model-runner/Index.js",
+      "name": "解析透传思考强度参数",
+      "exported": false,
+      "startLine": 238,
+      "endLine": 247,
+      "lineCount": 10,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/model-runner/Index.js",
+          "line": 278
+        }
+      ]
+    },
+    {
+      "file": "plugins/model-runner/Index.js",
+      "name": "请求兼容模型接口",
+      "exported": false,
+      "startLine": 259,
+      "endLine": 329,
+      "lineCount": 71,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/model-runner/Index.js",
+          "line": 493
+        }
+      ]
+    },
+    {
+      "file": "plugins/scheduler/SchedulerOps.js",
+      "name": "assertValidWorkspaceId",
+      "exported": false,
+      "startLine": 42,
+      "endLine": 52,
+      "lineCount": 11,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/scheduler/SchedulerOps.js",
+          "line": 61
+        }
+      ]
+    },
+    {
+      "file": "plugins/scheduler/SchedulerOps.js",
+      "name": "resolveFallbackWorkspaceId",
+      "exported": false,
+      "startLine": 73,
+      "endLine": 78,
+      "lineCount": 6,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/scheduler/SchedulerOps.js",
+          "line": 381
+        }
+      ]
+    },
+    {
+      "file": "plugins/scheduler/SchedulerTools.js",
+      "name": "resolveCreateWorkspaceId",
+      "exported": false,
+      "startLine": 24,
+      "endLine": 32,
+      "lineCount": 9,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/scheduler/SchedulerTools.js",
+          "line": 131
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/ChatArchive.js",
+      "name": "resolveArchivePath",
+      "exported": true,
+      "startLine": 36,
+      "endLine": 45,
+      "lineCount": 10,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/ChatArchive.js",
+          "line": 173
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/ChatArchive.js",
+      "name": "buildReadableDocLink",
+      "exported": false,
+      "startLine": 52,
+      "endLine": 62,
+      "lineCount": 11,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/ChatArchive.js",
+          "line": 94
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/ChatArchive.js",
+      "name": "formatArchiveBlock",
+      "exported": true,
+      "startLine": 75,
+      "endLine": 111,
+      "lineCount": 37,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/ChatArchive.js",
+          "line": 183
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/MapQueryHelper.js",
+      "name": "queryMapMessageStats",
+      "exported": false,
+      "startLine": 36,
+      "endLine": 135,
+      "lineCount": 100,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/MapQueryHelper.js",
+          "line": 537
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/MapQueryHelper.js",
+      "name": "readMemoryMapExtras",
+      "exported": false,
+      "startLine": 153,
+      "endLine": 204,
+      "lineCount": 52,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/MapQueryHelper.js",
+          "line": 232
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/MapQueryHelper.js",
+      "name": "mergeStoredAndMemorySessions",
+      "exported": false,
+      "startLine": 222,
+      "endLine": 423,
+      "lineCount": 202,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/MapQueryHelper.js",
+          "line": 529
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/MessageQueryHelper.js",
+      "name": "hasSessionsExtJsonColumn",
+      "exported": false,
+      "startLine": 34,
+      "endLine": 48,
+      "lineCount": 15,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/MessageQueryHelper.js",
+          "line": 307
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/MessageQueryHelper.js",
+      "name": "backfillLegacyWorkspaceIds",
+      "exported": false,
+      "startLine": 54,
+      "endLine": 108,
+      "lineCount": 55,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/MessageQueryHelper.js",
+          "line": 156
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/MessageQueryHelper.js",
+      "name": "resolveBeforeCursor",
+      "exported": false,
+      "startLine": 243,
+      "endLine": 278,
+      "lineCount": 36,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/MessageQueryHelper.js",
+          "line": 293
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/Schema.js",
+      "name": "parseHandledBotIdsJson",
+      "exported": true,
+      "startLine": 183,
+      "endLine": 197,
+      "lineCount": 15,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/Schema.js",
+          "line": 348
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/SessionMapCore.js",
+      "name": "readMemoryStats",
+      "exported": false,
+      "startLine": 79,
+      "endLine": 116,
+      "lineCount": 38,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/SessionMapCore.js",
+          "line": 190
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/SessionMapCore.js",
+      "name": "resolveNodeBotAttribution",
+      "exported": false,
+      "startLine": 127,
+      "endLine": 147,
+      "lineCount": 21,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/SessionMapCore.js",
+          "line": 232
+        }
+      ]
+    },
+    {
+      "file": "plugins/session-store/SessionMapCore.js",
+      "name": "resolveSummaryWorkspaceId",
+      "exported": false,
+      "startLine": 154,
+      "endLine": 165,
+      "lineCount": 12,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/session-store/SessionMapCore.js",
+          "line": 246
+        }
+      ]
+    },
+    {
+      "file": "plugins/workspaces/Index.js",
+      "name": "解析工作区工具标识",
+      "exported": false,
+      "startLine": 25,
+      "endLine": 37,
+      "lineCount": 13,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/workspaces/Index.js",
+          "line": 144
+        }
+      ]
+    },
+    {
+      "file": "plugins/workspaces/WorkspaceFileOps.js",
+      "name": "parseAndValidateSubpath",
+      "exported": false,
+      "startLine": 19,
+      "endLine": 38,
+      "lineCount": 20,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/workspaces/WorkspaceFileOps.js",
+          "line": 78
+        }
+      ]
+    },
+    {
+      "file": "plugins/workspaces/WorkspaceHelpers.js",
+      "name": "resolveWorkspacesRealRoot",
+      "exported": false,
+      "startLine": 57,
+      "endLine": 70,
+      "lineCount": 14,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "plugins/workspaces/WorkspaceHelpers.js",
+          "line": 88
+        }
+      ]
+    },
+    {
+      "file": "Serve.js",
+      "name": "formatServeVersionLine",
+      "exported": true,
+      "startLine": 92,
+      "endLine": 94,
+      "lineCount": 3,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "Serve.js",
+          "line": 157
+        }
+      ]
+    },
+    {
+      "file": "Serve.js",
+      "name": "startServeMain",
+      "exported": false,
+      "startLine": 153,
+      "endLine": 180,
+      "lineCount": 28,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "Serve.js",
+          "line": 195
+        }
+      ]
+    },
+    {
+      "file": "sessions/LoopHelper.js",
+      "name": "解析会话最大步数",
+      "exported": true,
+      "startLine": 21,
+      "endLine": 30,
+      "lineCount": 10,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/LoopHelper.js",
+          "line": 237
+        }
+      ]
+    },
+    {
+      "file": "sessions/LoopHelper.js",
+      "name": "按会话编号升序",
+      "exported": true,
+      "startLine": 40,
+      "endLine": 42,
+      "lineCount": 3,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/LoopHelper.js",
+          "line": 131
+        }
+      ]
+    },
+    {
+      "file": "sessions/LoopHelper.js",
+      "name": "执行工具调用链",
+      "exported": true,
+      "startLine": 173,
+      "endLine": 210,
+      "lineCount": 38,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/LoopHelper.js",
+          "line": 355
+        }
+      ]
+    },
+    {
+      "file": "sessions/SessionTraceSink.js",
+      "name": "extractSessionIdFromArgs",
+      "exported": false,
+      "startLine": 32,
+      "endLine": 48,
+      "lineCount": 17,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/SessionTraceSink.js",
+          "line": 150
+        }
+      ]
+    },
+    {
+      "file": "sessions/StateHelper.js",
+      "name": "resolveBotDisplayName",
+      "exported": false,
+      "startLine": 186,
+      "endLine": 205,
+      "lineCount": 20,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/StateHelper.js",
+          "line": 233
+        }
+      ]
+    },
+    {
+      "file": "sessions/StateHelper.js",
+      "name": "readMemoryTitleState",
+      "exported": false,
+      "startLine": 360,
+      "endLine": 378,
+      "lineCount": 19,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "sessions/StateHelper.js",
+          "line": 489
+        }
+      ]
+    },
+    {
+      "file": "trace/TraceFormat.js",
+      "name": "getDisplayWidth",
+      "exported": false,
+      "startLine": 94,
+      "endLine": 105,
+      "lineCount": 12,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/TraceFormat.js",
+          "line": 113
+        }
+      ]
+    },
+    {
+      "file": "trace/TracePayloadStore.js",
+      "name": "pruneExpiredPayloadDirs",
+      "exported": false,
+      "startLine": 46,
+      "endLine": 62,
+      "lineCount": 17,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/TracePayloadStore.js",
+          "line": 186
+        }
+      ]
+    },
+    {
+      "file": "trace/TracePayloadStore.js",
+      "name": "formatCompactDateStamp",
+      "exported": false,
+      "startLine": 69,
+      "endLine": 76,
+      "lineCount": 8,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/TracePayloadStore.js",
+          "line": 177
+        }
+      ]
+    },
+    {
+      "file": "trace/TraceStepBuilder.js",
+      "name": "parsePayloadRefFromLine",
+      "exported": false,
+      "startLine": 20,
+      "endLine": 30,
+      "lineCount": 11,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/TraceStepBuilder.js",
+          "line": 337
+        }
+      ]
+    },
+    {
+      "file": "trace/TraceStepBuilder.js",
+      "name": "buildStateChangeTemplate",
+      "exported": false,
+      "startLine": 118,
+      "endLine": 133,
+      "lineCount": 16,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/TraceStepBuilder.js",
+          "line": 240
+        }
+      ]
+    },
+    {
+      "file": "trace/TraceStepBuilder.js",
+      "name": "buildMessageTemplate",
+      "exported": false,
+      "startLine": 140,
+      "endLine": 156,
+      "lineCount": 17,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/TraceStepBuilder.js",
+          "line": 243
+        }
+      ]
+    },
+    {
+      "file": "trace/TraceStepBuilder.js",
+      "name": "buildToolExecTemplate",
+      "exported": false,
+      "startLine": 163,
+      "endLine": 194,
+      "lineCount": 32,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/TraceStepBuilder.js",
+          "line": 262
+        }
+      ]
+    },
+    {
+      "file": "trace/TraceStepBuilder.js",
+      "name": "buildPromptInjectTemplate",
+      "exported": false,
+      "startLine": 201,
+      "endLine": 231,
+      "lineCount": 31,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/TraceStepBuilder.js",
+          "line": 270
+        }
+      ]
+    },
+    {
+      "file": "trace/TraceStepBuilder.js",
+      "name": "resolveStepTemplate",
+      "exported": false,
+      "startLine": 238,
+      "endLine": 279,
+      "lineCount": 42,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/TraceStepBuilder.js",
+          "line": 338
+        }
+      ]
+    },
+    {
+      "file": "trace/TraceStepBuilder.js",
+      "name": "resolveStepTarget",
+      "exported": false,
+      "startLine": 286,
+      "endLine": 294,
+      "lineCount": 9,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/TraceStepBuilder.js",
+          "line": 332
+        }
+      ]
+    },
+    {
+      "file": "trace/TraceSummary.js",
+      "name": "readSafeRowId",
+      "exported": false,
+      "startLine": 54,
+      "endLine": 61,
+      "lineCount": 8,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/TraceSummary.js",
+          "line": 81
+        }
+      ]
+    },
+    {
+      "file": "trace/TraceSummary.js",
+      "name": "summarizeArrayValue",
+      "exported": false,
+      "startLine": 96,
+      "endLine": 122,
+      "lineCount": 27,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/TraceSummary.js",
+          "line": 135
+        }
+      ]
+    },
+    {
+      "file": "trace/TraceSummary.js",
+      "name": "summarizeModelAndToolPayload",
+      "exported": false,
+      "startLine": 174,
+      "endLine": 200,
+      "lineCount": 27,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "trace/TraceSummary.js",
+          "line": 250
+        }
+      ]
+    },
+    {
+      "file": "utils/BotConfigWriter.js",
+      "name": "validateWebhooksList",
+      "exported": false,
+      "startLine": 38,
+      "endLine": 105,
+      "lineCount": 68,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "utils/BotConfigWriter.js",
+          "line": 215
+        }
+      ]
+    },
+    {
+      "file": "utils/ConfigParser.js",
+      "name": "parseProviders",
+      "exported": true,
+      "startLine": 27,
+      "endLine": 70,
+      "lineCount": 44,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "utils/ConfigParser.js",
+          "line": 217
+        }
+      ]
+    },
+    {
+      "file": "utils/ConfigParser.js",
+      "name": "parseBotWebhooks",
+      "exported": false,
+      "startLine": 77,
+      "endLine": 102,
+      "lineCount": 26,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "utils/ConfigParser.js",
+          "line": 150
+        }
+      ]
+    },
+    {
+      "file": "utils/ConfigParser.js",
+      "name": "parseBots",
+      "exported": true,
+      "startLine": 110,
+      "endLine": 163,
+      "lineCount": 54,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "utils/ConfigParser.js",
+          "line": 218
+        }
+      ]
+    },
+    {
+      "file": "utils/ConfigParser.js",
+      "name": "parseChannels",
+      "exported": true,
+      "startLine": 171,
+      "endLine": 184,
+      "lineCount": 14,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "utils/ConfigParser.js",
+          "line": 219
+        }
+      ]
+    },
+    {
+      "file": "utils/ConfigParser.js",
+      "name": "parseDevConfig",
+      "exported": true,
+      "startLine": 192,
+      "endLine": 204,
+      "lineCount": 13,
+      "callerCount": 1,
+      "callers": [
+        {
+          "file": "utils/ConfigParser.js",
+          "line": 220
+        }
+      ]
+    }
+  ]
+}

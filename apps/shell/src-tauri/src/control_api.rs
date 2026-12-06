@@ -1007,7 +1007,7 @@ pub fn try_start_control_api(
     })
 }
 
-fn append_control_log(log_path: &Path, line: &str) {
+pub fn append_control_log(log_path: &Path, line: &str) {
     if let Some(parent) = log_path.parent() {
         let _ = fs::create_dir_all(parent);
     }

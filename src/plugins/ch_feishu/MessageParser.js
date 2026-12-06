@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * 飞书入站事件与全类型消息正文解析模块（归属 ch_feishu 插件目录）：
+ * 飞书入站事件与全类型消息正文解析工具（归属 ch_feishu 插件目录）：
  * 支持 text / post / image / file / audio / media / sticker / merge_forward 解析，
  * 过滤机器人自回环、群聊未 @ 机器人消息与 @ 占位符，执行 fail-closed 白名单并按聊型隔离 scopeKey。
  */
@@ -25,13 +25,6 @@ const SELF_CLOSING_AT_TAG_RE = /<at\b[^>]*\/>/giu;
  *   readonly mediaRefs: readonly FeishuMediaDescriptor[],
  * }} ParsedFeishuInbound
  */
-
-/** 读取非空裁剪字符串。 @param {{ readonly value: unknown }} input @returns {string} */
-function readCleanText(input) {
-  if (typeof input.value === 'string') return input.value.trim();
-
-  return '';
-}
 
 /**
  * 定位 post 富文本对象内部的多语言正文容器。
@@ -66,12 +59,15 @@ function stripAllMentions(input) {
   if (Array.isArray(input.mentions) && input.mentions.length > 0) {
     const sorted = input.mentions
       .filter((item) => recordUtils.isPlainObject(item))
-      .sort((l, r) => readCleanText({ value: r.key }).length - readCleanText({ value: l.key }).length);
+      .sort(
+        (l, r) => recordUtils.readNonEmptyText({ value: r.key }).length
+          - recordUtils.readNonEmptyText({ value: l.key }).length,
+      );
     for (const m of sorted) {
-      const key = readCleanText({ value: m.key });
+      const key = recordUtils.readNonEmptyText({ value: m.key });
       if (key.length === 0) continue;
-      const name = readCleanText({ value: m.name });
-      const openId = readCleanText({ value: recordUtils.toPlainObject(m.id).open_id });
+      const name = recordUtils.readNonEmptyText({ value: m.name });
+      const openId = recordUtils.readNonEmptyText({ value: recordUtils.toPlainObject(m.id).open_id });
       const hitsBot = (input.botOpenId.length > 0 && openId === input.botOpenId)
         || (input.botName.length > 0 && name.toLowerCase() === input.botName.toLowerCase());
       if (hitsBot) {
@@ -103,19 +99,31 @@ function stripAllMentions(input) {
  */
 function extractPostBody(input) {
   const bodyObj = locatePostBody({ record: input.record });
-  const mediaRefs = /** @type {FeishuMediaDescriptor[]} */ ([]);
-  const lines = /** @type {string[]} */ ([]);
-  const title = readCleanText({ value: bodyObj.title });
+  /**
+   * 富文本中解析提取到的飞书媒体引用描述符数组。
+   * @type {FeishuMediaDescriptor[]}
+   */
+  const mediaRefs = [];
+  /**
+   * 逐段解析并拼装后的纯文本行数组。
+   * @type {string[]}
+   */
+  const lines = [];
+  const title = recordUtils.readNonEmptyText({ value: bodyObj.title });
   if (title.length > 0) lines.push(title);
   if (Array.isArray(bodyObj.content)) {
     for (const para of bodyObj.content) {
       if (!Array.isArray(para)) continue;
-      const chunks = /** @type {string[]} */ ([]);
+      /**
+       * 单段落内按行内元素顺序累加的文本片段列表。
+       * @type {string[]}
+       */
+      const chunks = [];
       for (const el of para) {
         if (!recordUtils.isPlainObject(el)) continue;
-        const tag = readCleanText({ value: el.tag });
-        if (tag === 'img' || (tag === 'media' && readCleanText({ value: el.file_key }).length === 0)) {
-          const imgKey = readCleanText({ value: el.image_key });
+        const tag = recordUtils.readNonEmptyText({ value: el.tag });
+        if (tag === 'img' || (tag === 'media' && recordUtils.readNonEmptyText({ value: el.file_key }).length === 0)) {
+          const imgKey = recordUtils.readNonEmptyText({ value: el.image_key });
           if (imgKey.length > 0 && mediaRefs.length < MAX_POST_MEDIA_REFS) {
             mediaRefs.push({ kind: 'image', fileKey: imgKey, resourceType: 'image', fileName: '', token: '[图片]' });
           }
@@ -123,8 +131,8 @@ function extractPostBody(input) {
           continue;
         }
         if (tag === 'media') {
-          const fKey = readCleanText({ value: el.file_key });
-          const fName = readCleanText({ value: el.file_name });
+          const fKey = recordUtils.readNonEmptyText({ value: el.file_key });
+          const fName = recordUtils.readNonEmptyText({ value: el.file_name });
           if (mediaRefs.length < MAX_POST_MEDIA_REFS) {
             mediaRefs.push({ kind: 'media', fileKey: fKey, resourceType: 'file', fileName: fName, token: '[视频]' });
           }
@@ -132,14 +140,15 @@ function extractPostBody(input) {
           continue;
         }
         if (tag === 'at') {
-          const uid = readCleanText({ value: el.user_id });
-          const uname = readCleanText({ value: el.user_name });
+          const uid = recordUtils.readNonEmptyText({ value: el.user_id });
+          const uname = recordUtils.readNonEmptyText({ value: el.user_name });
           if (input.botOpenId.length > 0 && uid === input.botOpenId) continue;
           if (input.botName.length > 0 && uname.toLowerCase() === input.botName.toLowerCase()) continue;
           if (uname.length > 0) chunks.push(`@${uname.replace(/^@+/u, '')}`);
           continue;
         }
-        const piece = readCleanText({ value: el.text }) || readCleanText({ value: el.href });
+        const piece = recordUtils.readNonEmptyText({ value: el.text })
+          || recordUtils.readNonEmptyText({ value: el.href });
         if (piece.length > 0) chunks.push(piece);
       }
       if (chunks.join('').trim().length > 0) lines.push(chunks.join('').trim());
@@ -148,13 +157,16 @@ function extractPostBody(input) {
   if (Array.isArray(bodyObj.files)) {
     for (const rawFile of bodyObj.files) {
       if (!recordUtils.isPlainObject(rawFile) || rawFile.is_folder === true) continue;
-      const fileKey = readCleanText({ value: rawFile.file_key });
+      const fileKey = recordUtils.readNonEmptyText({ value: rawFile.file_key });
       if (fileKey.length === 0) continue;
-      const fileName = readCleanText({ value: rawFile.file_name });
+      const fileName = recordUtils.readNonEmptyText({ value: rawFile.file_name });
       if (mediaRefs.length < MAX_POST_MEDIA_REFS) {
         mediaRefs.push({ kind: 'file', fileKey, resourceType: 'file', fileName, token: '[文件]' });
       }
-      if (fileName.length > 0) { lines.push(`[文件] ${fileName}`); continue; }
+      if (fileName.length > 0) {
+        lines.push(`[文件] ${fileName}`);
+        continue;
+      }
       lines.push('[文件]');
     }
   }
@@ -173,13 +185,16 @@ function hasBotMention(input) {
   if (Array.isArray(input.msgObj.mentions)) {
     for (const item of input.msgObj.mentions) {
       if (!recordUtils.isPlainObject(item)) continue;
-      const openId = readCleanText({ value: recordUtils.toPlainObject(item.id).open_id });
+      const openId = recordUtils.readNonEmptyText({ value: recordUtils.toPlainObject(item.id).open_id });
       if (openId === input.botOpenId) return true;
     }
   }
   if (input.content.length === 0) return false;
 
-  /** @type {unknown} */
+  /**
+   * 尝试反序列化后的消息 JSON 内容对象。
+   * @type {unknown}
+   */
   let parsedJson;
   let rawText = input.content;
   try {
@@ -194,7 +209,7 @@ function hasBotMention(input) {
   }
   const rec = recordUtils.toPlainObject(parsedJson);
   if (input.messageType === 'text') {
-    rawText = readCleanText({ value: rec.text });
+    rawText = recordUtils.readNonEmptyText({ value: rec.text });
     for (const match of rawText.matchAll(AT_TAG_RE)) {
       if (String(match[1]).trim() === input.botOpenId) return true;
     }
@@ -208,7 +223,10 @@ function hasBotMention(input) {
       if (!Array.isArray(para)) continue;
       for (const el of para) {
         if (!recordUtils.isPlainObject(el)) continue;
-        if (readCleanText({ value: el.tag }) === 'at' && readCleanText({ value: el.user_id }) === input.botOpenId) {
+        if (
+          recordUtils.readNonEmptyText({ value: el.tag }) === 'at'
+          && recordUtils.readNonEmptyText({ value: el.user_id }) === input.botOpenId
+        ) {
           return true;
         }
       }
@@ -219,38 +237,50 @@ function hasBotMention(input) {
 
 /**
  * 解析消息内容 JSON（text / post / image / file / audio / media / sticker / merge_forward）。
+ * 调用方：由本文件 parseInboundEvent、ch_feishu/Media.js（fetchQuotedParentSummary）与离线探针调用。
  * @param {{
  *   readonly messageType: string, readonly content: string,
  *   readonly mentions?: unknown, readonly botOpenId?: string, readonly botName?: string,
- * }} input 参数。
+ * }} input 消息类型、原始内容 JSON 与提及列表参数。
  * @returns {{ readonly text: string, readonly mediaRefs: readonly FeishuMediaDescriptor[] }} 解析文本与附件描述。
  */
 export function parseMessageContent(input) {
   const msgType = input.messageType.trim().toLowerCase();
-  const botOpenId = readCleanText({ value: input.botOpenId });
-  const botName = readCleanText({ value: input.botName });
+  const botOpenId = recordUtils.readNonEmptyText({ value: input.botOpenId });
+  const botName = recordUtils.readNonEmptyText({ value: input.botName });
   if (msgType === 'merge_forward') return { text: '[合并转发消息]', mediaRefs: [] };
   if (msgType === 'sticker') return { text: '[表情包]', mediaRefs: [] };
   if (input.content.trim().length === 0) return { text: '', mediaRefs: [] };
-  /** @type {unknown} */
+
+  /**
+   * 尝试反序列化后的消息体 JSON 对象。
+   * @type {unknown}
+   */
   let parsedJson;
-  try { parsedJson = JSON.parse(input.content); } catch {
+  try {
+    parsedJson = JSON.parse(input.content);
+  } catch {
     if (msgType !== 'text') return { text: '', mediaRefs: [] };
+
     const rawClean = stripAllMentions({ text: input.content, mentions: input.mentions, botOpenId, botName });
     return { text: rawClean.replace(/[ \t]+\n/gu, '\n').trim(), mediaRefs: [] };
   }
   const rec = recordUtils.toPlainObject(parsedJson);
   if (msgType === 'image') {
-    const imgKey = readCleanText({ value: rec.image_key });
-    const refs = /** @type {FeishuMediaDescriptor[]} */ ([]);
+    const imgKey = recordUtils.readNonEmptyText({ value: rec.image_key });
+    /**
+     * 提取出的图片媒体引用描述列表。
+     * @type {FeishuMediaDescriptor[]}
+     */
+    const refs = [];
     if (imgKey.length > 0) {
       refs.push({ kind: 'image', fileKey: imgKey, resourceType: 'image', fileName: '', token: '[图片]' });
     }
     return { text: '[图片]', mediaRefs: refs };
   }
   if (msgType === 'file' || msgType === 'audio' || msgType === 'media') {
-    const fileKey = readCleanText({ value: rec.file_key });
-    const fileName = readCleanText({ value: rec.file_name });
+    const fileKey = recordUtils.readNonEmptyText({ value: rec.file_key });
+    const fileName = recordUtils.readNonEmptyText({ value: rec.file_name });
     let durationMs;
     if (typeof rec.duration === 'number' && Number.isFinite(rec.duration) && rec.duration > 0) {
       durationMs = Math.floor(rec.duration);
@@ -258,14 +288,22 @@ export function parseMessageContent(input) {
     let token = '[视频]';
     if (msgType === 'file') token = '[文件]';
     if (msgType === 'audio') token = '[语音]';
-    const refs = /** @type {FeishuMediaDescriptor[]} */ ([]);
+    /**
+     * 提取出的文件或音视频媒体引用描述列表。
+     * @type {FeishuMediaDescriptor[]}
+     */
+    const refs = [];
     if (fileKey.length > 0) refs.push({ kind: msgType, fileKey, resourceType: 'file', fileName, durationMs, token });
     if (msgType === 'file' && fileName.length > 0) return { text: `[文件] ${fileName}`, mediaRefs: refs };
     return { text: token, mediaRefs: refs };
   }
   let bodyText = '';
-  let mediaRefs = /** @type {readonly FeishuMediaDescriptor[]} */ ([]);
-  if (msgType === 'text') bodyText = readCleanText({ value: rec.text });
+  /**
+   * 富文本 post 段落提取出的媒体引用描述列表。
+   * @type {readonly FeishuMediaDescriptor[]}
+   */
+  let mediaRefs = [];
+  if (msgType === 'text') bodyText = recordUtils.readNonEmptyText({ value: rec.text });
   if (msgType === 'post') {
     const postRes = extractPostBody({ record: rec, botOpenId, botName });
     bodyText = postRes.text;
@@ -277,28 +315,34 @@ export function parseMessageContent(input) {
 
 /**
  * 解析 im.message.receive_v1 入站事件：校验自回环、群聊 @ 机器人与白名单并严格隔离群聊 scopeKey。
+ * 调用方：由 ch_feishu/Index.js（handleInboundEvent）与离线安全探针调用。
  * @param {{
  *   readonly event: unknown, readonly appConfig: import('./Config.js').FeishuAppConfig,
  *   readonly ownerOpenIds: readonly string[], readonly botOpenId?: string, readonly botName?: string,
- * }} input 参数。
+ * }} input 原始飞书事件、应用配置与白名单参数。
  * @returns {ParsedFeishuInbound} 完整解析与鉴权结果。
  */
 export function parseInboundEvent(input) {
   const eventObj = recordUtils.toPlainObject(input.event);
   const senderObj = recordUtils.toPlainObject(eventObj.sender);
   const msgObj = recordUtils.toPlainObject(eventObj.message);
-  const messageId = readCleanText({ value: msgObj.message_id });
-  const chatId = readCleanText({ value: msgObj.chat_id });
-  const chatType = readCleanText({ value: msgObj.chat_type }).toLowerCase();
-  const senderType = readCleanText({ value: senderObj.sender_type }).toLowerCase();
-  const senderOpenId = readCleanText({ value: recordUtils.toPlainObject(senderObj.sender_id).open_id });
-  const messageType = readCleanText({ value: msgObj.message_type }).toLowerCase();
-  const parentId = readCleanText({ value: msgObj.parent_id });
-  const botOpenId = readCleanText({ value: input.botOpenId });
-  const contentStr = readCleanText({ value: msgObj.content });
+  const messageId = recordUtils.readNonEmptyText({ value: msgObj.message_id });
+  const chatId = recordUtils.readNonEmptyText({ value: msgObj.chat_id });
+  const chatType = recordUtils.readNonEmptyText({ value: msgObj.chat_type }).toLowerCase();
+  const senderType = recordUtils.readNonEmptyText({ value: senderObj.sender_type }).toLowerCase();
+  const senderOpenId = recordUtils.readNonEmptyText({ value: recordUtils.toPlainObject(senderObj.sender_id).open_id });
+  const messageType = recordUtils.readNonEmptyText({ value: msgObj.message_type }).toLowerCase();
+  const parentId = recordUtils.readNonEmptyText({ value: msgObj.parent_id });
+  const botOpenId = recordUtils.readNonEmptyText({ value: input.botOpenId });
+  const contentStr = recordUtils.readNonEmptyText({ value: msgObj.content });
+  /**
+   * 兜底拒绝返回值中空媒体列表占位。
+   * @type {readonly FeishuMediaDescriptor[]}
+   */
+  const emptyMediaRefs = [];
   const base = {
     accepted: false, messageId, chatId, chatType, senderOpenId, messageType, parentId, isOwner: false,
-    scopeKey: '', mergeKey: '', text: '', mediaRefs: /** @type {readonly FeishuMediaDescriptor[]} */ ([]),
+    scopeKey: '', mergeKey: '', text: '', mediaRefs: emptyMediaRefs,
   };
   if (messageId.length === 0 || chatId.length === 0) return { ...base, reason: 'invalid_event' };
   if (senderType === 'app' || senderType === 'bot') return { ...base, reason: 'self_or_bot' };
@@ -318,7 +362,7 @@ export function parseInboundEvent(input) {
   if (chatType === 'p2p' && isOwner) scopeKey = '';
   const parsedBody = parseMessageContent({
     messageType, content: contentStr, mentions: msgObj.mentions,
-    botOpenId, botName: readCleanText({ value: input.botName }),
+    botOpenId, botName: recordUtils.readNonEmptyText({ value: input.botName }),
   });
   return {
     accepted: true, reason: 'ok', messageId, chatId, chatType, senderOpenId, messageType, parentId, isOwner,

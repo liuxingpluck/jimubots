@@ -3,6 +3,7 @@
  * 积木 AI 会话操控内置工具（归属 bots 插件目录）：
  * listRunningSessions 列出同机器人运行中会话；stopSession 停止前序会话；append_to_session 追加消息并按需唤醒。
  */
+import * as recordUtils from '../../utils/RecordUtils.js';
 import * as harnessPrompt from './HarnessPrompt.js';
 
 /** 两个会话操控工具开放的会话类型。 */
@@ -15,57 +16,34 @@ const FRONT_ONLY_SESSION_KINDS = ['front'];
 const DEFAULT_STOP_REASON = '已被同机器人的新会话停止';
 
 /**
- * 读取会话字符串型扩展字段（空值或非字符串返回空串）。
- * @param {{ readonly session: import('../../Types.ts').SessionInstance, readonly key: string }} input 会话与键名。
- * @returns {string} 去除首尾空白后的字符串。
- */
-function 读取扩展文本(input) {
-  const raw = input.session.读取扩展数据(input.key);
-  if (typeof raw === 'string') return raw.trim();
-
-  return '';
-}
-
-/**
- * 读取会话生效工作区编号（优先 workspaceId，其次 workspace，缺省返回空串）。
- * 建议英文：readSessionWorkspaceId
- * @param {import('../../Types.ts').SessionInstance} session 目标会话实例。
- * @returns {string} 工作区编号或空串。
- */
-function 读取会话工作区标识(session) {
-  const wsId = 读取扩展文本({ session, key: 'workspaceId' });
-  if (wsId.length > 0) return wsId;
-
-  return 读取扩展文本({ session, key: 'workspace' });
-}
-
-/**
  * 查询同机器人同工作区下除当前会话外仍在运行的会话。
+ * 调用方：由本文件 执行列出运行中会话、执行停止会话 与 bots/Index.js 的 injectBotPrompt 调用。
  * 建议英文：queryRunningSessions
  * @param {{
  *   readonly bus: import('../../Bus.ts').Bus,
- *   readonly session: import('../../Types.ts').SessionInstance,
+ *   readonly session: import('../../types/Types.ts').SessionInstance,
  * }} input 总线与当前会话。
- * @returns {import('../../Types.ts').SessionInstance[]} 同机器人的其他运行中会话。
+ * @returns {import('../../types/Types.ts').SessionInstance[]} 同机器人的其他运行中会话。
  */
 export function 查询同机器人运行中会话(input) {
   const botId = harnessPrompt.读取机器人编号({ session: input.session });       // 当前会话所属机器人 ID
-  const currentWsId = 读取会话工作区标识(input.session);                         // 当前会话所属工作区 ID
-  const running = input.bus.callFn({
+  const currentWsId = input.session.getWorkspaceId();                           // 当前会话所属工作区 ID
+  const running = input.bus.CallFn({
     from: 'bots',
     plugin: 'sessions',
     fn: 'listRunning',
     args: [{ botId, excludeId: input.session.row.id, workspaceId: currentWsId }],
     reason: '查询同机器人且同工作区下除当前会话外仍在运行的会话',
   });
-  return running.filter((item) => 读取会话工作区标识(item) === currentWsId);
+  return running.filter((item) => item.getWorkspaceId() === currentWsId);
 }
 
 /**
  * 构造列出运行中会话工具定义。
+ * 调用方：由 src/plugins/bots/Index.js 的 Bots.constructor 登记到 tools 骨架时调用。
  * 建议英文：buildListRunningTool
  * @param {{ readonly bus: import('../../Bus.ts').Bus }} deps 总线依赖。
- * @returns {import('../../Types.ts').ToolSpec} listRunningSessions 工具定义。
+ * @returns {import('../../types/Types.ts').ToolSpec} listRunningSessions 工具定义。
  */
 export function 构造列出运行中会话工具(deps) {
   return {
@@ -82,7 +60,10 @@ export function 构造列出运行中会话工具(deps) {
 /**
  * 执行列出运行中会话：没有其他运行中会话时返回明确文本。
  * 建议英文：runListRunning
- * @param {{ readonly bus: import('../../Bus.ts').Bus, readonly input: import('../../Types.ts').ToolRunInput }} params
+ * @param {{
+ *   readonly bus: import('../../Bus.ts').Bus,
+ *   readonly input: import('../../types/Types.ts').ToolRunInput,
+ * }} params 总线与工具调用入参。
  * @returns {string} 运行中会话摘要文本。
  */
 function 执行列出运行中会话(params) {
@@ -95,9 +76,10 @@ function 执行列出运行中会话(params) {
 
 /**
  * 构造停止会话工具定义。
+ * 调用方：由 src/plugins/bots/Index.js 的 Bots.constructor 登记到 tools 骨架时调用。
  * 建议英文：buildStopSessionTool
  * @param {{ readonly bus: import('../../Bus.ts').Bus }} deps 总线依赖。
- * @returns {import('../../Types.ts').ToolSpec} stopSession 工具定义。
+ * @returns {import('../../types/Types.ts').ToolSpec} stopSession 工具定义。
  */
 export function 构造停止会话工具(deps) {
   return {
@@ -122,11 +104,17 @@ export function 构造停止会话工具(deps) {
 /**
  * 执行停止会话：只在同机器人运行中会话里查目标，禁止停止自身与父会话。
  * 建议英文：runStopSession
- * @param {{ readonly bus: import('../../Bus.ts').Bus, readonly input: import('../../Types.ts').ToolRunInput }} params
+ * @param {{
+ *   readonly bus: import('../../Bus.ts').Bus,
+ *   readonly input: import('../../types/Types.ts').ToolRunInput,
+ * }} params 总线与工具调用入参。
  * @returns {string} 停止结果说明。
  */
 function 执行停止会话(params) {
-  // ==================== 1. 校验目标编号并禁止自杀或子杀父 ====================
+
+  //==========================================================
+  //  1. 校验目标编号并禁止自杀或子杀父
+  //==========================================================
   const current = params.input.session;                                         // 当前发起调用的会话实例
   const args = params.input.args;                                               // 工具调用结构化参数
   let targetId = '';                                                            // 待停止目标会话 ID
@@ -134,10 +122,12 @@ function 执行停止会话(params) {
   if (targetId.length === 0) throw new Error('sessionId 不能为空');
   if (targetId === current.row.id) throw new Error('不能停止当前会话自身');
 
-  const parentId = 读取扩展文本({ session: current, key: 'forkFromSessionId' });  // 派生当前会话的父会话 ID
+  const parentId = recordUtils.readNonEmptyText({ value: current.读取扩展数据('forkFromSessionId') });
   if (parentId.length > 0 && targetId === parentId) throw new Error('不能停止派生当前会话的父会话');
 
-  // ==================== 2. 定位同机器人运行中目标会话并停跑 ====================
+  //==========================================================
+  //  2. 定位同机器人运行中目标会话并停跑
+  //==========================================================
   const others = 查询同机器人运行中会话({ bus: params.bus, session: current });
   const target = others.find((item) => item.row.id === targetId);               // 命中的运行中目标会话
   if (target === undefined) return `未停止：同机器人下没有运行中的会话 ${targetId}（可能已结束或不存在）`;
@@ -151,9 +141,10 @@ function 执行停止会话(params) {
 
 /**
  * 构造追加消息到指定会话工具定义（仅对 front 会话开放）。
+ * 调用方：由 src/plugins/bots/Index.js 的 Bots.constructor 登记到 tools 骨架时调用。
  * 建议英文：buildAppendToSessionTool
  * @param {{ readonly bus: import('../../Bus.ts').Bus }} deps 总线依赖。
- * @returns {import('../../Types.ts').ToolSpec} append_to_session 工具定义。
+ * @returns {import('../../types/Types.ts').ToolSpec} append_to_session 工具定义。
  */
 export function 构造追加到会话工具(deps) {
   return {
@@ -178,11 +169,17 @@ export function 构造追加到会话工具(deps) {
 /**
  * 执行追加到会话：校验 front 会话、同机器人同工作区并拒绝自身/archived，按需异步唤醒目标 run()。
  * 建议英文：runAppendToSession
- * @param {{ readonly bus: import('../../Bus.ts').Bus, readonly input: import('../../Types.ts').ToolRunInput }} params
+ * @param {{
+ *   readonly bus: import('../../Bus.ts').Bus,
+ *   readonly input: import('../../types/Types.ts').ToolRunInput,
+ * }} params 总线与工具调用入参。
  * @returns {string} 结构化 JSON 执行回执。
  */
 function 执行追加到会话(params) {
-  // ==================== 1. 校验调用方权限与入参合法性 ====================
+
+  //==========================================================
+  //  1. 校验调用方权限与入参合法性
+  //==========================================================
   const current = params.input.session;                                         // 发起追加的当前前台会话
   if (current.row.kind !== 'front') throw new Error('仅前台会话可调用 append_to_session');
   const args = params.input.args;                                               // 工具调用结构化参数
@@ -193,20 +190,24 @@ function 执行追加到会话(params) {
   const rawContent = args.content;                                              // 待追加消息正文
   if (typeof rawContent !== 'string' || rawContent.trim().length === 0) throw new Error('content 不能为空');
 
-  // ==================== 2. 查找目标会话并核验同机器人与同工作区归属 ====================
-  const target = params.bus.callFn({
+  //==========================================================
+  //  2. 查找目标会话并核验同机器人与同工作区归属
+  //==========================================================
+  const target = params.bus.CallFn({
     from: 'bots', plugin: 'sessions', fn: 'get', args: [targetId], reason: '查找同机器人同工作区目标会话以追加消息',
   });
   if (target === undefined) throw new Error(`未找到目标会话：${targetId}`);
   const currentBotId = harnessPrompt.读取机器人编号({ session: current });
   const targetBotId = harnessPrompt.读取机器人编号({ session: target });
   if (targetBotId !== currentBotId) throw new Error(`禁止跨机器人向会话 ${targetId} 追加消息`);
-  if (读取会话工作区标识(current) !== 读取会话工作区标识(target)) {
+  if (current.getWorkspaceId() !== target.getWorkspaceId()) {
     throw new Error(`工作区越权：禁止跨工作区向会话 ${targetId} 追加消息`);
   }
   if (target.row.state === 'archived') throw new Error(`目标会话 ${targetId} 已归档，禁止追加消息`);
 
-  // ==================== 3. 消息入队并按需异步唤醒主循环 ====================
+  //==========================================================
+  //  3. 消息入队并按需异步唤醒主循环
+  //==========================================================
   const wasRunning = target.row.state === 'running';                            // 追加前目标会话是否已在运行
   target.appendMessage({ content: rawContent });
   const queuedCount = target.appendMessages.length;                             // 当前待搬运消息队列长度

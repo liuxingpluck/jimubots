@@ -1703,7 +1703,7 @@ dependencies = [
 
 [[package]]
 name = "jimubots-shell"
-version = "0.8.1"
+version = "0.8.102"
 dependencies = [
  "serde",
  "serde_json",

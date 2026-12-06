@@ -1,0 +1,375 @@
+/**
+ * 积木 AI 独立手机端共用消息气泡、助手通透卡、模型徽章、32px 运行胶囊与折叠工具执行卡样式。
+ */
+@use './tokens.scss' as tokens;
+
+@keyframes jbJumpPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(76, 141, 255, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(76, 141, 255, 0.32);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(76, 141, 255, 0);
+  }
+}
+
+.jb-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 12px;
+
+  &--user {
+    align-items: flex-end;
+  }
+
+  &--assistant {
+    align-items: stretch;
+  }
+
+  &[data-jump-highlighted='true'] {
+    .jb-user-bubble,
+    .jb-assistant-card {
+      border-color: var(--jb-accent-bright);
+      animation: jbJumpPulse 1.6s ease-out;
+    }
+  }
+
+  &__foot {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 7px;
+    padding: 0 2px;
+    font-size: 11px;
+    color: var(--jb-text-muted);
+  }
+
+  &__foot-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-height: 26px;
+    padding: 1px 7px;
+    border-radius: 6px;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-bg-surface);
+    color: var(--jb-text-secondary);
+    font-size: 11px;
+    cursor: pointer;
+
+    &:active {
+      background: var(--jb-bg-surface-hover);
+    }
+
+    &--jump {
+      border-color: var(--jb-cyan-border);
+      background: var(--jb-cyan-soft);
+      color: var(--jb-cyan);
+    }
+
+    &--trace {
+      border-color: var(--jb-accent-border);
+      color: var(--jb-accent-bright);
+    }
+
+    &--icon {
+      width: 28px;
+      padding: 0;
+      justify-content: center;
+    }
+  }
+}
+
+[data-theme='light'] .jb-turn__foot-btn--trace {
+  color: var(--jb-accent);
+}
+
+.jb-user-bubble {
+  max-width: 88%;
+  padding: 9px 12px;
+  border-radius: 14px 14px 4px 14px;
+  border: 1px solid var(--jb-border-user-bubble);
+  background: var(--jb-bg-user-bubble);
+  color: var(--jb-text-user-bubble);
+  user-select: text;
+
+  .jb-markdown {
+    color: var(--jb-text-user-bubble);
+  }
+}
+
+.jb-assistant-card {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--jb-border);
+  background: var(--jb-bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  user-select: text;
+
+  &__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  &__who {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--jb-text-primary);
+  }
+
+  &__meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--jb-text-muted);
+    flex: 0 0 auto;
+  }
+}
+
+.jb-model-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 160px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--jb-accent-border);
+  background: var(--jb-accent-soft);
+  color: var(--jb-accent-bright);
+  font-family: tokens.$jb-mono-font;
+  font-size: 10.5px;
+  font-weight: 600;
+
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+[data-theme='light'] .jb-model-badge {
+  color: var(--jb-accent);
+}
+
+/* 严格 32px 迷你运行转圈胶囊 */
+.jb-running-turn-wrap {
+  align-items: flex-start;
+}
+
+.jb-running-turn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  max-width: 100%;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--jb-accent-border);
+  background: var(--jb-bg-surface);
+  color: var(--jb-text-primary);
+
+  &__spin {
+    display: inline-flex;
+    align-items: center;
+    line-height: 1;
+  }
+
+  &__model {
+    max-width: 190px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: tokens.$jb-mono-font;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+
+  &__actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 2px;
+  }
+
+  &__icon-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-bg-elevated);
+    color: var(--jb-text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11.5px;
+    cursor: pointer;
+
+    &--stop {
+      border-color: var(--jb-err-border);
+      background: var(--jb-err-soft);
+    }
+  }
+
+  &__stop-sq {
+    width: 8px;
+    height: 8px;
+    border-radius: 1.5px;
+    background: var(--jb-err);
+  }
+}
+
+/* 配对折叠工具调用卡片（用于工作区多轮对话详情） */
+.jb-traces-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.jb-tool-exec {
+  border-radius: 9px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-elevated);
+  overflow: hidden;
+
+  &--error {
+    border-color: var(--jb-err-border);
+  }
+
+  &--compact .jb-tool-exec__head {
+    min-height: 34px;
+    padding: 5px 8px;
+  }
+
+  &__head {
+    width: 100%;
+    min-height: 36px;
+    padding: 6px 9px;
+    border: none;
+    background: transparent;
+    color: var(--jb-text-primary);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  &__caret {
+    font-size: 10px;
+    color: var(--jb-text-muted);
+    flex: 0 0 auto;
+  }
+
+  &__icon {
+    color: var(--jb-cyan);
+    font-size: 12px;
+    flex: 0 0 auto;
+  }
+
+  &__name {
+    font-family: tokens.$jb-mono-font;
+    font-size: 12px;
+    font-weight: 650;
+    flex: 0 0 auto;
+  }
+
+  &__status {
+    margin-inline-end: 0 !important;
+    font-size: 10.5px !important;
+    line-height: 16px !important;
+    padding-inline: 5px !important;
+    flex: 0 0 auto;
+  }
+
+  &__args-preview {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: tokens.$jb-mono-font;
+    font-size: 11px;
+    color: var(--jb-text-muted);
+  }
+
+  &__body {
+    border-top: 1px solid var(--jb-divider);
+    padding: 8px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: var(--jb-bg-panel);
+  }
+
+  &__section {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  &__section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--jb-text-secondary);
+  }
+
+  &__pre {
+    margin: 0;
+    padding: 7px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-bg-code);
+    font-family: tokens.$jb-mono-font;
+    font-size: 11.5px;
+    line-height: 1.48;
+    max-height: 180px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  &__empty {
+    font-size: 11.5px;
+    color: var(--jb-text-muted);
+    padding: 4px 2px;
+  }
+}
+
+.jb-tool-pill {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--jb-border);
+  background: var(--jb-bg-code);
+  font-family: tokens.$jb-mono-font;
+  font-size: 11.5px;
+  line-height: 1.48;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+
+  &--error {
+    border-color: var(--jb-err-border);
+    background: var(--jb-err-soft);
+    color: var(--jb-err);
+  }
+}

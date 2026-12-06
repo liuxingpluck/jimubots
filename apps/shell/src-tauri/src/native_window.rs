@@ -140,8 +140,13 @@ pub fn is_blocked_non_public_host(raw_host: &str) -> bool {
     }
 }
 
-/// 统一分类待打开目标地址（所有原生窗口入口与拦截钩子的唯一真相源）。
-pub fn classify_native_target(raw_url: &str, server_port: u16) -> NativeTarget {
+/// 统一分类待打开目标地址（支持传入当前运行档案的控制端口与试跑端口，所有原生窗口入口的唯一真相源）。
+pub fn classify_native_target_with_ports(
+    raw_url: &str,
+    server_port: u16,
+    control_port: u16,
+    trial_port: u16,
+) -> NativeTarget {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
         return NativeTarget::Blocked {
@@ -191,7 +196,7 @@ pub fn classify_native_target(raw_url: &str, server_port: u16) -> NativeTarget {
                 url: parsed.to_string(),
             };
         }
-        if is_blocked_ops_port(port) {
+        if is_blocked_ops_port(port) || port == control_port || port == trial_port {
             return NativeTarget::Blocked {
                 reason: format!("已拦截本机运维保护端口：{port}"),
             };
@@ -210,6 +215,16 @@ pub fn classify_native_target(raw_url: &str, server_port: u16) -> NativeTarget {
     NativeTarget::External {
         url: parsed.to_string(),
     }
+}
+
+/// 统一分类待打开目标地址（所有原生窗口入口与拦截钩子的唯一真相源）。
+pub fn classify_native_target(raw_url: &str, server_port: u16) -> NativeTarget {
+    classify_native_target_with_ports(
+        raw_url,
+        server_port,
+        crate::supervisor::DEFAULT_SHELL_CONTROL_PORT,
+        crate::supervisor::DEFAULT_TRIAL_PORT,
+    )
 }
 
 /// 判断主窗口与 `jb-*` 同源站内窗口是否允许直接导航到目标 URL。
@@ -319,14 +334,23 @@ pub fn build_ext_window_label(normalized_url: &str) -> String {
     format!("ext-{hash:08x}")
 }
 
-/// 推导原生窗口标题：外链窗口强制附带真实域名以防钓鱼伪装。
-pub fn derive_window_title(
+/// 按给定品牌显示名称推导原生窗口标题：外链窗口强制附带真实域名以防钓鱼伪装。
+pub fn derive_window_title_with_brand(
     kind: NativeWindowKind,
     parsed_url: &tauri::Url,
     title_hint: Option<&str>,
+    brand_name: &str,
 ) -> String {
     let host = parsed_url.host_str().unwrap_or("unknown");
     let clean_hint = title_hint.map(str::trim).filter(|s| !s.is_empty());
+    let clean_brand = {
+        let trimmed = brand_name.trim();
+        if trimmed.is_empty() {
+            "积木AI"
+        } else {
+            trimmed
+        }
+    };
     match kind {
         NativeWindowKind::External => match clean_hint {
             Some(hint) if !hint.eq_ignore_ascii_case(host) => {
@@ -341,9 +365,18 @@ pub fn derive_window_title(
         },
         NativeWindowKind::SameOrigin => match clean_hint {
             Some(hint) => hint.to_string(),
-            None => "积木AI".to_string(),
+            None => clean_brand.to_string(),
         },
     }
+}
+
+/// 推导原生窗口标题：外链窗口强制附带真实域名以防钓鱼伪装。
+pub fn derive_window_title(
+    kind: NativeWindowKind,
+    parsed_url: &tauri::Url,
+    title_hint: Option<&str>,
+) -> String {
+    derive_window_title_with_brand(kind, parsed_url, title_hint, "积木AI")
 }
 
 /// 跨平台主窗口默认外观策略（Windows 保持无边框自绘零改动，macOS 启用原生交通灯标题栏与阴影）。
@@ -554,5 +587,30 @@ mod tests {
             assert!(cfg.main_shadow);
             assert!(cfg.macos_overlay_titlebar);
         }
+    }
+
+    #[test]
+    fn classify_native_target_with_ports_allows_s8_30086_and_blocks_ops_ports() {
+        assert_eq!(
+            classify_native_target_with_ports("http://127.0.0.1:30086/ctlist/", 30086, 30085, 30089),
+            NativeTarget::SameOrigin {
+                url: "http://127.0.0.1:30086/ctlist/".to_string()
+            }
+        );
+        for blocked in [30085u16, 30089, 30185, 30186, 30189] {
+            let url = format!("http://127.0.0.1:{blocked}/");
+            assert!(
+                matches!(
+                    classify_native_target_with_ports(&url, 30086, 30085, 30089),
+                    NativeTarget::Blocked { .. }
+                ),
+                "port {blocked} must be blocked"
+            );
+        }
+        let parsed = tauri::Url::parse("http://127.0.0.1:30086/").unwrap();
+        assert_eq!(
+            derive_window_title_with_brand(NativeWindowKind::SameOrigin, &parsed, None, "积木AI S8"),
+            "积木AI S8"
+        );
     }
 }

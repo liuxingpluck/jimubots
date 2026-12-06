@@ -1,6 +1,7 @@
 /**
  * 积木 AI 会话地图右侧检查面板与分叉指令输入框样式（纯语义 Sass）。
  */
+@use './tokens.scss' as tokens;
 
 .jb-smap-inspector {
   position: absolute;
@@ -9,14 +10,19 @@
   bottom: 0;
   z-index: 14;
   width: var(--jb-smap-inspector-w);
+  max-width: 92%;
   display: flex;
   flex-direction: column;
   border-left: 1px solid var(--jb-border-strong);
   background: var(--jb-bg-panel);
   box-shadow: -10px 0 32px rgba(0, 0, 0, 0.34);
 
+  &.is-resizing {
+    transition: none;
+  }
+
   &__head {
-    padding: 12px 14px;
+    padding: 12px 14px 12px 18px;
     border-bottom: 1px solid var(--jb-divider);
     display: flex;
     flex-direction: column;
@@ -28,6 +34,59 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+  }
+
+  &__session-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  &__session-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 200px;
+  }
+
+  &__session-title {
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1.35;
+    color: var(--jb-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: default;
+  }
+
+  &__edit-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--jb-text-muted);
+    font-size: 12px;
+    cursor: pointer;
+    flex: 0 0 auto;
+
+    &:hover {
+      background: var(--jb-bg-surface-hover);
+      color: var(--jb-cyan);
+    }
+  }
+
+  &__title-input {
+    max-width: 420px;
   }
 
   &__chips {
@@ -48,7 +107,7 @@
   }
 
   &__model {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: tokens.$jb-mono-font;
   }
 
   &__bot-single,
@@ -89,7 +148,7 @@
   }
 
   &__bot-chain {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: tokens.$jb-mono-font;
     font-size: 11px;
     color: var(--jb-text-primary);
     overflow-wrap: anywhere;
@@ -117,7 +176,7 @@
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
-    padding: 12px 14px;
+    padding: 12px 14px 12px 18px;
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -154,8 +213,8 @@
 
   &__tools {
     display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
+    flex-direction: column;
+    gap: 7px;
   }
 
   &__actions {
@@ -165,6 +224,15 @@
     padding: 8px 14px;
     border-top: 1px solid var(--jb-divider);
     background: var(--jb-bg-elevated);
+  }
+
+  &__note-box {
+    padding: 8px 14px 4px;
+    border-top: 1px solid var(--jb-divider);
+    background: var(--jb-bg-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
   }
 
   &__fork-box {
@@ -188,6 +256,13 @@
   &__fork-foot {
     display: flex;
     justify-content: flex-end;
+
+    &--split {
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
   }
 }
 

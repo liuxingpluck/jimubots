@@ -6,8 +6,7 @@
 import * as antdIcons from '@ant-design/icons';
 import * as antd from 'antd';
 import * as react from 'react';
-import type * as types from '../../core/Types.ts';
-import * as webBusMod from '../../core/WebBus.ts';
+import type * as types from '../../types/Types.ts';
 import * as uiStoreMod from '../../stores/UiStore.ts';
 
 /** 交互式新手引导 4 个固定步骤定义。 */
@@ -22,7 +21,7 @@ export const GUIDE_STEPS: readonly types.GuideStepItem[] = [
   {
     id: 'send-first-chat',
     title: '2. 在连续聊天流中发消息',
-    summary: '每条消息直接在连续聊天区底部追加，后端自动生成独立 20 位并发会话并通过 SSE 实时推送回复。',
+    summary: '每条消息直接在连续聊天区底部追加，后端自动生成独立 20 位并发会话并在完成后自动整块刷新回复。',
     actionHint: '在底部输入框按 Enter 立即连发（Shift+Enter 换行），点击消息下方「会话 #后8位 · 轨迹」可查看执行堆栈。',
     targetLabel: '标记此步已完成',
   },
@@ -30,7 +29,7 @@ export const GUIDE_STEPS: readonly types.GuideStepItem[] = [
     id: 'inspect-logs',
     title: '3. 查看三轨竖线日志',
     summary: '全链路日志分三轨自动落盘：总日志 jimu-YYYYMMDD.log、单会话 sessions/<id>.log 与前端 web-YYYYMMDD.log。',
-    actionHint: '所有前端 WebBus 动作、Zustand 状态变化与非轮询 HTTP 请求都会防抖落盘到 logs/web-YYYYMMDD.log。',
+    actionHint: '前端关键交互动作、非轮询 HTTP 请求与异常错误都会防抖落盘到 logs/web-YYYYMMDD.log。',
     targetLabel: '点亮日志步骤',
   },
   {
@@ -44,13 +43,19 @@ export const GUIDE_STEPS: readonly types.GuideStepItem[] = [
 
 /**
  * 渲染 4 步交互式新手引导 Modal 弹窗。
+ * 挂载方：web/App.tsx。
  * @returns AntD Modal JSX 元素。
  */
 export function InteractiveGuideModal(): react.JSX.Element {
+
+  //==========================================================
+  //  1. 订阅新手引导状态并计算当前步骤与完成进度百分比
+  //==========================================================
   const open = uiStoreMod.useUiStore((state) => state.guideOpen);
   const stepIndex = uiStoreMod.useUiStore((state) => state.guideStepIndex);
   const completedIds = uiStoreMod.useUiStore((state) => state.guideCompleted);
   const setGuideOpen = uiStoreMod.useUiStore((state) => state.setGuideOpen);
+  const setSettingsOpen = uiStoreMod.useUiStore((state) => state.setSettingsOpen);
   const setGuideStep = uiStoreMod.useUiStore((state) => state.setGuideStep);
   const completeGuideStep = uiStoreMod.useUiStore((state) => state.completeGuideStep);
   const finishGuide = uiStoreMod.useUiStore((state) => state.finishGuide);
@@ -73,17 +78,15 @@ export function InteractiveGuideModal(): react.JSX.Element {
     };
   });
 
+  //==========================================================
+  //  2. 绑定引导动作处理并渲染分步导航与交互体验卡片
+  //==========================================================
   /** 处理当前引导步骤的交互式体验动作并点亮进度。 */
   const handleStepAction = (): void => {
     completeGuideStep({ stepId: activeStep.id });
     if (activeStep.id === 'theme-and-settings') {
       setGuideOpen({ open: false });
-      void webBusMod.webBus.callAction({
-        from: 'guide',
-        plugin: 'settings',
-        action: 'openDrawer',
-        reason: '新手引导第 4 步联动打开设置抽屉',
-      });
+      setSettingsOpen({ open: true });
     }
   };
 
@@ -92,7 +95,7 @@ export function InteractiveGuideModal(): react.JSX.Element {
       open={open}
       title={
         <span>
-          <antdIcons.CompassOutlined style={{ marginRight: 8, color: 'var(--jb-accent)' }} />
+          <antdIcons.CompassOutlined className="jb-guide-modal__title-icon" />
           交互式新手引导（已掌握 {String(completedIds.length)} / {String(GUIDE_STEPS.length)} 步）
         </span>
       }
@@ -114,7 +117,7 @@ export function InteractiveGuideModal(): react.JSX.Element {
           <h3 className="jb-guide-modal__title">{activeStep.title}</h3>
           <p className="jb-guide-modal__summary">{activeStep.summary}</p>
           <div className="jb-guide-modal__hint">
-            <antdIcons.BulbOutlined style={{ marginRight: 6, color: 'var(--jb-cyan)' }} />
+            <antdIcons.BulbOutlined className="jb-guide-modal__hint-icon" />
             {activeStep.actionHint}
           </div>
           <antd.Space wrap>

@@ -1,34 +1,30 @@
 /**
- * 积木 AI TypeScript 强类型总线显式门面（零 Proxy、零 AST、零反注入）：
- * 统一封装 mount / callFn / readVal / emit / on 五大跨模块原语，运行时对照 manifest 强制校验边界，
- * 并在终端与两级日志文件（总日志 jimu-YYYYMMDD.log + 单会话切片日志 logs/sessions/<id>.log）输出竖线时间轴。
+ * 积木 AI TypeScript 强类型总线显式门面（零 Proxy、零运行时 AST、零 Error.stack、零业务耦合）：
+ * 1. 核心职责：统一封装 Mount / CallFn / ReadVal / Emit / On 五大跨插件原语，基于 O(1) 清单索引强制校验边界；
+ * 2. 命名规范（Go 风格区分公开与私有）：外部高频公开方法全部首字母大写（PascalCase），内部私有方法全部首字母小写；
+ * 3. 静态定位：源码行号及预计算定宽列完全由 srcTools/Gen_Ast_CallMap.ts 预生成的 StaticCallMap O(1) 查表给出；
+ * 4. 通用追踪：异步作用域 / N 层 Span 树 / 分片日志落盘委托 src/trace/Tracer.ts 统一门面。
  */
-import * as asyncHooks from 'node:async_hooks';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import * as url from 'node:url';
-import * as cordis from 'cordis';
+import type * as cordis from 'cordis';
+import * as tracer from './trace/Tracer.ts';
+import type * as busTypes from './types/BusTypes.ts';
 import type {
-  BusOptions, CallFnParams, EmitParams, MountParams, OnParams, ReadValParams,
-} from './BusTypes.ts';
-import type {
-  BusEventMap, BusEventName, BusServiceMap, EventDispatchMode, EventNamesByMode,
-  ModuleManifest, ResourcesApi, ServiceExportSpec, ServiceFnKey, ServiceKey, ServiceMethod, ServiceValKey,
-} from './Types.ts';
+  BusEventMap,
+  BusEventName,
+  BusServiceMap,
+  EventDispatchMode,
+  EventNamesByMode,
+  ModuleManifest,
+  ResourcesApi,
+  ServiceExportSpec,
+  ServiceFnKey,
+  ServiceKey,
+  ServiceMethod,
+  ServiceValKey,
+} from './types/Types.ts';
 import * as recordUtils from './utils/RecordUtils.js';
-import * as traceFormat from './utils/TraceFormat.js';
-import * as traceSummary from './utils/TraceSummary.js';
 
-export type { BusOptions, CallFnParams, EmitParams, MountParams, OnParams, ReadValParams } from './BusTypes.ts';
-
-/** 默认数据目录名（与 Main.js 保持一致）。 */
-const DEFAULT_DATA_DIR = 'jimubotsData';
-
-/** 动态定位应用源码根目录绝对路径（零硬编码绝对路径）。 */
-const APP_DIR = path.dirname(url.fileURLToPath(import.meta.url));
-
-/** 总日志与切片日志会话编号安全格式校验正则。 */
-const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]{6,64}$/u;
+export type * from './types/BusTypes.ts';
 
 /** 已装配就绪的应用运行时句柄。 */
 export interface JimuApp {
@@ -37,275 +33,366 @@ export interface JimuApp {
   close(): Promise<void>;          /** 优雅释放所有插件与事件监听 */
 }
 
-/** 总线显式门面类：收口全部跨模块调用、只读读取、插件挂载与事件派发/监听。 */
+/**
+ * 总线显式门面类：收口全部跨插件调用、只读读取、插件挂载与事件派发/监听。
+ * 命名约定：所有外部可调用方法首字母大写（如 Mount / CallFn / ReadVal / Emit / On），所有内部私有辅助方法首字母小写。
+ * 调用方：由 src/Main.js 的 createApp 实例化并传入全部骨架与业务插件使用。
+ */
 export class Bus {
-  readonly logFilePath: string;                                                    /** 总日志绝对路径（禁用为空串） */
-  private readonly ctx: cordis.Context;                                            /** 底层 Cordis 4 容器 */
-  private readonly consoleLog: boolean;                                            /** 是否打印竖线日志到控制台 */
-  private readonly enableLog: boolean;                                             /** 是否启用日志记录 */
-  private readonly onLog: ((line: string) => void) | undefined;                    /** 可选测试观察回调 */
-  private readonly logDirPath: string;                                             /** 日志根目录绝对路径 */
-  private readonly sessionsLogDirPath: string;                                     /** 单会话切片日志目录绝对路径 */
-  private readonly manifestsByName = new Map<string, ModuleManifest>();            /** 模块名 → 清单索引 */
-  private readonly announcedSessions = new Set<string>();                          /** 已在总日志登记指针的会话集合 */
-  private readonly sessionStorage = new asyncHooks.AsyncLocalStorage<string>();    /** 异步透传当前会话 ID */
-  private readonly silentStorage = new asyncHooks.AsyncLocalStorage<boolean>();    /** 异步透传高频轮询静默标记 */
-  /** 异步透传当前事件派发语义（仅 serial 吞掉监听返回值防短路）。 */
-  private readonly dispatchModeStorage = new asyncHooks.AsyncLocalStorage<EventDispatchMode>();
-  private sessionsDirReady = false;                                                /** 会话日志子目录是否已创建 */
+  readonly logDirPath: string;                                                   /** 日志根目录绝对路径（禁用为空串） */
+  readonly logFilePath: string;                                                  /** 当日总日志绝对路径（禁用为空串） */
+  private readonly ctx: cordis.Context;                                          /** 底层 Cordis 4 容器 */
+  private readonly tracer: tracer.Tracer;                                        /** 追踪与切片日志控制器 */
+  private readonly manifestsByName = new Map<string, ModuleManifest>();          /** 插件名 → 清单 O(1) 索引 */
+  private readonly manifestsByServiceKey = new Map<string, ModuleManifest>();    /** 服务键名 → 清单 O(1) 索引 */
 
   /**
-   * 构造总线显式门面并按需初始化总日志与单会话切片日志目录。
+   * 构造总线显式门面并按需初始化日志根目录与当日总日志路径。
+   * 调用方：由 src/Main.js 的 createApp 及 srcChecks/Check_App.ts 探针实例化。
    * @param ctx Cordis 4 运行时容器。
    * @param options 日志路径、控制台开关与测试回调配置。
    */
-  constructor(ctx: cordis.Context, options: BusOptions = {}) {
-    this.ctx = ctx;
-    this.consoleLog = options.consoleLog !== false;
-    this.enableLog = options.enableLog !== false;
-    this.onLog = options.onLog;
-
-    // 委托纯辅助函数推导总日志与切片日志路径，启用写盘时预先建好 logs 根目录。
-    const paths = traceFormat.解析总线日志路径({ options, defaultDataDir: DEFAULT_DATA_DIR });
-    if (paths.resolvedDir.length > 0) {
-      fs.mkdirSync(paths.resolvedDir, { recursive: true });
-    }
-    this.logDirPath = paths.resolvedDir;
-    this.sessionsLogDirPath = paths.sessionsLogDirPath;
-    this.logFilePath = paths.logFilePath;
+  constructor(ctx: cordis.Context, options: busTypes.BusOptions = {}) {
+    this.ctx = ctx;                                                              // 持有底层 Cordis 4 插件容器引用
+    this.tracer = new tracer.Tracer(options);                                    // 初始化追踪与分片日志控制器
+    this.logDirPath = this.tracer.logDirPath;                                    // 对外暴露归一化后的日志根目录
+    this.logFilePath = this.tracer.logFilePath;                                  // 对外暴露当日总日志落盘文件路径
   }
 
   /**
-   * 在指定会话上下文内执行回调，使异步调用链内所有 Bus 日志自动归属对应会话切片日志文件。
+   * 【外部公开】将插件能力清单登记到 Bus 内部 O(1) 索引（按插件名与可选服务键名建立双表直查）。
+   * 调用方：由本类 Mount 方法及 src/Main.js（登记 APP_MANIFEST）调用。
+   * @param manifest 待登记的插件能力清单。
+   */
+  RegisterManifest(manifest: ModuleManifest): void {
+    // 1. 按插件名登记（用于 Emit 时 O(1) 校验该插件是否有权发出某个事件）。
+    this.manifestsByName.set(manifest.name, manifest);
+    // 2. 若插件对外暴露服务键名，同步按 serviceKey 登记（用于 CallFn / ReadVal O(1) 白名单校验）。
+    if (manifest.serviceKey !== undefined && manifest.serviceKey.length > 0) {
+      this.manifestsByServiceKey.set(manifest.serviceKey, manifest);
+    }
+  }
+
+  /**
+   * 【外部公开】登记或注销外部通用追踪接管器（例如由 Sessions 挂载单会话切片日志接管器）。
+   * @param sink 追踪接管器实例（传 undefined 注销）。
+   */
+  SetTraceSink(sink: busTypes.BusTraceSink | undefined): void {
+    this.tracer.SetSink(sink);
+  }
+
+  /**
+   * 【外部公开】在指定通用异步作用域内执行回调，使异步调用链内的总线日志自动携带该作用域标识。
    * @template T
-   * @param params 包含会话编号与待执行回调的单对象参数。
+   * @param params 包含通用作用域标识与待执行回调的单对象参数。
    * @returns 回调返回值。
    */
-  runWithSession<T>(params: { readonly sessionId: string; readonly fn: () => T }): T {
-    if (!SAFE_SESSION_ID_RE.test(params.sessionId)) return params.fn();
-
-    return this.sessionStorage.run(params.sessionId, params.fn);
+  RunWithScope<T>(params: busTypes.BusScopeRunParams<T>): T {
+    return this.tracer.RunWithScope(params);
   }
 
   /**
-   * 获取指定会话对应的单会话切片日志绝对路径（禁用落盘或编号非法时返回空串）。
-   * @param sessionId 会话编号。
-   * @returns 切片日志绝对路径或空串。
+   * 【外部公开】在会话入口根调用树上下文（depth = 0）内执行回调，为整条请求链路种下调用树根节点。
+   * @template T
+   * @param params 包含入口业务元信息与待执行回调的单对象参数。
+   * @returns 回调返回值。
    */
-  getSessionLogPath(sessionId: string): string {
-    if (this.sessionsLogDirPath.length === 0) return '';
-    if (!SAFE_SESSION_ID_RE.test(sessionId)) return '';
-
-    return path.join(this.sessionsLogDirPath, `${sessionId}.log`);
+  RunTraceEntry<T>(params: busTypes.BusTraceEntryRunParams<T>): T {
+    return this.tracer.RunTraceEntry(params);
   }
 
   /**
-   * 挂载 Cordis 插件（合三为一：ctx.plugin + recordModuleManifest + recordPluginStatus）并输出 [MOUNT] 日志。
+   * 【外部公开】输出自定义格式化竖线日志行（如 HTTP 入口行或外置扩展轨迹行）。
+   * @param params 已格式化的竖线日志文本与可选归属作用域标识。
+   */
+  EmitCustomLine(params: busTypes.BusCustomLineParams): void {
+    this.tracer.EmitCustomLine(params);
+  }
+
+  /**
+   * 【外部公开】向终端、测试观察回调及指定目标文件直写一行已格式化日志。
+   * @param params 已格式化的单行日志与目标落盘文件绝对路径。
+   */
+  WriteDirectLine(params: busTypes.BusDirectLineParams): void {
+    this.tracer.WriteDirectLine(params);
+  }
+
+  /**
+   * 【外部公开】在静默日志上下文内执行回调（供前端高频只读轮询跳过总线日志输出）。
+   * @template T
+   * @param fn 待执行的同步或异步回调。
+   * @returns 回调返回值。
+   */
+  RunSilent<T>(fn: () => T): T {
+    return this.tracer.RunSilent(fn);
+  }
+
+  /**
+   * 【外部公开】挂载 Cordis 插件（合三为一：预登记清单 + ctx.plugin 实例化 + 记入 Resources 台账与 [MOUNT] 日志）。
+   * 若插件构造或启动期抛错，自动把预登记进两张 Map 的半成品清单精确回滚，防止留下脏白名单。
    * @template TConfig
    * @param params 插件构造函数、配置、自声明清单与挂载理由。
    * @returns 插件挂载与状态登记完成承诺。
    */
-  async mount<TConfig = undefined>(params: MountParams<TConfig>): Promise<void> {
-    const location = traceFormat.抓取调用位置({ stackText: new Error().stack, rootDir: APP_DIR });
-    const startMs = performance.now();
+  async Mount<TConfig = undefined>(params: busTypes.MountParams<TConfig>): Promise<void> {
+    // ── 步骤 1：通过 AST 静态映射表定位挂载调用源码行号及预计算定宽列 ──
+    const callSite = tracer.ResolveCallSite({
+      kind: 'MOUNT', from: params.manifest.name, target: params.manifest.name, reason: params.reason,
+    });
+    const startMs = performance.now();                                           // 记录挂载起始毫秒时间戳（供计算耗时）
+
+    // ── 步骤 2：拍下挂载前的索引快照，便于失败时只回滚「本次新增」条目而不误删已有登记 ──
+    const hadNameManifest = this.manifestsByName.has(params.manifest.name);      // 挂载前按插件名是否已存在登记
+    const serviceKey = params.manifest.serviceKey;                               // 可选服务键名（非 Service 插件为空）
+    const hadServiceManifest = serviceKey !== undefined && this.manifestsByServiceKey.has(serviceKey);
+
     /**
-     * 挂载结束时统一登记模块清单与插件状态，并输出 [MOUNT] 竖线日志。
+     * 挂载结束统一收尾闭包（成功与失败分支共用）：将挂载结果写入 Resources 台账并输出 [MOUNT] 日志。
+     * 注：原单次调用的 BusValidate.recordMountOutcome 已按「单调用内联」原则直接内联于此，免除跨文件跳转。
      * @param errMsg 挂载失败时的错误文本（成功时省略）。
      */
     const finishMount = (errMsg?: string): void => {
-      const resources = this.getResourcesService();
+      const resources = this.getResourcesService();                              // 尝试取已在线的 Resources 台账服务
       if (resources !== undefined) {
+        // 仅在挂载成功时才把完整 manifest 写入台账，避免故障插件混入在线清单列表。
         if (errMsg === undefined) {
           resources.recordModuleManifest(params.manifest);
         }
-        let state: 'ok' | 'failed' = 'ok';
-        let errorText = '';
+        let state: 'ok' | 'failed' = 'ok';                                       // 插件最终挂载状态（成功为 ok）
+        let errorText = '';                                                      // 失败时的精简错误摘要
         if (errMsg !== undefined) {
           state = 'failed';
           errorText = errMsg;
         }
         resources.recordPluginStatus({ name: params.manifest.name, state, error: errorText });
       }
-      const line = traceFormat.formatBusLine({
-        kind: 'MOUNT',
-        info: {
-          module: params.manifest.name, reason: params.reason,
-          location, durationMs: traceFormat.formatElapsedMs(startMs), error: errMsg,
-        },
+      // 输出 [MOUNT] 竖线耗时日志（含静态源码位置与可选失败摘要）。
+      this.tracer.RecordMount({
+        moduleName: params.manifest.name,
+        reason: params.reason,
+        location: callSite.loc,
+        cols: callSite.cols,
+        startMs,
+        error: errMsg,
       });
-      this.writeLog({ line, sessionId: '' });
     };
 
+    // ── 步骤 3：必须在 ctx.plugin() 之前预登记清单（因插件构造函数内部可能立刻通过 Bus 调其他插件或发事件）──
+    this.RegisterManifest(params.manifest);
+
+    // ── 步骤 4：交由 Cordis 容器实例化插件；若中途抛错则按步骤 2 快照精确回滚索引并登记 failed 状态 ──
     try {
       await this.ctx.plugin(params.plugin as cordis.Plugin<unknown>, params.config);
-      this.manifestsByName.set(params.manifest.name, params.manifest);
-      finishMount();
+      finishMount();                                                             // 挂载成功：登记 ok 状态与耗时日志
     } catch (mountError: unknown) {
-      finishMount(recordUtils.getErrorMessage(mountError));
-      throw mountError;
+      // 仅删除本次预登记的新条目，保留原本已存在的清单，防止异常留下脏数据。
+      if (!hadNameManifest) this.manifestsByName.delete(params.manifest.name);
+      if (serviceKey !== undefined && !hadServiceManifest) this.manifestsByServiceKey.delete(serviceKey);
+      finishMount(recordUtils.getErrorMessage(mountError));                      // 挂载失败：登记 failed 状态并记日志
+      throw mountError;                                                          // 原样向上抛出让启动总装感知失败
     }
   }
 
   /**
-   * 强类型跨模块调用其他服务导出方法：对照 manifest.exports 校验并输出 [CALL] 竖线日志。
+   * 【外部公开】强类型跨插件调用其他服务导出方法：O(1) 白名单校验 + 可选静默直跑 + N 层 Span 耗时追踪。
    * @template P, K
-   * @param params 源模块、目标服务、方法名、实参元组与调用理由。
+   * @param params 源插件、目标服务、方法名、实参元组与调用理由。
    * @returns 目标服务方法的真实返回值。
    */
-  callFn<P extends ServiceKey, K extends ServiceFnKey<P>>(
-    params: CallFnParams<P, K>,
+  CallFn<P extends ServiceKey, K extends ServiceFnKey<P>>(
+    params: busTypes.CallFnParams<P, K>,
   ): ReturnType<ServiceMethod<P, K>> {
-    const location = traceFormat.抓取调用位置({ stackText: new Error().stack, rootDir: APP_DIR });
-    this.assertExportAllowed({
-      serviceKey: params.plugin, memberName: params.fn, expectedKind: 'method',
-      from: params.from, reason: params.reason,
+    // ── 步骤 1：O(1) 校验目标服务与方法是否已在 manifest.exports 白名单以 method 类别声明 ──
+    this.checkExportAllowed({
+      serviceKey: params.plugin,
+      memberName: params.fn,
+      expectedKind: 'method',
+      from: params.from,
+      reason: params.reason,
     });
+
+    // ── 步骤 2：从 Cordis 容器取出目标服务实例并确认目标成员确为可执行函数 ──
     const serviceObj = this.getServiceObject({ serviceKey: params.plugin, from: params.from });
     const fnRef = serviceObj[params.fn];
     if (typeof fnRef !== 'function') {
       throw new Error(`[Bus] 成员 ${params.plugin}.${params.fn} 不是可执行方法`);
     }
-
-    const activeSid = this.resolveCallSessionId({ plugin: params.plugin, args: params.args });
-    const argsSummary = traceSummary.提炼入参摘要(params.args);
-    const startMs = performance.now();
     const typedFn = fnRef as (...args: readonly unknown[]) => unknown;
-    return recordUtils.observeExecution({
-      runner: () => Reflect.apply(typedFn, serviceObj, params.args),
-      onDone: (result, error) => {
-        if (!this.enableLog || this.silentStorage.getStore() === true) return;
 
-        let out = '';
-        if (error === undefined) {
-          out = traceSummary.提炼值摘要(result);
-        }
-        let targetSid = activeSid;
-        if (targetSid.length === 0 && error === undefined) {
-          targetSid = traceSummary.提取会话编号(result);
-        }
-        if (params.plugin === 'sessions' && params.fn === 'create' && error === undefined && targetSid.length > 0) {
-          const entryLine = traceFormat.格式化可选入口行({ args: params.args });
-          if (entryLine.length > 0 && !this.announcedSessions.has(targetSid)) {
-            this.writeLog({ line: entryLine, sessionId: targetSid });
-          }
-        }
-        const line = traceFormat.formatBusLine({
-          kind: 'CALL',
-          info: {
-            from: params.from, plugin: params.plugin, fn: params.fn, reason: params.reason,
-            location, argsSummary, outSummary: out, durationMs: traceFormat.formatElapsedMs(startMs),
-            error, logDir: this.logDirPath, sessionId: targetSid, rawArgs: params.args, rawResult: result,
-          },
+    // ── 步骤 3：静默快路径（如前端高频轮询）零查表、零摘要、零日志原速直跑 ──
+    if (!this.tracer.IsActive()) {
+      return Reflect.apply(typedFn, serviceObj, params.args) as ReturnType<ServiceMethod<P, K>>;
+    }
+
+    // ── 步骤 4：活跃追踪模式——静态 AST 定位源码行号、提炼入参摘要并分配子 Span 树节点 ──
+    const callSite = tracer.ResolveCallSite({
+      kind: 'CALL', from: params.from, target: `${params.plugin}.${params.fn}`, reason: params.reason,
+    });
+    const activeScope = this.tracer.ResolveScope({
+      kind: 'CALL', plugin: params.plugin, member: params.fn, args: params.args,
+    });
+    // 单次调用内联：将实参列表提炼为逗号分隔的单行脱敏摘要。
+    const argsSummary = params.args.map((item) => tracer.SummarizeValue(item)).join(', ');
+    const startMs = performance.now();                                           // 方法调用起始毫秒时间戳
+    const parentSpan = this.tracer.ReadCurrentSpan();                            // 读取父级 Span 用于挂接调用树
+    const callSpanId = this.tracer.AllocateSpanId();                             // 分配本次调用唯一 Span ID
+    const callDepth = parentSpan.parentDepth + 1;                                // 调用树深度加一
+    const callTime = tracer.FormatClockMs();                                     // 记录本地时钟（HH:mm:ss.SSS）
+
+    // ── 步骤 5：在子 Span 上下文中执行真实方法，无论同步返回还是 Promise 均在结束时统一记录 [CALL] 日志 ──
+    return recordUtils.observeExecution({
+      runner: () =>
+        this.tracer.RunInSpan({
+          depth: callDepth,
+          spanId: callSpanId,
+          rootEntry: parentSpan.rootEntry,
+          fn: () => Reflect.apply(typedFn, serviceObj, params.args),
+        }),
+      onDone: (result, error) => {
+        this.tracer.RecordCall({
+          from: params.from, plugin: params.plugin, fn: params.fn, reason: params.reason,
+          location: callSite.loc, cols: callSite.cols, args: params.args, argsSummary, activeScope,
+          startMs, callSpanId, parentSpanId: parentSpan.parentSpanId, callDepth, callTime,
+          rootEntry: parentSpan.rootEntry, result, error,
         });
-        this.writeLog({ line, sessionId: targetSid });
       },
     }) as ReturnType<ServiceMethod<P, K>>;
   }
 
   /**
-   * 强类型跨模块读取其他服务只读属性：对照 manifest.exports 校验并输出 [READ] 竖线日志。
+   * 【外部公开】强类型跨插件读取其他服务只读属性：O(1) 对照 manifest.exports 校验并输出 [READ] 竖线日志。
    * @template P, K
-   * @param params 源模块、目标服务、属性名与读取理由。
+   * @param params 源插件、目标服务、属性名与读取理由。
    * @returns 目标服务只读属性值。
    */
-  readVal<P extends ServiceKey, K extends ServiceValKey<P>>(params: ReadValParams<P, K>): BusServiceMap[P][K] {
-    const location = traceFormat.抓取调用位置({ stackText: new Error().stack, rootDir: APP_DIR });
-    this.assertExportAllowed({
-      serviceKey: params.plugin, memberName: params.key, expectedKind: 'readonly',
-      from: params.from, reason: params.reason,
+  ReadVal<P extends ServiceKey, K extends ServiceValKey<P>>(params: busTypes.ReadValParams<P, K>): BusServiceMap[P][K] {
+    // ── 步骤 1：O(1) 校验该属性是否在白名单中以 readonly 类别声明（防误把方法当属性读或偷读私有字段）──
+    this.checkExportAllowed({
+      serviceKey: params.plugin,
+      memberName: params.key,
+      expectedKind: 'readonly',
+      from: params.from,
+      reason: params.reason,
     });
+
+    // ── 步骤 2：读取目标服务只读字段；若当前处于静默域则直接返回零开销 ──
     const serviceObj = this.getServiceObject({ serviceKey: params.plugin, from: params.from });
     const value = serviceObj[params.key] as BusServiceMap[P][K];
-    const line = traceFormat.formatBusLine({
-      kind: 'READ',
-      info: {
-        from: params.from,
-        plugin: params.plugin,
-        key: params.key,
-        reason: params.reason,
-        location,
-        valSummary: traceSummary.提炼值摘要(value),
-      },
+    if (!this.tracer.IsActive()) return value;
+
+    // ── 步骤 3：静态查表定位源码行号及预计算定宽列并输出 [READ] 追踪日志 ──
+    const callSite = tracer.ResolveCallSite({
+      kind: 'READ', from: params.from, target: `${params.plugin}.${params.key}`, reason: params.reason,
     });
-    this.writeLog({ line, sessionId: this.getCurrentSessionId() });
+    this.tracer.RecordRead({
+      from: params.from, plugin: params.plugin, key: params.key, reason: params.reason,
+      location: callSite.loc, cols: callSite.cols, value,
+    });
     return value;
   }
 
   /**
-   * 广播纯通知事件（emit 语义，同步触发且无返回值）。
+   * 【外部公开】广播纯通知事件（emit 语义，同步触发且无返回值）。
    * @param params 广播事件参数包（from / event / mode / payload / reason）。
-   * @returns 无返回值。
    */
-  emit<E extends EventNamesByMode<'emit'>>(params: EmitParams<E, 'emit'>): void;
+  Emit<E extends EventNamesByMode<'emit'>>(params: busTypes.EmitParams<E, 'emit'>): void;
 
   /**
-   * 串行派发关口事件（serial 语义，按序等待全部监听者处理完成）。
+   * 【外部公开】串行派发关口事件（serial 语义，按序等待全部监听者处理完成）。
    * @param params 串行事件参数包（from / event / mode / payload / reason）。
    * @returns 全部监听者顺序执行完成承诺。
    */
-  emit<E extends EventNamesByMode<'serial'>>(params: EmitParams<E, 'serial'>): Promise<void>;
+  Emit<E extends EventNamesByMode<'serial'>>(params: busTypes.EmitParams<E, 'serial'>): Promise<void>;
 
   /**
-   * 首响应收口派发事件（first 语义，首个监听者返回 true 立即短路停止）。
+   * 【外部公开】首响应收口派发事件（first 语义，首个监听者返回 true 立即短路停止）。
    * @param params 首响应事件参数包（from / event / mode / payload / reason）。
    * @returns 任意监听者收口返回 true，全部跳过则返回 false。
    */
-  emit<E extends EventNamesByMode<'first'>>(params: EmitParams<E, 'first'>): Promise<boolean>;
+  Emit<E extends EventNamesByMode<'first'>>(params: busTypes.EmitParams<E, 'first'>): Promise<boolean>;
 
   /**
-   * 统一收口 emit / serial / first 三种派发：对照 manifest.emits 校验并输出 [EMIT] 竖线日志。
+   * 【外部公开】统一收口 emit / serial / first 三种事件派发：内联白名单校验 + [EMIT] 追踪 + 按语义投递。
    * @param params 事件发出者、事件名、投递模式、载荷与业务理由。
    * @returns emit 无返回；serial 返回 Promise<void>；first 返回 Promise<boolean>。
    */
-  emit(params: EmitParams<BusEventName, EventDispatchMode>): void | Promise<void> | Promise<boolean> {
-    const location = traceFormat.抓取调用位置({ stackText: new Error().stack, rootDir: APP_DIR });
-    this.assertEmitDeclared({ moduleName: params.from, eventName: params.event, mode: params.mode });
-    let targetSid = this.getCurrentSessionId();
-    if (targetSid.length === 0) {
-      targetSid = traceSummary.提取会话编号(params.payload);
+  Emit(params: busTypes.EmitParams<BusEventName, EventDispatchMode>): void | Promise<void> | Promise<boolean> {
+    // ── 步骤 1：内联 O(1) 校验发出方清单是否已声明该事件及对应投递语义（原单调用函数直接内联）──
+    const emitterManifest = this.manifestsByName.get(params.from);               // O(1) 定位发出插件清单
+    if (emitterManifest === undefined) {
+      throw new Error(`[Bus] 拒绝发出事件：插件 "${params.from}" 未登记 manifest`);
+    }
+    const emitSpec = emitterManifest.emits.find((item) => item.event === params.event);
+    if (emitSpec === undefined) {
+      throw new Error(`[Bus] 拒绝发出未声明事件：${params.from} 未声明 "${params.event}"`);
+    }
+    if (emitSpec.mode !== params.mode) {
+      throw new Error(`[Bus] 事件语义不匹配：${params.event} 应为 ${emitSpec.mode}`);
     }
 
-    if (this.enableLog && this.silentStorage.getStore() !== true) {
-      const payloadSummary = traceSummary.提炼事件摘要({ eventName: params.event, args: [params.payload] });
-      const line = traceFormat.formatBusLine({
-        kind: 'EMIT',
-        info: {
-          from: params.from,
-          event: params.event,
-          mode: params.mode,
-          reason: params.reason,
-          location,
-          payloadSummary,
-          logDir: this.logDirPath,
-          sessionId: targetSid,
-          rawPayload: params.payload,
-        },
+    // ── 步骤 2：若追踪开启，静态定位源码行号并写出 [EMIT] 日志行作为下游 [HANDLE] 的父级 Span ──
+    const shouldTrace = this.tracer.IsActive();                                  // 当前是否需要记录追踪树
+    const parentSpan = this.tracer.ReadCurrentSpan();                            // 读取父级 Span 节点
+    const emitSpanId = this.tracer.AllocateSpanId();                             // 分配本次事件派发 Span ID
+    const emitDepth = parentSpan.parentDepth + 1;                                // 事件节点深度
+    const emitTime = tracer.FormatClockMs();                                     // 事件派发本地时钟
+    if (shouldTrace) {
+      const callSite = tracer.ResolveCallSite({
+        kind: 'EMIT', from: params.from, target: params.event, reason: params.reason,
       });
-      this.writeLog({ line, sessionId: targetSid });
+      this.tracer.RecordEmit({
+        from: params.from, event: params.event, mode: params.mode, payload: params.payload,
+        reason: params.reason, location: callSite.loc, cols: callSite.cols,
+        emitSpanId, parentSpanId: parentSpan.parentSpanId,
+        emitDepth, emitTime, rootEntry: parentSpan.rootEntry,
+      });
     }
 
+    /**
+     * 在当前 EMIT 节点的 span 上下文中执行事件监听器派发（静默模式原速直跑）。
+     * @param fn 实际派发回调。
+     * @returns 派发回调返回值。
+     */
+    const runUnderEmitSpan = <T>(fn: () => T): T => {
+      if (!shouldTrace) return fn();
+
+      return this.tracer.RunInSpan({
+        depth: emitDepth, spanId: emitSpanId, rootEntry: parentSpan.rootEntry, fn,
+      });
+    };
+
+    // ── 步骤 3：按 emit / serial / first 三种语义分别投递给底层 Cordis 监听链 ──
     if (params.mode === 'emit') {
-      this.dispatchModeStorage.run('emit', () => {
-        this.ctx.emit(params.event as never, params.payload as never);
+      runUnderEmitSpan(() => {
+        this.tracer.RunWithDispatchMode({
+          mode: 'emit',
+          fn: () => {
+            this.ctx.emit(params.event as never, params.payload as never);
+          },
+        });
       });
       return;
     }
     if (params.mode === 'serial') {
       const runSerial = () => this.ctx.serial(params.event as never, params.payload as never);
-      return this.dispatchModeStorage.run('serial', runSerial);
+      return runUnderEmitSpan(() => this.tracer.RunWithDispatchMode({ mode: 'serial', fn: runSerial }));
     }
 
-    return this.dispatchFirst({ event: params.event, payload: params.payload });
+    // first 模式：首个监听者返回真值即短路收口。
+    return runUnderEmitSpan(() => this.dispatchFirst({ event: params.event, payload: params.payload }));
   }
 
   /**
-   * 注册事件监听并自动同步写入 eventBindings，触发时输出缩进 [HANDLE] 日志且绝不篡改返回值。
+   * 【外部公开】注册事件监听并自动写入 Resources 事件台账；触发时输出缩进 [HANDLE] 日志并防止 serial 误短路。
    * @template E
-   * @param params 注册模块、事件名、处理函数名、业务理由与监听回调。
+   * @param params 注册插件、事件名、处理函数名、业务理由与监听回调。
    * @returns 取消监听的清理函数。
    */
-  on<E extends BusEventName>(params: OnParams<E>): () => boolean {
-    const location = traceFormat.抓取调用位置({ stackText: new Error().stack, rootDir: APP_DIR });
+  On<E extends BusEventName>(params: busTypes.OnParams<E>): () => boolean {
+    // ── 步骤 1：在注册期静态查表锁定监听注册源码位置，并向 Resources 登记事件绑定台账 ──
+    const callSite = tracer.ResolveCallSite({
+      kind: 'ON', from: params.module, target: `${params.event}#${params.handlerName}`, reason: params.reason,
+    });
     const resources = this.getResourcesService();
     if (resources !== undefined) {
       resources.recordEventBinding({
@@ -315,94 +402,107 @@ export class Bus {
       });
     }
 
+    // ── 步骤 2：包装底层 Cordis 监听回调——追踪 Span 耗时，并在 serial 模式下吞掉返回值防提前截断 ──
     return this.ctx.on(params.event as never, (payload: unknown) => {
-      let sid = this.getCurrentSessionId();
-      if (sid.length === 0) {
-        sid = traceSummary.提取会话编号(payload);
-      }
-      const startMs = performance.now();
       /**
-       * 在会话 ALS 上下文内执行真实监听回调，确保内部子调用自动写入该会话切片日志。
-       * @returns 原监听函数返回值（用于透传 first 短路信号）。
+       * 直接调用业务事件监听回调并原样返回其结果。
+       * @returns 原监听函数返回值。
+       */
+      const invokeDirect = (): BusEventMap[E]['result'] => {
+        return params.handler(payload as BusEventMap[E]['payload']);
+      };
+
+      // 静默模式下跳过 Span 与日志，但仍必须遵守 serial 防误短路约束。
+      if (!this.tracer.IsActive()) {
+        const directResult = invokeDirect();
+        if (this.tracer.GetDispatchMode() !== 'serial') return directResult;
+
+        // Cordis ctx.serial 遇到非 undefined 返回值会提前中止后续监听者，因此串行关口必须归一化为 undefined。
+        return Promise.resolve(directResult).then(() => undefined);
+      }
+
+      const scopeId = this.tracer.ResolveScope({ kind: 'HANDLE', payload });    // 推导当前事件归属会话作用域
+      const startMs = performance.now();                                        // 记录监听函数开始执行时间
+      const parentSpan = this.tracer.ReadCurrentSpan();                         // 挂接到上游 EMIT 父节点下
+      const handleSpanId = this.tracer.AllocateSpanId();                        // 分配本次响应唯一 Span ID
+      const handleDepth = parentSpan.parentDepth + 1;                           // 响应节点深度
+      const handleTime = tracer.FormatClockMs();                                // 响应触发时钟
+
+      /**
+       * 在通用异步作用域与当前 HANDLE 子 span 内执行真实监听回调。
+       * @returns 原监听函数返回值。
        */
       const invokeHandler = (): BusEventMap[E]['result'] => {
-        return this.runWithSession({
-          sessionId: sid,
-          fn: () => params.handler(payload as BusEventMap[E]['payload']),
+        return this.tracer.RunInSpan({
+          depth: handleDepth,
+          spanId: handleSpanId,
+          rootEntry: parentSpan.rootEntry,
+          fn: () => this.RunWithScope({ scopeId, fn: invokeDirect }),
         });
       };
-      // 用观察包装记录 [HANDLE] 耗时并原样透传返回值，绝不干扰 first 语义短路判断。
+
       const observed = recordUtils.observeExecution({
         runner: invokeHandler,
         onDone: (result, error) => {
-          const ms = traceFormat.formatElapsedMs(startMs);
-          const line = traceFormat.formatBusLine({
-            kind: 'HANDLE',
-            info: {
-              module: params.module, handlerName: params.handlerName, reason: params.reason,
-              location, durationMs: ms, result, error,
-            },
+          this.tracer.RecordHandle({
+            module: params.module, handlerName: params.handlerName, event: params.event,
+            reason: params.reason, location: callSite.loc, cols: callSite.cols,
+            scopeId, payload, startMs, handleSpanId,
+            parentSpanId: parentSpan.parentSpanId, handleDepth, handleTime,
+            rootEntry: parentSpan.rootEntry, result, error,
           });
-          this.writeLog({ line, sessionId: sid });
         },
       });
-      // serial 派发吞掉监听返回值防 Cordis 短路；first 与 emit 原样透传。
-      if (this.dispatchModeStorage.getStore() !== 'serial') return observed;
+      if (this.tracer.GetDispatchMode() !== 'serial') return observed;
+
+      // 串行关口执行完毕后强制归一化返回 undefined，确保队列中排在后面的所有监听者全部执行完。
       return Promise.resolve(observed).then(() => undefined);
     });
   }
 
   /**
-   * 以 first 语义派发事件：首个监听者返回真值即收口返回 true，否则返回 false。
+   * 【内部私有】运行时对照 manifest.exports 执行 O(1) 跨插件导出校验（由 CallFn 与 ReadVal 共用）。
+   * @private
+   * @param input 目标服务键名、成员名、期望类别、源插件与业务理由。
+   */
+  private checkExportAllowed(input: {
+    readonly serviceKey: string;                         /** 目标服务键名 */
+    readonly memberName: string;                         /** 待访问成员名称 */
+    readonly expectedKind: ServiceExportSpec['kind'];    /** 期望导出类别（method / readonly） */
+    readonly from: string;                               /** 发起调用的源插件名 */
+    readonly reason: string;                             /** 本次跨插件访问业务理由 */
+  }): void {
+    // 1. O(1) 定位目标服务的 ModuleManifest（未登记直接阻断）。
+    const manifest = this.manifestsByServiceKey.get(input.serviceKey);
+    if (manifest === undefined) {
+      throw new Error(`[Bus] 拒绝访问未登记服务 "${input.serviceKey}"（调用方：${input.from}）`);
+    }
+    // 2. 核对成员是否存在于白名单以及类别（method / readonly）是否匹配。
+    const spec = manifest.exports.find((item) => item.name === input.memberName);
+    if (spec === undefined) {
+      const target = `${input.serviceKey}.${input.memberName}`;
+      throw new Error(`[Bus] 拒绝访问未导出成员 ${target}（调用方：${input.from}，理由：${input.reason}）`);
+    }
+    if (spec.kind !== input.expectedKind) {
+      const target = `${input.serviceKey}.${input.memberName}`;
+      throw new Error(`[Bus] 成员 ${target} 类别为 ${spec.kind}，禁止按 ${input.expectedKind} 方式访问`);
+    }
+  }
+
+  /**
+   * 【内部私有】以 first 语义派发事件：首个监听者返回真值即收口返回 true，否则返回 false。
    * @private
    * @param params 标准事件名称与事件载荷对象。
    * @returns 任意监听者收口返回 true，否则返回 false。
    */
   private async dispatchFirst(params: { readonly event: BusEventName; readonly payload: unknown }): Promise<boolean> {
     const runFirst = () => this.ctx.serial(params.event as never, params.payload as never);
-    const result: unknown = await this.dispatchModeStorage.run('first', runFirst);
+    const result: unknown = await this.tracer.RunWithDispatchMode({ mode: 'first', fn: runFirst });
     return result !== undefined && result !== false;
   }
 
   /**
-   * 获取当前异步上下文中绑定的会话编号（未绑定返回空串）。
-   * @private
-   * @returns 当前会话编号或空串。
-   */
-  private getCurrentSessionId(): string {
-    const storedId = this.sessionStorage.getStore();
-    if (storedId !== undefined && SAFE_SESSION_ID_RE.test(storedId)) return storedId;
-
-    return '';
-  }
-
-  /**
-   * 从跨模块方法调用上下文与实参列表提取归属会话编号。
-   * @private
-   * @param params 目标服务键名与方法实参列表。
-   * @returns 会话编号或空串。
-   */
-  private resolveCallSessionId(params: { readonly plugin: ServiceKey; readonly args: readonly unknown[] }): string {
-    const activeSid = this.getCurrentSessionId();
-    if (activeSid.length > 0) return activeSid;
-
-    for (const arg of params.args) {
-      if (typeof arg === 'string') {
-        // 仅对 sessions/sessionStore 的首参字符串按会话 ID 匹配，防文件路径误匹配。
-        if (params.plugin === 'sessions' || params.plugin === 'sessionStore') {
-          const directSid = traceSummary.提取会话编号(arg);
-          if (directSid.length > 0) return directSid;
-        }
-        continue;
-      }
-      const extractedSid = traceSummary.提取会话编号(arg);
-      if (extractedSid.length > 0) return extractedSid;
-    }
-    return '';
-  }
-
-  /**
-   * 尝试获取已挂载的 Resources 服务实例（挂载首位之前返回 undefined）。
+   * 【内部私有】尝试获取已挂载的 Resources 服务实例（仅用于 Mount 状态台账与 On 绑定登记）。
    * @private
    * @returns Resources 服务实例或 undefined。
    */
@@ -414,9 +514,9 @@ export class Bus {
   }
 
   /**
-   * 读取并校验目标服务实例已挂载到 Cordis 上下文。
+   * 【内部私有】读取并校验目标服务实例已挂载到 Cordis 上下文。
    * @private
-   * @param params 目标服务键名与调用源模块名。
+   * @param params 目标服务键名与调用源插件名。
    * @returns 服务对象记录。
    */
   private getServiceObject(params: { readonly serviceKey: string; readonly from: string }): Record<string, unknown> {
@@ -425,166 +525,5 @@ export class Bus {
       throw new Error(`[Bus] 目标服务 "${params.serviceKey}" 尚未挂载（调用方：${params.from}）`);
     }
     return serviceObj as Record<string, unknown>;
-  }
-
-  /**
-   * 运行时对照 manifest.exports 校验跨模块调用或只读读取是否合法，未声明直接抛错。
-   * @private
-   * @param params 服务键名、成员名、期望访问类别、发起模块与理由。
-   */
-  private assertExportAllowed(params: {
-    readonly serviceKey: string;                         /** 目标服务键名 */
-    readonly memberName: string;                         /** 目标成员名 */
-    readonly expectedKind: ServiceExportSpec['kind'];    /** 期望访问类别 */
-    readonly from: string;                               /** 发起调用的源模块 */
-    readonly reason: string;                             /** 业务调用理由 */
-  }): void {
-    const manifest = this.findManifest({ key: params.serviceKey, byService: true });
-    if (manifest === undefined) {
-      throw new Error(`[Bus] 拒绝访问未登记服务 "${params.serviceKey}"（调用方：${params.from}）`);
-    }
-    const spec = manifest.exports.find((item) => item.name === params.memberName);
-    if (spec === undefined) {
-      const target = `${params.serviceKey}.${params.memberName}`;
-      throw new Error(`[Bus] 拒绝访问未导出成员 ${target}（调用方：${params.from}，理由：${params.reason}）`);
-    }
-    if (spec.kind !== params.expectedKind) {
-      const target = `${params.serviceKey}.${params.memberName}`;
-      throw new Error(`[Bus] 成员 ${target} 类别为 ${spec.kind}，禁止按 ${params.expectedKind} 方式访问`);
-    }
-  }
-
-  /**
-   * 运行时对照 manifest.emits 校验事件发出是否合法且投递语义一致。
-   * @private
-   * @param params 发出模块名称、标准事件名与投递语义。
-   */
-  private assertEmitDeclared(params: {
-    readonly moduleName: string;         /** 发出事件的模块名称 */
-    readonly eventName: string;          /** 标准事件名称 */
-    readonly mode: EventDispatchMode;    /** 事件投递语义 */
-  }): void {
-    const manifest = this.findManifest({ key: params.moduleName, byService: false });
-    if (manifest === undefined) {
-      throw new Error(`[Bus] 拒绝发出事件：模块 "${params.moduleName}" 未登记 manifest`);
-    }
-    const emitSpec = manifest.emits.find((item) => item.event === params.eventName);
-    if (emitSpec === undefined) {
-      throw new Error(`[Bus] 拒绝发出未声明事件：${params.moduleName} 未声明 "${params.eventName}"`);
-    }
-    if (emitSpec.mode !== params.mode) {
-      throw new Error(`[Bus] 事件语义不匹配：${params.eventName} 应为 ${emitSpec.mode}`);
-    }
-  }
-
-  /**
-   * 按服务键名或模块名查找清单（优先本地索引，回落 Resources 清单表）。
-   * @private
-   * @param params 查找键名与匹配维度开关。
-   * @returns 命中的 ModuleManifest 或 undefined。
-   */
-  private findManifest(params: { readonly key: string; readonly byService: boolean }): ModuleManifest | undefined {
-    const local = [...this.manifestsByName.values()];
-    if (params.byService) {
-      const localMatch = local.find((item) => item.serviceKey === params.key);
-      if (localMatch !== undefined) return localMatch;
-
-      const resources = this.getResourcesService();
-      if (resources === undefined) return undefined;
-      return resources.listModuleManifests().find((item) => item.serviceKey === params.key);
-    }
-
-    const directMatch = this.manifestsByName.get(params.key);
-    if (directMatch !== undefined) return directMatch;
-
-    const resources = this.getResourcesService();
-    if (resources === undefined) return undefined;
-    return resources.listModuleManifests().find((item) => item.name === params.key);
-  }
-
-  /**
-   * 向终端、测试观察回调及指定日志路径写入一行文本。
-   * @private
-   * @param params 已格式化的单行日志与目标落盘文件绝对路径。
-   */
-  private emitLineToOutputs(params: { readonly line: string; readonly targetFile: string }): void {
-    if (this.consoleLog) {
-      console.log(params.line);
-    }
-    if (params.targetFile.length > 0) {
-      fs.appendFileSync(params.targetFile, `${params.line}\n`, 'utf8');
-    }
-    if (this.onLog !== undefined) {
-      this.onLog(params.line);
-    }
-  }
-
-  /**
-   * 确保单会话首次产生日志时，在总日志记入一条清晰指针行。
-   * @private
-   * @param sessionId 会话编号。
-   */
-  private announceSessionPointer(sessionId: string): void {
-    if (this.announcedSessions.has(sessionId)) return;
-
-    this.announcedSessions.add(sessionId);
-    const pointerLine = traceFormat.格式化会话指针行({
-      sessionId,
-      relativeLogPath: `logs/sessions/${sessionId}.log`,
-    });
-    this.emitLineToOutputs({ line: pointerLine, targetFile: this.logFilePath });
-  }
-
-  /**
-   * 在静默日志上下文内执行回调（供前端高频只读轮询跳过总线日志输出）。
-   * @template T
-   * @param fn 待执行的同步或异步回调。
-   * @returns 回调返回值。
-   */
-  runSilent<T>(fn: () => T): T { return this.silentStorage.run(true, fn); }
-
-  /**
-   * 输出渠道 HTTP 入口竖线记录（归属会话时写入切片日志，否则写入总日志）。
-   * @param params 包含 HTTP 信息字典与可选关联会话编号。
-   */
-  logHttp(params: { readonly info: Record<string, unknown>; readonly sessionId?: string }): void {
-    const location = traceFormat.抓取调用位置({ stackText: new Error().stack, rootDir: APP_DIR });
-    let targetSid = '';
-    if (params.sessionId !== undefined && SAFE_SESSION_ID_RE.test(params.sessionId)) {
-      targetSid = params.sessionId;
-    }
-    if (targetSid.length === 0) {
-      targetSid = this.getCurrentSessionId();
-    }
-    this.writeLog({
-      line: traceFormat.formatBusLine({ kind: 'HTTP', info: { ...params.info, location } }),
-      sessionId: targetSid,
-    });
-  }
-
-  /**
-   * 按两级日志路由输出总线竖线日志：有会话编号归入切片文件，全局调用归入每日总日志。
-   * @private
-   * @param params 单行日志文本与关联会话编号。
-   */
-  private writeLog(params: { readonly line: string; readonly sessionId: string }): void {
-    if (!this.enableLog || this.silentStorage.getStore() === true) return;
-
-    // 有归属会话时：总日志仅打一次 [SESSION] 指针行，细节全量路由到单会话切片文件。
-    if (params.sessionId.length > 0) {
-      this.announceSessionPointer(params.sessionId);
-      let sessionLogFile = '';
-      if (this.sessionsLogDirPath.length > 0) {
-        if (!this.sessionsDirReady) {
-          fs.mkdirSync(this.sessionsLogDirPath, { recursive: true });
-          this.sessionsDirReady = true;
-        }
-        sessionLogFile = this.getSessionLogPath(params.sessionId);
-      }
-      this.emitLineToOutputs({ line: params.line, targetFile: sessionLogFile });
-      return;
-    }
-
-    this.emitLineToOutputs({ line: params.line, targetFile: this.logFilePath });
   }
 }

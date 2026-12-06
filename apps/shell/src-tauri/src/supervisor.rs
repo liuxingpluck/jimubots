@@ -43,15 +43,20 @@ pub fn parse_shell_version_from_json(raw_json: &str) -> String {
     normalized.to_string()
 }
 
-/// 统一格式化桌面原生窗口与托盘标题文本（`积木AI v<version>`）。
-pub fn format_window_title(version: &str) -> String {
+/// 按运行档案统一格式化桌面原生窗口与托盘标题文本（如 `积木AI v<version>` 或 `积木AI S8 v<version>`）。
+pub fn format_window_title_for_profile(profile: &ShellProfile, version: &str) -> String {
     let normalized = version.trim().trim_start_matches(['v', 'V']).trim();
     let effective = if normalized.is_empty() {
         SHELL_VERSION
     } else {
         normalized
     };
-    format!("积木AI v{effective}")
+    format!("{} v{effective}", profile.app_display_name)
+}
+
+/// 统一格式化桌面原生窗口与托盘标题文本（`积木AI v<version>`）。
+pub fn format_window_title(version: &str) -> String {
+    format_window_title_for_profile(&ShellProfile::legacy(), version)
 }
 
 /// JimuBots 桌面壳子本机回环控制 API 默认端口（独立端口段 30185~30189）。
@@ -65,6 +70,18 @@ pub const DEFAULT_TRIAL_PORT: u16 = 30189;
 
 /// 默认同级数据目录名。
 pub const DEFAULT_DATA_DIR_NAME: &str = "jimubotsData";
+
+/// 独立隔离版本（S8 / 28 等）桌面壳子本机回环控制 API 默认端口（独立端口段 30085~30089）。
+pub const ISOLATED_SHELL_CONTROL_PORT: u16 = 30085;
+
+/// 独立隔离版本主服务默认端口（独立端口段 30085~30089）。
+pub const ISOLATED_SERVER_PORT: u16 = 30086;
+
+/// 独立隔离版本热更新试跑专属端口（绝不碰撞 30086 / 30186）。
+pub const ISOLATED_TRIAL_PORT: u16 = 30089;
+
+/// 独立隔离版本默认同级数据目录名。
+pub const ISOLATED_DATA_DIR_NAME: &str = "jimubotsDataS8";
 
 /// 唯一允许访问的本机回环地址，避免触发 Windows 防火墙弹窗。
 pub const LOOPBACK_HOST: &str = "127.0.0.1";
@@ -81,6 +98,110 @@ const LAST_ERROR_FILE: &str = "last-error.txt";
 const HOT_UPDATE_SCAN_INTERVAL: Duration = Duration::from_millis(2500);
 const HOT_UPDATE_TRIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const HOT_UPDATE_READY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 按当前可执行文件 stem 自动推导的桌面壳子运行档案（隔离线上 `:30186` 与独立 S8 / 28 `:30086`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellProfile {
+    pub exe_stem: String,
+    pub is_isolated: bool,
+    pub instance_tag: Option<String>,
+    pub app_display_name: String,
+    pub backend_exe_stem: String,
+    pub default_runtime_dir: String,
+    pub default_data_dir: String,
+    pub default_server_port: u16,
+    pub default_control_port: u16,
+    pub default_trial_port: u16,
+    pub mutex_prefix: String,
+}
+
+impl ShellProfile {
+    /// 返回传统线上默认档案（`jimubots.exe` / `:30186` / `jimubotsData`）。
+    pub fn legacy() -> Self {
+        Self {
+            exe_stem: "jimubots".to_string(),
+            is_isolated: false,
+            instance_tag: None,
+            app_display_name: "积木AI".to_string(),
+            backend_exe_stem: BACKEND_EXE_STEM.to_string(),
+            default_runtime_dir: "runtime".to_string(),
+            default_data_dir: DEFAULT_DATA_DIR_NAME.to_string(),
+            default_server_port: DEFAULT_SERVER_PORT,
+            default_control_port: DEFAULT_SHELL_CONTROL_PORT,
+            default_trial_port: DEFAULT_TRIAL_PORT,
+            mutex_prefix: "Local\\JimuBotsShell_v08".to_string(),
+        }
+    }
+
+    /// 返回当前平台对应的后端可执行文件名（如 `jimubots-server.exe` 或 `jimubotsS8-server.exe`）。
+    pub fn backend_binary_name(&self) -> String {
+        expected_backend_binary_name_for_stem(&self.backend_exe_stem)
+    }
+}
+
+fn is_cargo_test_runner_stem(lower_stem: &str) -> bool {
+    if lower_stem == "jimubots_shell_lib" || lower_stem.starts_with("jimubots_shell_lib-") {
+        return true;
+    }
+    lower_stem
+        .strip_prefix("jimubots-")
+        .is_some_and(|rest| rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// 根据可执行文件 stem 推导运行档案：
+/// - 裸 `jimubots` 或开发测试默认（含 Cargo test runner）：100% 保持线上 `:30186` / `jimubotsData` / `jimubots-server`；
+/// - 带后缀 `jimubots*`（如 `jimubotsS8`、`jimubots28`）：自动切换 `<stem>-server`、`jimubotsDataS8`、`30086/30085/30089` 与独立互斥锁前缀。
+pub fn resolve_shell_profile(exe_stem: &str) -> ShellProfile {
+    let trimmed = exe_stem.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.is_empty()
+        || lower == "jimubots"
+        || is_cargo_test_runner_stem(&lower)
+        || !lower.starts_with("jimubots")
+    {
+        return ShellProfile::legacy();
+    }
+
+    let raw_suffix = &trimmed["jimubots".len()..];
+    let tag = raw_suffix.trim_matches(|c: char| matches!(c, '-' | '_' | '.' | ' '));
+    if tag.is_empty() {
+        return ShellProfile::legacy();
+    }
+
+    ShellProfile {
+        exe_stem: trimmed.to_string(),
+        is_isolated: true,
+        instance_tag: Some(tag.to_string()),
+        app_display_name: format!("积木AI {tag}"),
+        backend_exe_stem: format!("{trimmed}-server"),
+        default_runtime_dir: format!("runtime{tag}"),
+        default_data_dir: ISOLATED_DATA_DIR_NAME.to_string(),
+        default_server_port: ISOLATED_SERVER_PORT,
+        default_control_port: ISOLATED_SHELL_CONTROL_PORT,
+        default_trial_port: ISOLATED_TRIAL_PORT,
+        mutex_prefix: format!("Local\\JimuBotsShell_{trimmed}"),
+    }
+}
+
+/// 从当前进程 `std::env::current_exe()` 的文件名 stem 推导壳子运行档案。
+pub fn resolve_current_shell_profile() -> ShellProfile {
+    let stem = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().and_then(|s| s.to_str()).map(str::to_string))
+        .unwrap_or_default();
+    resolve_shell_profile(&stem)
+}
+
+/// 计算指定运行档案与数据目录对应的 Windows 单实例互斥锁全名。
+pub fn build_single_instance_mutex_name(profile: &ShellProfile, data_dir: &Path) -> String {
+    let norm = data_dir.to_string_lossy().to_ascii_lowercase();
+    let mut hash: u32 = 0x811c_9dc5;
+    for b in norm.as_bytes() {
+        hash ^= u32::from(*b);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    format!("{}_{hash:08x}", profile.mutex_prefix)
+}
 
 /// 解析后的命令行开关。
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -189,6 +310,7 @@ impl BackendTarget {
 /// 完成入口校验与环境变量锁定后的壳子配置快照。
 #[derive(Debug, Clone)]
 pub struct ShellConfig {
+    pub profile: ShellProfile,
     pub paths: PortablePaths,
     pub data_dir_path: PathBuf,
     pub runtime_dir_path: PathBuf,
@@ -415,7 +537,7 @@ pub fn probe_dir_writable(dir: &Path) -> bool {
 }
 
 #[cfg(debug_assertions)]
-fn collect_debug_dev_data_candidates(exe_dir: &Path) -> Vec<PathBuf> {
+fn collect_debug_dev_data_candidates_for(exe_dir: &Path, default_data_dir_name: &str) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(raw_env) = std::env::var_os("JIMUBOTS_DEV_DATA_CANDIDATES") {
         for candidate in std::env::split_paths(&raw_env) {
@@ -425,23 +547,21 @@ fn collect_debug_dev_data_candidates(exe_dir: &Path) -> Vec<PathBuf> {
         }
     }
     if let Some(parent) = exe_dir.parent() {
-        candidates.push(parent.join(DEFAULT_DATA_DIR_NAME));
+        candidates.push(parent.join(default_data_dir_name));
     }
     candidates
 }
 
 #[cfg(not(debug_assertions))]
-fn collect_debug_dev_data_candidates(_exe_dir: &Path) -> Vec<PathBuf> {
+fn collect_debug_dev_data_candidates_for(_exe_dir: &Path, _default_data_dir_name: &str) -> Vec<PathBuf> {
     Vec::new()
 }
 
-/// 跨平台解析数据目录与热更新 runtime 目录：
-/// 1. CLI `--data` 与 `JIMUBOTS_DATA_DIR` 永远最高优先；
-/// 2. Windows 便携同级 `jimubotsData`（含 `config.yaml` 或 `exe_dir` 可写）100% 保持原行为；
-/// 3. macOS `.app` 在同级便携目录不可写或处于 AppTranslocation 时自动回退 `~/Library/Application Support/JimuBots/jimubotsData`；
-/// 4. Linux AppImage 或只读 `exe_dir` 自动回退 `$XDG_DATA_HOME/jimubots` 或 `~/.local/share/jimubots`；
-/// 5. 当 `exe_dir` 不可写（macOS `.app` / Linux AppImage / 只读安装目录）时，热更新 `runtime_dir` 自动回退至 `<data_dir>/runtime`。
-pub fn resolve_data_dir_for(probe: &DataDirProbe<'_>) -> Result<ResolvedDataDir, String> {
+/// 按给定默认数据目录名跨平台解析数据目录与热更新 runtime 目录。
+pub fn resolve_data_dir_for_profile(
+    probe: &DataDirProbe<'_>,
+    default_data_dir_name: &str,
+) -> Result<ResolvedDataDir, String> {
     let bundle = macos_app_bundle_dirs(probe.exe_dir);
     let exe_writable = bundle.is_none() && !probe.appimage && (probe.is_writable_dir)(probe.exe_dir);
     let runtime_for = |data: &Path| {
@@ -474,15 +594,15 @@ pub fn resolve_data_dir_for(probe: &DataDirProbe<'_>) -> Result<ResolvedDataDir,
         return done(absolutize_data_path(PathBuf::from(raw_env), probe.cwd), DataDirSource::Env);
     }
 
-    let sibling_default = probe.exe_dir.join(DEFAULT_DATA_DIR_NAME);
+    let sibling_default = probe.exe_dir.join(default_data_dir_name);
     if sibling_default.join(CONFIG_FILE_NAME).is_file() {
         return done(sibling_default, DataDirSource::PortableSibling);
     }
 
-    // macOS `.app/Contents/MacOS/` 打包态：未触发 AppTranslocation 且同级存在可写 `jimubotsData` 时优先便携模式，
-    // 否则在 macOS 上自动回退 `~/Library/Application Support/JimuBots/jimubotsData`（绝不写入签名包内部）。
+    // macOS `.app/Contents/MacOS/` 打包态：未触发 AppTranslocation 且同级存在可写数据目录时优先便携模式，
+    // 否则在 macOS 上自动回退 `~/Library/Application Support/JimuBots/<default_data_dir_name>`（绝不写入签名包内部）。
     if let Some(bundle_dirs) = bundle.as_ref() {
-        let beside_app_data = bundle_dirs.bundle_parent.join(DEFAULT_DATA_DIR_NAME);
+        let beside_app_data = bundle_dirs.bundle_parent.join(default_data_dir_name);
         let beside_present =
             beside_app_data.join(CONFIG_FILE_NAME).is_file() || beside_app_data.is_dir();
         if !is_macos_translocated(probe.exe_dir)
@@ -500,7 +620,7 @@ pub fn resolve_data_dir_for(probe: &DataDirProbe<'_>) -> Result<ResolvedDataDir,
                     .join("Library")
                     .join("Application Support")
                     .join("JimuBots")
-                    .join(DEFAULT_DATA_DIR_NAME),
+                    .join(default_data_dir_name),
                 DataDirSource::MacAppSupport,
             );
         }
@@ -522,7 +642,7 @@ pub fn resolve_data_dir_for(probe: &DataDirProbe<'_>) -> Result<ResolvedDataDir,
             }
             if let Some(local_app_data) = probe.local_app_data {
                 return done(
-                    local_app_data.join("JimuBots").join(DEFAULT_DATA_DIR_NAME),
+                    local_app_data.join("JimuBots").join(default_data_dir_name),
                     DataDirSource::WindowsLocalAppData,
                 );
             }
@@ -540,7 +660,7 @@ pub fn resolve_data_dir_for(probe: &DataDirProbe<'_>) -> Result<ResolvedDataDir,
                     .join("Library")
                     .join("Application Support")
                     .join("JimuBots")
-                    .join(DEFAULT_DATA_DIR_NAME),
+                    .join(default_data_dir_name),
                 DataDirSource::MacAppSupport,
             )
         }
@@ -554,17 +674,33 @@ pub fn resolve_data_dir_for(probe: &DataDirProbe<'_>) -> Result<ResolvedDataDir,
                 .map(Path::to_path_buf)
                 .or_else(|| probe.home.map(|h| h.join(".local").join("share")))
                 .ok_or_else(|| "无法解析 XDG_DATA_HOME 或 HOME，无法定位用户数据目录".to_string())?;
-            done(xdg_base.join("jimubots"), DataDirSource::LinuxXdg)
+            let xdg_subdir = if default_data_dir_name == DEFAULT_DATA_DIR_NAME {
+                "jimubots".to_string()
+            } else {
+                format!("jimubots-{}", default_data_dir_name.to_ascii_lowercase())
+            };
+            done(xdg_base.join(xdg_subdir), DataDirSource::LinuxXdg)
         }
     }
 }
 
-/// 解析数据目录绝对路径：CLI `--data` > `JIMUBOTS_DATA_DIR` > 同级便携 `jimubotsData` > 平台用户目录回退。
-pub fn resolve_data_dir(
+/// 跨平台解析数据目录与热更新 runtime 目录：
+/// 1. CLI `--data` 与 `JIMUBOTS_DATA_DIR` 永远最高优先；
+/// 2. Windows 便携同级 `jimubotsData`（含 `config.yaml` 或 `exe_dir` 可写）100% 保持原行为；
+/// 3. macOS `.app` 在同级便携目录不可写或处于 AppTranslocation 时自动回退 `~/Library/Application Support/JimuBots/jimubotsData`；
+/// 4. Linux AppImage 或只读 `exe_dir` 自动回退 `$XDG_DATA_HOME/jimubots` 或 `~/.local/share/jimubots`；
+/// 5. 当 `exe_dir` 不可写（macOS `.app` / Linux AppImage / 只读安装目录）时，热更新 `runtime_dir` 自动回退至 `<data_dir>/runtime`。
+pub fn resolve_data_dir_for(probe: &DataDirProbe<'_>) -> Result<ResolvedDataDir, String> {
+    resolve_data_dir_for_profile(probe, DEFAULT_DATA_DIR_NAME)
+}
+
+/// 按给定默认数据目录名解析数据目录绝对路径。
+pub fn resolve_data_dir_with_profile(
     cli_data: Option<&Path>,
     env_data: Option<&str>,
     exe_dir: &Path,
     cwd: &Path,
+    default_data_dir_name: &str,
 ) -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -572,7 +708,7 @@ pub fn resolve_data_dir(
     let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let appimage = std::env::var_os("APPIMAGE").is_some();
-    let dev_candidates = collect_debug_dev_data_candidates(exe_dir);
+    let dev_candidates = collect_debug_dev_data_candidates_for(exe_dir, default_data_dir_name);
     let probe = DataDirProbe {
         cli_data,
         env_data,
@@ -586,7 +722,17 @@ pub fn resolve_data_dir(
         dev_candidates: &dev_candidates,
         is_writable_dir: &probe_dir_writable,
     };
-    resolve_data_dir_for(&probe).map(|resolved| resolved.data_dir)
+    resolve_data_dir_for_profile(&probe, default_data_dir_name).map(|resolved| resolved.data_dir)
+}
+
+/// 解析数据目录绝对路径：CLI `--data` > `JIMUBOTS_DATA_DIR` > 同级便携 `jimubotsData` > 平台用户目录回退。
+pub fn resolve_data_dir(
+    cli_data: Option<&Path>,
+    env_data: Option<&str>,
+    exe_dir: &Path,
+    cwd: &Path,
+) -> Result<PathBuf, String> {
+    resolve_data_dir_with_profile(cli_data, env_data, exe_dir, cwd, DEFAULT_DATA_DIR_NAME)
 }
 
 /// 剥离 YAML 行内 `#` 注释（保留引号内字符）。
@@ -691,8 +837,12 @@ pub fn parse_shell_control_port_from_config_yaml(yaml_text: &str) -> Option<u16>
     parse_section_port_from_config_yaml(yaml_text, "ports", "shell")
 }
 
-/// 解析最终生效端口：CLI `--port` > `<dataDir>/config.yaml` `server.port` > 默认 `30186`。
-pub fn resolve_effective_port(cli_port: Option<u16>, config_yaml_path: &Path) -> u16 {
+/// 解析最终生效端口（支持指定运行档案回退默认端口）：CLI `--port` > `<dataDir>/config.yaml` `server.port` > `default_port`。
+pub fn resolve_effective_port_with_default(
+    cli_port: Option<u16>,
+    config_yaml_path: &Path,
+    default_port: u16,
+) -> u16 {
     if let Some(port) = cli_port {
         return port;
     }
@@ -701,38 +851,54 @@ pub fn resolve_effective_port(cli_port: Option<u16>, config_yaml_path: &Path) ->
             return port;
         }
     }
-    DEFAULT_SERVER_PORT
+    default_port
 }
 
-/// 解析壳子本机回环控制 API 端口：`<dataDir>/config.yaml` `ports.shell` > 默认 `30185`。
-pub fn resolve_shell_control_port(config_yaml_path: &Path) -> u16 {
+/// 解析最终生效端口：CLI `--port` > `<dataDir>/config.yaml` `server.port` > 默认 `30186`。
+pub fn resolve_effective_port(cli_port: Option<u16>, config_yaml_path: &Path) -> u16 {
+    resolve_effective_port_with_default(cli_port, config_yaml_path, DEFAULT_SERVER_PORT)
+}
+
+/// 解析壳子本机回环控制 API 端口（支持指定运行档案回退默认端口）：`<dataDir>/config.yaml` `ports.shell` > `default_port`。
+pub fn resolve_shell_control_port_with_default(config_yaml_path: &Path, default_port: u16) -> u16 {
     if let Ok(text) = fs::read_to_string(config_yaml_path) {
         if let Some(port) = parse_shell_control_port_from_config_yaml(&text) {
             return port;
         }
     }
-    DEFAULT_SHELL_CONTROL_PORT
+    default_port
+}
+
+/// 解析壳子本机回环控制 API 端口：`<dataDir>/config.yaml` `ports.shell` > 默认 `30185`。
+pub fn resolve_shell_control_port(config_yaml_path: &Path) -> u16 {
+    resolve_shell_control_port_with_default(config_yaml_path, DEFAULT_SHELL_CONTROL_PORT)
+}
+
+/// 按给定后端基础名与目标平台标志返回主服务二进制文件名。
+pub fn expected_backend_binary_name_for_stem_windows(
+    backend_stem: &str,
+    is_windows: bool,
+) -> String {
+    if is_windows {
+        format!("{backend_stem}.exe")
+    } else {
+        backend_stem.to_string()
+    }
+}
+
+/// 按给定后端基础名返回当前平台的主服务二进制文件名。
+pub fn expected_backend_binary_name_for_stem(backend_stem: &str) -> String {
+    expected_backend_binary_name_for_stem_windows(backend_stem, cfg!(windows))
 }
 
 /// 按目标平台标志返回主服务二进制文件名（Windows 为 `jimubots-server.exe`，非 Windows 为 `jimubots-server`）。
 pub fn expected_backend_binary_name_for_windows(is_windows: bool) -> String {
-    if is_windows {
-        format!("{BACKEND_EXE_STEM}.exe")
-    } else {
-        BACKEND_EXE_STEM.to_string()
-    }
+    expected_backend_binary_name_for_stem_windows(BACKEND_EXE_STEM, is_windows)
 }
 
 /// 返回当前平台的主服务二进制文件名（`#[cfg(windows)]` 为 `jimubots-server.exe`，`#[cfg(not(windows))]` 为 `jimubots-server`）。
 pub fn expected_backend_binary_name() -> String {
-    #[cfg(windows)]
-    {
-        expected_backend_binary_name_for_windows(true)
-    }
-    #[cfg(not(windows))]
-    {
-        expected_backend_binary_name_for_windows(false)
-    }
+    expected_backend_binary_name_for_stem(BACKEND_EXE_STEM)
 }
 
 /// macOS `.app` 应用包目录布局解析结果（`*.app/Contents/MacOS/` -> `Contents/Resources/` 与 `.app` 上级目录）。
@@ -766,18 +932,19 @@ pub fn macos_app_bundle_dirs(exe_dir: &Path) -> Option<MacOsBundleDirs> {
     })
 }
 
-/// 定位后端启动目标（支持优先探测可写热更新 `runtime_dir`）：
+/// 按指定后端基础名定位启动目标（支持优先探测可写热更新 `runtime_dir`）：
 /// 1. 若提供了独立热更新 `runtime_dir`（如 macOS `.app` / Linux AppImage 回退到 `<data_dir>/runtime`），优先其内二进制；
-/// 2. 其次探测同级 `runtime/jimubots-server(.exe)`；
-/// 3. 其次兼容回退同级 `jimubots-server(.exe)`（含 macOS `Contents/MacOS/jimubots-server`）；
+/// 2. 其次探测同级 `runtime/<backend_stem>(.exe)`；
+/// 3. 其次兼容回退同级 `<backend_stem>(.exe)`（含 macOS `Contents/MacOS/<backend_stem>`）；
 /// 4. macOS `.app` 应用包内依次探测 `Contents/Resources/runtime/`、`Contents/Resources/` 与 `.app` 同级 `runtime/`；
-/// 5. 仅开发构建（`debug_assertions`）无编译产物时回退 `bun src/Main.ts`。
-pub fn discover_backend_target_with_runtime(
+/// 5. 仅开发构建（`debug_assertions`）无编译产物时回退 `bun src/Serve.js`（兼容旧 `src/Main.ts`）。
+pub fn discover_backend_target_with_profile(
     exe_dir: &Path,
     cwd: &Path,
     runtime_dir: Option<&Path>,
+    backend_stem: &str,
 ) -> BackendTarget {
-    let exe_name = expected_backend_binary_name();
+    let exe_name = expected_backend_binary_name_for_stem(backend_stem);
     let exe_runtime_dir = exe_dir.join("runtime");
 
     if let Some(custom_runtime) = runtime_dir {
@@ -822,8 +989,16 @@ pub fn discover_backend_target_with_runtime(
         let mut cursor = Some(start_dir);
         for _ in 0..7 {
             let Some(dir) = cursor else { break };
-            let entry = dir.join("src").join("Main.ts");
-            if entry.is_file() {
+            let serve_entry = dir.join("src").join("Serve.js");
+            let legacy_entry = dir.join("src").join("Main.ts");
+            let chosen_entry = if serve_entry.is_file() {
+                Some(serve_entry)
+            } else if legacy_entry.is_file() {
+                Some(legacy_entry)
+            } else {
+                None
+            };
+            if let Some(entry) = chosen_entry {
                 let extra_dirs = [dir.to_path_buf(), exe_dir.to_path_buf(), cwd.to_path_buf()];
                 let bun_install = std::env::var_os("BUN_INSTALL").map(PathBuf::from);
                 let bun_bin = discover_bun_executable_from_paths(
@@ -849,6 +1024,15 @@ pub fn discover_backend_target_with_runtime(
         clean_path_string(&runtime_bin),
         clean_path_string(&sibling_bin)
     ))
+}
+
+/// 定位后端启动目标（默认使用 `jimubots-server` 基础名，委托 `discover_backend_target_with_profile`）。
+pub fn discover_backend_target_with_runtime(
+    exe_dir: &Path,
+    cwd: &Path,
+    runtime_dir: Option<&Path>,
+) -> BackendTarget {
+    discover_backend_target_with_profile(exe_dir, cwd, runtime_dir, BACKEND_EXE_STEM)
 }
 
 /// 定位后端启动目标（向后兼容旧签名，内部委托 `discover_backend_target_with_runtime`）。
@@ -915,11 +1099,12 @@ fn discover_bun_executable() -> String {
     )
 }
 
-/// 按优先级定位随包分发的零密钥配置模板 `config.example.yaml`（支持 macOS `.app`、Linux AppImage/XDG 与便携目录）。
-pub fn discover_config_example_template(
+/// 按指定默认数据目录名探测随包分发的零密钥配置模板 `config.example.yaml`。
+pub fn discover_config_example_template_for(
     exe_dir: &Path,
     data_dir: &Path,
     runtime_dir: &Path,
+    default_data_dir_name: &str,
 ) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(bundle_dirs) = macos_app_bundle_dirs(exe_dir) {
@@ -928,7 +1113,7 @@ pub fn discover_config_example_template(
         candidates.push(
             bundle_dirs
                 .bundle_parent
-                .join(DEFAULT_DATA_DIR_NAME)
+                .join(default_data_dir_name)
                 .join(CONFIG_EXAMPLE_FILE_NAME),
         );
         candidates.push(bundle_dirs.bundle_parent.join("runtime").join(CONFIG_EXAMPLE_FILE_NAME));
@@ -942,26 +1127,36 @@ pub fn discover_config_example_template(
     candidates.push(runtime_dir.join(CONFIG_EXAMPLE_FILE_NAME));
     candidates.push(exe_dir.join("runtime").join(CONFIG_EXAMPLE_FILE_NAME));
     candidates.push(exe_dir.join(CONFIG_EXAMPLE_FILE_NAME));
-    candidates.push(exe_dir.join(DEFAULT_DATA_DIR_NAME).join(CONFIG_EXAMPLE_FILE_NAME));
+    candidates.push(exe_dir.join(default_data_dir_name).join(CONFIG_EXAMPLE_FILE_NAME));
     candidates.push(data_dir.join(CONFIG_EXAMPLE_FILE_NAME));
 
     candidates.into_iter().find(|path| path.is_file())
 }
 
-/// 首次启动安全预置 `<data_dir>/config.yaml`：
-/// 仅当 `<data_dir>/config.yaml` 尚未存在时，才从随包分发的 `config.example.yaml` 原子新建一份（绝不覆盖已有配置）；
-/// 若未找到模板则安静返回 `Ok(None)`，兼容开发态与自定义配置目录。
-pub fn seed_config_yaml_if_missing(
+/// 按优先级定位随包分发的零密钥配置模板 `config.example.yaml`（支持 macOS `.app`、Linux AppImage/XDG 与便携目录）。
+pub fn discover_config_example_template(
     exe_dir: &Path,
     data_dir: &Path,
     runtime_dir: &Path,
+) -> Option<PathBuf> {
+    discover_config_example_template_for(exe_dir, data_dir, runtime_dir, DEFAULT_DATA_DIR_NAME)
+}
+
+/// 首次启动安全预置 `<data_dir>/config.yaml`（支持自定义默认数据目录名）。
+pub fn seed_config_yaml_if_missing_for(
+    exe_dir: &Path,
+    data_dir: &Path,
+    runtime_dir: &Path,
+    default_data_dir_name: &str,
 ) -> Result<Option<PathBuf>, String> {
     let config_path = data_dir.join(CONFIG_FILE_NAME);
     if fs::symlink_metadata(&config_path).is_ok() {
         return Ok(None);
     }
 
-    let Some(template_path) = discover_config_example_template(exe_dir, data_dir, runtime_dir) else {
+    let Some(template_path) =
+        discover_config_example_template_for(exe_dir, data_dir, runtime_dir, default_data_dir_name)
+    else {
         return Ok(None);
     };
 
@@ -1012,14 +1207,26 @@ pub fn seed_config_yaml_if_missing(
     Ok(Some(template_path))
 }
 
-/// 在 Tauri/WebView2 初始化之前完成便携目录创建与环境变量锁定，确保 Windows 便携态零写 `C:\` 且 macOS/Linux 只读包安全回退。
-pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
-    let cwd = std::env::current_dir().unwrap_or_else(|_| exe_dir.clone());
+/// 首次启动安全预置 `<data_dir>/config.yaml`：
+/// 仅当 `<data_dir>/config.yaml` 尚未存在时，才从随包分发的 `config.example.yaml` 原子新建一份（绝不覆盖已有配置）；
+/// 若未找到模板则安静返回 `Ok(None)`，兼容开发态与自定义配置目录。
+pub fn seed_config_yaml_if_missing(
+    exe_dir: &Path,
+    data_dir: &Path,
+    runtime_dir: &Path,
+) -> Result<Option<PathBuf>, String> {
+    seed_config_yaml_if_missing_for(exe_dir, data_dir, runtime_dir, DEFAULT_DATA_DIR_NAME)
+}
+
+/// 按指定运行档案、可执行目录与当前工作目录完成便携环境解析（可选是否写入进程级环境变量）。
+pub fn resolve_shell_config_for_profile(
+    cli: &CliArgs,
+    profile: &ShellProfile,
+    exe_dir_in: &Path,
+    cwd: &Path,
+    apply_process_env: bool,
+) -> Result<ShellConfig, String> {
+    let exe_dir = exe_dir_in.to_path_buf();
     let env_data = std::env::var("JIMUBOTS_DATA_DIR").ok();
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -1027,23 +1234,36 @@ pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
     let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let appimage = std::env::var_os("APPIMAGE").is_some();
-    let dev_candidates = collect_debug_dev_data_candidates(&exe_dir);
+    let dev_candidates = collect_debug_dev_data_candidates_for(&exe_dir, &profile.default_data_dir);
 
-    let resolved = resolve_data_dir_for(&DataDirProbe {
-        cli_data: cli.data_dir.as_deref(),
-        env_data: env_data.as_deref(),
-        exe_dir: &exe_dir,
-        cwd: &cwd,
-        os: current_host_os(),
-        home: home.as_deref(),
-        xdg_data_home: xdg_data_home.as_deref(),
-        local_app_data: local_app_data.as_deref(),
-        appimage,
-        dev_candidates: &dev_candidates,
-        is_writable_dir: &probe_dir_writable,
-    })?;
+    let resolved = resolve_data_dir_for_profile(
+        &DataDirProbe {
+            cli_data: cli.data_dir.as_deref(),
+            env_data: env_data.as_deref(),
+            exe_dir: &exe_dir,
+            cwd,
+            os: current_host_os(),
+            home: home.as_deref(),
+            xdg_data_home: xdg_data_home.as_deref(),
+            local_app_data: local_app_data.as_deref(),
+            appimage,
+            dev_candidates: &dev_candidates,
+            is_writable_dir: &probe_dir_writable,
+        },
+        &profile.default_data_dir,
+    )?;
     let data_dir = resolved.data_dir;
-    let runtime_dir = resolved.runtime_dir;
+    let runtime_dir = if profile.is_isolated && resolved.runtime_dir == exe_dir.join("runtime") {
+        let isolated_runtime = exe_dir.join(&profile.default_runtime_dir);
+        let shared_runtime_bin = resolved.runtime_dir.join(profile.backend_binary_name());
+        if isolated_runtime.is_dir() || !shared_runtime_bin.is_file() {
+            isolated_runtime
+        } else {
+            resolved.runtime_dir
+        }
+    } else {
+        resolved.runtime_dir
+    };
 
     if let Err(err) = fs::create_dir_all(&data_dir) {
         return Err(format!(
@@ -1052,7 +1272,12 @@ pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
         ));
     }
 
-    match seed_config_yaml_if_missing(&exe_dir, &data_dir, &runtime_dir) {
+    let seed_result = if profile.default_data_dir == DEFAULT_DATA_DIR_NAME {
+        seed_config_yaml_if_missing(&exe_dir, &data_dir, &runtime_dir)
+    } else {
+        seed_config_yaml_if_missing_for(&exe_dir, &data_dir, &runtime_dir, &profile.default_data_dir)
+    };
+    match seed_result {
         Ok(Some(seeded_from)) => {
             eprintln!(
                 "[jimubots-shell] 已从随包模板预置初始配置：{} -> {}",
@@ -1105,7 +1330,7 @@ pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
     // 仅在 Windows 便携态重定向 WebView2 / TEMP / XDG 缓存到 data_dir；
     // Linux 保留系统 XDG 变量以免破坏 GTK 主题与桌面集成。
     #[cfg(windows)]
-    {
+    if apply_process_env {
         std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &webview2_str);
         std::env::set_var("TEMP", &tmp_str);
         std::env::set_var("TMP", &tmp_str);
@@ -1118,9 +1343,11 @@ pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
     // WebKitGTK 2.42+ 默认开启 DMABUF 硬件渲染会导致窗口纯黑屏；在初始化 GTK/WebKit 前默认禁用
     // DMABUF 渲染器（若用户显式设置了 WEBKIT_DISABLE_DMABUF_RENDERER 则尊重用户配置）。
     #[cfg(target_os = "linux")]
-    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+    if apply_process_env && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = apply_process_env;
 
     let mut warnings = Vec::new();
     for (label, val) in [
@@ -1134,9 +1361,19 @@ pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
         }
     }
 
-    let port = resolve_effective_port(cli.port, &config_path);
-    let control_port = resolve_shell_control_port(&config_path);
-    let backend_target = discover_backend_target_with_runtime(&exe_dir, &cwd, Some(&runtime_dir));
+    let port = resolve_effective_port_with_default(
+        cli.port,
+        &config_path,
+        profile.default_server_port,
+    );
+    let control_port =
+        resolve_shell_control_port_with_default(&config_path, profile.default_control_port);
+    let backend_target = discover_backend_target_with_profile(
+        &exe_dir,
+        cwd,
+        Some(&runtime_dir),
+        &profile.backend_exe_stem,
+    );
 
     let paths = PortablePaths {
         exe_dir: exe_dir_str,
@@ -1154,6 +1391,7 @@ pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
     };
 
     Ok(ShellConfig {
+        profile: profile.clone(),
         paths,
         data_dir_path: data_dir,
         runtime_dir_path: runtime_dir,
@@ -1164,10 +1402,32 @@ pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
         cli_port: cli.port,
         port,
         control_port,
-        trial_port: DEFAULT_TRIAL_PORT,
+        trial_port: profile.default_trial_port,
         tray_only: cli.tray_only,
         backend_target,
     })
+}
+
+/// 按指定运行档案、可执行目录与当前工作目录完成便携环境解析、目录创建与配置装载。
+pub fn bootstrap_portable_env_with_profile(
+    cli: &CliArgs,
+    profile: &ShellProfile,
+    exe_dir_in: &Path,
+    cwd: &Path,
+) -> Result<ShellConfig, String> {
+    resolve_shell_config_for_profile(cli, profile, exe_dir_in, cwd, true)
+}
+
+/// 在 Tauri/WebView2 初始化之前完成便携目录创建与环境变量锁定，确保 Windows 便携态零写 `C:\` 且 macOS/Linux 只读包安全回退。
+pub fn bootstrap_portable_env(cli: &CliArgs) -> Result<ShellConfig, String> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let cwd = std::env::current_dir().unwrap_or_else(|_| exe_dir.clone());
+    let profile = resolve_current_shell_profile();
+    bootstrap_portable_env_with_profile(cli, &profile, &exe_dir, &cwd)
 }
 
 /// 解析 `/api/programs` 项目的 `window_mode` 配置字符串。
@@ -1572,8 +1832,11 @@ fn ensure_not_symlink(path: &Path, label: &str) -> Result<fs::Metadata, String> 
     Ok(meta)
 }
 
-fn validate_manifest_fields(manifest: &PendingUpdateManifest) -> Result<String, String> {
-    let expected_bin = expected_backend_binary_name();
+fn validate_manifest_fields_for_stem(
+    manifest: &PendingUpdateManifest,
+    backend_stem: &str,
+) -> Result<String, String> {
+    let expected_bin = expected_backend_binary_name_for_stem(backend_stem);
     let clean_bin = manifest.binary_name.trim();
     if clean_bin.is_empty()
         || clean_bin.contains(['/', '\\', '\0'])
@@ -1598,6 +1861,11 @@ fn validate_manifest_fields(manifest: &PendingUpdateManifest) -> Result<String, 
         return Err(format!("热更新清单 sha256 格式无效：{}", manifest.sha256));
     }
     Ok(expected_sha)
+}
+
+#[allow(dead_code)]
+fn validate_manifest_fields(manifest: &PendingUpdateManifest) -> Result<String, String> {
+    validate_manifest_fields_for_stem(manifest, BACKEND_EXE_STEM)
 }
 
 fn copy_candidate_to_private_staging(candidate_path: &Path, staging_path: &Path) -> Result<(), String> {
@@ -1696,12 +1964,13 @@ fn verify_staged_binary_integrity(
     Ok(())
 }
 
-/// 校验热更新清单与目标二进制文件完整性（禁止符号链接与路径穿越、校验 SHA-256 与文件大小）。
-pub fn validate_pending_manifest(
+/// 按指定后端基础名校验热更新清单与目标二进制文件完整性（禁止符号链接与路径穿越、校验 SHA-256 与文件大小）。
+pub fn validate_pending_manifest_for_stem(
     manifest: &PendingUpdateManifest,
     candidate_path: &Path,
+    backend_stem: &str,
 ) -> Result<String, String> {
-    let expected_sha = validate_manifest_fields(manifest)?;
+    let expected_sha = validate_manifest_fields_for_stem(manifest, backend_stem)?;
 
     let meta = ensure_not_symlink(candidate_path, "待换版二进制")?;
     if !meta.file_type().is_file() || meta.len() == 0 {
@@ -1727,6 +1996,14 @@ pub fn validate_pending_manifest(
     }
 
     Ok(actual_sha)
+}
+
+/// 校验热更新清单与目标二进制文件完整性（禁止符号链接与路径穿越、校验 SHA-256 与文件大小）。
+pub fn validate_pending_manifest(
+    manifest: &PendingUpdateManifest,
+    candidate_path: &Path,
+) -> Result<String, String> {
+    validate_pending_manifest_for_stem(manifest, candidate_path, BACKEND_EXE_STEM)
 }
 
 fn append_file_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -1912,7 +2189,41 @@ pub fn format_hot_update_tray_label(st: &SupervisorStatus) -> String {
     }
 }
 
-/// 主服务进程监督器：拉起并守护 `jimubots-server.exe` / 开发态 `bun src/Main.ts`，
+/// 构造开发态 Bun 后端启动命令：`src/Serve.js` 传 `--data <dir> --port <port>`，旧版 `src/Main.ts` 传 `serve --data <dir> --port <port>`。
+pub fn build_dev_bun_command(
+    bun_bin: &str,
+    repo_root: &Path,
+    entry_path: &Path,
+    data_dir: &str,
+    port: u16,
+    is_serve_js: bool,
+) -> Command {
+    let mut cmd = Command::new(bun_bin);
+    let entry_str = clean_path_string(entry_path);
+    let port_str = port.to_string();
+    if is_serve_js {
+        cmd.args([&entry_str, "--data", data_dir, "--port", &port_str]);
+    } else {
+        cmd.args([&entry_str, "serve", "--data", data_dir, "--port", &port_str]);
+    }
+    cmd.current_dir(repo_root);
+    cmd
+}
+
+/// 构造编译态后端二进制启动命令：`*-server(.exe) serve --data <dir> --port <port>`。
+pub fn build_binary_backend_command(
+    bin_path: &Path,
+    exe_dir: &str,
+    data_dir: &str,
+    port: u16,
+) -> Command {
+    let mut cmd = Command::new(bin_path);
+    cmd.args(["serve", "--data", data_dir, "--port", &port.to_string()]);
+    cmd.current_dir(exe_dir);
+    cmd
+}
+
+/// 主服务进程监督器：拉起并守护 `jimubots-server.exe` / `jimubotsS8-server.exe` / 开发态 `bun src/Serve.js`，
 /// 并执行基于 `<dataDir>/updates/` 的安全试跑、原子换版、自动回滚与托盘/界面状态同步。
 pub struct BackendSupervisor {
     config: ShellConfig,
@@ -2106,7 +2417,11 @@ impl BackendSupervisor {
             return Err("正在执行热更新换版，请稍候".to_string());
         }
 
-        let port = resolve_effective_port(self.config.cli_port, &self.config.config_file_path);
+        let port = resolve_effective_port_with_default(
+            self.config.cli_port,
+            &self.config.config_file_path,
+            self.config.profile.default_server_port,
+        );
         let had_owned = self.terminate_owned_child_and_wait(port);
         let _ = wait_port_released(port, Duration::from_secs(4), had_owned);
 
@@ -2216,7 +2531,7 @@ impl BackendSupervisor {
     fn legacy_root_binary_path(&self) -> Option<PathBuf> {
         let exe_dir = PathBuf::from(&self.config.paths.exe_dir);
         if self.config.runtime_dir_path == exe_dir.join("runtime") {
-            Some(exe_dir.join(expected_backend_binary_name()))
+            Some(exe_dir.join(self.config.profile.backend_binary_name()))
         } else {
             None
         }
@@ -2225,7 +2540,7 @@ impl BackendSupervisor {
     fn target_binary_path(&self) -> PathBuf {
         self.config
             .runtime_dir_path
-            .join(expected_backend_binary_name())
+            .join(self.config.profile.backend_binary_name())
     }
 
     fn set_hot_update_status(
@@ -2361,7 +2676,9 @@ impl BackendSupervisor {
 
         let ver = Some(manifest.version.clone());
         let bid = Some(manifest.build_id.clone());
-        if let Err(err) = validate_manifest_fields(&manifest) {
+        if let Err(err) =
+            validate_manifest_fields_for_stem(&manifest, &self.config.profile.backend_exe_stem)
+        {
             self.record_hot_update_failure(pending_path, failed_path, last_error_path, &err, ver, bid);
             return Err(err);
         }
@@ -2392,7 +2709,11 @@ impl BackendSupervisor {
             return Err(err);
         }
 
-        let verified_sha = match validate_pending_manifest(&manifest, &staging_path) {
+        let verified_sha = match validate_pending_manifest_for_stem(
+            &manifest,
+            &staging_path,
+            &self.config.profile.backend_exe_stem,
+        ) {
             Ok(sha) => sha,
             Err(err) => {
                 let _ = remove_file_with_retry(&staging_path);
@@ -2401,7 +2722,11 @@ impl BackendSupervisor {
             }
         };
 
-        let effective_port = resolve_effective_port(self.config.cli_port, &self.config.config_file_path);
+        let effective_port = resolve_effective_port_with_default(
+            self.config.cli_port,
+            &self.config.config_file_path,
+            self.config.profile.default_server_port,
+        );
         let trial_port = self.config.trial_port;
         if trial_port == effective_port {
             let _ = remove_file_with_retry(&staging_path);
@@ -2790,7 +3115,11 @@ impl BackendSupervisor {
                 let _ = self.check_hot_update_now();
             }
 
-            let current_port = resolve_effective_port(self.config.cli_port, &self.config.config_file_path);
+            let current_port = resolve_effective_port_with_default(
+                self.config.cli_port,
+                &self.config.config_file_path,
+                self.config.profile.default_server_port,
+            );
             let snapshot = self.poll_once(current_port);
             let prog_sig = serde_json::to_string(&snapshot.programs).unwrap_or_default();
             if prog_sig != last_programs_sig {
@@ -2878,29 +3207,21 @@ impl BackendSupervisor {
                 if let Some(ref hook) = self.test_command_hook {
                     hook(bin_path, port, false)
                 } else {
-                    let mut cmd = Command::new(bin_path);
-                    cmd.args([
-                        "serve",
-                        "--data",
+                    build_binary_backend_command(
+                        bin_path,
+                        &self.config.paths.exe_dir,
                         &self.config.paths.data_dir,
-                        "--port",
-                        &port.to_string(),
-                    ]);
-                    cmd.current_dir(&self.config.paths.exe_dir);
-                    cmd
+                        port,
+                    )
                 }
                 #[cfg(not(test))]
                 {
-                    let mut cmd = Command::new(bin_path);
-                    cmd.args([
-                        "serve",
-                        "--data",
+                    build_binary_backend_command(
+                        bin_path,
+                        &self.config.paths.exe_dir,
                         &self.config.paths.data_dir,
-                        "--port",
-                        &port.to_string(),
-                    ]);
-                    cmd.current_dir(&self.config.paths.exe_dir);
-                    cmd
+                        port,
+                    )
                 }
             }
             BackendTarget::DevBun {
@@ -2908,6 +3229,9 @@ impl BackendSupervisor {
                 repo_root,
                 entry_ts,
             } => {
+                let is_serve_js = entry_ts
+                    .file_name()
+                    .is_some_and(|name| name == OsStr::new("Serve.js"));
                 eprintln!(
                     "[jimubots-shell] spawn backend dev-bun={} entry={} cwd={} --data {} --port {}",
                     bun_bin,
@@ -2920,31 +3244,25 @@ impl BackendSupervisor {
                 if let Some(ref hook) = self.test_command_hook {
                     hook(entry_ts, port, false)
                 } else {
-                    let mut cmd = Command::new(bun_bin);
-                    cmd.args([
-                        &clean_path_string(entry_ts),
-                        "serve",
-                        "--data",
+                    build_dev_bun_command(
+                        bun_bin,
+                        repo_root,
+                        entry_ts,
                         &self.config.paths.data_dir,
-                        "--port",
-                        &port.to_string(),
-                    ]);
-                    cmd.current_dir(repo_root);
-                    cmd
+                        port,
+                        is_serve_js,
+                    )
                 }
                 #[cfg(not(test))]
                 {
-                    let mut cmd = Command::new(bun_bin);
-                    cmd.args([
-                        &clean_path_string(entry_ts),
-                        "serve",
-                        "--data",
+                    build_dev_bun_command(
+                        bun_bin,
+                        repo_root,
+                        entry_ts,
                         &self.config.paths.data_dir,
-                        "--port",
-                        &port.to_string(),
-                    ]);
-                    cmd.current_dir(repo_root);
-                    cmd
+                        port,
+                        is_serve_js,
+                    )
                 }
             }
             BackendTarget::Missing(reason) => return Err(reason.clone()),
@@ -2958,14 +3276,28 @@ impl BackendSupervisor {
             .append(true)
             .open(&self.config.log_file_path)
             .map_err(|err| format!("无法打开后端日志文件：{} ({err})", self.config.paths.log_file))?;
+        let args_summary = match &target {
+            BackendTarget::DevBun { entry_ts, .. }
+                if entry_ts
+                    .file_name()
+                    .is_some_and(|name| name == OsStr::new("Serve.js")) =>
+            {
+                format!(
+                    "[--data {} --port {}]",
+                    self.config.paths.data_dir, port
+                )
+            }
+            _ => format!(
+                "[serve --data {} --port {}]",
+                self.config.paths.data_dir, port
+            ),
+        };
         let _ = writeln!(
             log_file,
-            "[jimubots-shell] spawn mode={} target={} cwd={} args=[serve --data {} --port {}]",
+            "[jimubots-shell] spawn mode={} target={} cwd={} args={args_summary}",
             target.launch_mode(),
             target.display_path(),
             self.config.paths.exe_dir,
-            self.config.paths.data_dir,
-            port
         );
         let stderr_file = log_file
             .try_clone()
@@ -3693,6 +4025,7 @@ mod tests {
             zero_c_drive_warnings: Vec::new(),
         };
         let cfg = ShellConfig {
+            profile: ShellProfile::legacy(),
             paths,
             data_dir_path: data_dir,
             runtime_dir_path: runtime_dir,
@@ -4427,6 +4760,223 @@ mod tests {
 
         sup.shutdown();
         registry.stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_shell_profile_isolates_s8_and_28_while_preserving_legacy() {
+        // 1. 传统线上名与 Cargo 测试宿主默认：100% 保持 30186 / jimubotsData / jimubots-server 不变
+        for legacy_stem in [
+            "jimubots",
+            "JimuBots",
+            "",
+            "jimubots_shell_lib-0123456789abcdef",
+            "jimubots-0123456789abcdef",
+        ] {
+            let p = resolve_shell_profile(legacy_stem);
+            assert!(!p.is_isolated, "stem={legacy_stem}");
+            assert_eq!(p.backend_exe_stem, "jimubots-server");
+            assert_eq!(p.default_data_dir, "jimubotsData");
+            assert_eq!(p.default_server_port, 30186);
+            assert_eq!(p.default_control_port, 30185);
+            assert_eq!(p.default_trial_port, 30189);
+            assert_eq!(p.app_display_name, "积木AI");
+            assert_eq!(p.mutex_prefix, "Local\\JimuBotsShell_v08");
+            assert_eq!(
+                format_window_title_for_profile(&p, "0.8.047"),
+                "积木AI v0.8.047"
+            );
+        }
+
+        // 2. jimubotsS8：自动切换 jimubotsS8-server / jimubotsDataS8 / 30086,30085,30089 / 独立互斥锁
+        let s8 = resolve_shell_profile("jimubotsS8");
+        assert!(s8.is_isolated);
+        assert_eq!(s8.exe_stem, "jimubotsS8");
+        assert_eq!(s8.instance_tag.as_deref(), Some("S8"));
+        assert_eq!(s8.backend_exe_stem, "jimubotsS8-server");
+        assert_eq!(
+            expected_backend_binary_name_for_stem_windows(&s8.backend_exe_stem, true),
+            "jimubotsS8-server.exe"
+        );
+        assert_eq!(s8.default_data_dir, "jimubotsDataS8");
+        assert_eq!(s8.default_server_port, 30086);
+        assert_eq!(s8.default_control_port, 30085);
+        assert_eq!(s8.default_trial_port, 30089);
+        assert_eq!(s8.app_display_name, "积木AI S8");
+        assert_eq!(s8.mutex_prefix, "Local\\JimuBotsShell_jimubotsS8");
+        assert_eq!(
+            format_window_title_for_profile(&s8, "0.8.047"),
+            "积木AI S8 v0.8.047"
+        );
+
+        // 3. jimubots28：自动切换 jimubots28-server / jimubotsDataS8 / 30086,30085,30089 / 独立互斥锁
+        let p28 = resolve_shell_profile("jimubots28");
+        assert!(p28.is_isolated);
+        assert_eq!(p28.exe_stem, "jimubots28");
+        assert_eq!(p28.instance_tag.as_deref(), Some("28"));
+        assert_eq!(p28.backend_exe_stem, "jimubots28-server");
+        assert_eq!(
+            expected_backend_binary_name_for_stem_windows(&p28.backend_exe_stem, true),
+            "jimubots28-server.exe"
+        );
+        assert_eq!(p28.default_data_dir, "jimubotsDataS8");
+        assert_eq!(p28.default_server_port, 30086);
+        assert_eq!(p28.default_control_port, 30085);
+        assert_eq!(p28.default_trial_port, 30089);
+        assert_eq!(p28.app_display_name, "积木AI 28");
+        assert_eq!(p28.mutex_prefix, "Local\\JimuBotsShell_jimubots28");
+        assert_eq!(
+            format_window_title_for_profile(&p28, "0.8.047"),
+            "积木AI 28 v0.8.047"
+        );
+
+        // 4. 单实例互斥锁在相同或不同数据目录均完全隔离
+        let legacy = resolve_shell_profile("jimubots");
+        let shared_dir = Path::new("portable/jimubotsDataS8");
+        let m_legacy = build_single_instance_mutex_name(&legacy, Path::new("portable/jimubotsData"));
+        let m_legacy_same = build_single_instance_mutex_name(&legacy, shared_dir);
+        let m_s8 = build_single_instance_mutex_name(&s8, shared_dir);
+        let m_28 = build_single_instance_mutex_name(&p28, shared_dir);
+        assert!(m_legacy.starts_with("Local\\JimuBotsShell_v08_"));
+        assert!(m_s8.starts_with("Local\\JimuBotsShell_jimubotsS8_"));
+        assert!(m_28.starts_with("Local\\JimuBotsShell_jimubots28_"));
+        assert_ne!(m_legacy, m_s8);
+        assert_ne!(m_legacy_same, m_s8);
+        assert_ne!(m_legacy_same, m_28);
+        assert_ne!(m_s8, m_28);
+    }
+
+    #[test]
+    fn resolve_shell_config_and_dev_serve_command_respect_profile_isolation() {
+        let root = temp_test_dir("profile-bootstrap-s8");
+        let exe_dir = root.join("stage");
+        let runtime_dir = exe_dir.join("runtime");
+        let isolated_cwd = root
+            .join("l1")
+            .join("l2")
+            .join("l3")
+            .join("l4")
+            .join("l5")
+            .join("l6")
+            .join("l7")
+            .join("l8");
+        fs::create_dir_all(&runtime_dir).expect("mkdir runtime");
+        fs::create_dir_all(&isolated_cwd).expect("mkdir isolated cwd");
+
+        // 1. S8 档案默认使用 jimubotsDataS8、30086/30085/30089 与 runtime/jimubotsS8-server(.exe)
+        let s8 = resolve_shell_profile("jimubotsS8");
+        let s8_bin = runtime_dir.join(s8.backend_binary_name());
+        fs::write(&s8_bin, b"s8-server-stub").expect("write s8 server");
+
+        let cfg = resolve_shell_config_for_profile(
+            &CliArgs::default(),
+            &s8,
+            &exe_dir,
+            &isolated_cwd,
+            false,
+        )
+        .expect("resolve s8 config");
+        assert_eq!(cfg.data_dir_path, exe_dir.join("jimubotsDataS8"));
+        assert_eq!(cfg.port, 30086);
+        assert_eq!(cfg.control_port, 30085);
+        assert_eq!(cfg.trial_port, 30089);
+        assert_eq!(cfg.backend_target, BackendTarget::Binary(s8_bin.clone()));
+
+        // 2. config.yaml 自定义端口与 --data 命令行覆盖优先于默认 S8 值
+        let custom_data = root.join("custom-s8-data");
+        fs::create_dir_all(&custom_data).expect("mkdir custom data");
+        fs::write(
+            custom_data.join("config.yaml"),
+            "server:\n  port: 30096\nports:\n  shell: 30095\n",
+        )
+        .expect("write custom config");
+        let custom_cli = CliArgs {
+            data_dir: Some(custom_data.clone()),
+            ..CliArgs::default()
+        };
+        let custom_cfg = resolve_shell_config_for_profile(
+            &custom_cli,
+            &s8,
+            &exe_dir,
+            &isolated_cwd,
+            false,
+        )
+        .expect("resolve custom s8 config");
+        assert_eq!(custom_cfg.data_dir_path, custom_data);
+        assert_eq!(custom_cfg.port, 30096);
+        assert_eq!(custom_cfg.control_port, 30095);
+
+        // 3. 热更新 manifest 严格校验对应后缀二进制名
+        let s8_sha = compute_file_sha256(&s8_bin).expect("s8 sha");
+        let s8_manifest = PendingUpdateManifest {
+            binary_name: s8.backend_binary_name(),
+            sha256: s8_sha,
+            version: "0.8.047".to_string(),
+            build_id: "b-s8-1".to_string(),
+            size_bytes: Some(b"s8-server-stub".len() as u64),
+            created_at: None,
+        };
+        assert!(
+            validate_pending_manifest_for_stem(&s8_manifest, &s8_bin, &s8.backend_exe_stem).is_ok()
+        );
+        assert!(
+            validate_pending_manifest_for_stem(&s8_manifest, &s8_bin, "jimubots-server").is_err()
+        );
+
+        // 4. 开发态回退优先识别 src/Serve.js 且传参兼容 `--data <dir> --port <port>`（不硬插 `serve`）
+        let dev_repo = isolated_cwd.join("repo");
+        let dev_exe = dev_repo.join("empty-dist");
+        fs::create_dir_all(dev_repo.join("src")).expect("mkdir dev src");
+        fs::create_dir_all(&dev_exe).expect("mkdir dev exe");
+        let serve_js = dev_repo.join("src").join("Serve.js");
+        fs::write(&serve_js, "// serve entry").expect("write Serve.js");
+
+        let discovered =
+            discover_backend_target_with_profile(&dev_exe, &dev_repo, None, &s8.backend_exe_stem);
+        assert_eq!(
+            discovered,
+            BackendTarget::DevBun {
+                bun_bin: match &discovered {
+                    BackendTarget::DevBun { bun_bin, .. } => bun_bin.clone(),
+                    _ => String::new(),
+                },
+                repo_root: dev_repo.clone(),
+                entry_ts: serve_js.clone(),
+            }
+        );
+
+        let serve_cmd = build_dev_bun_command("bun", &dev_repo, &serve_js, "jimubotsDataS8", 30086, true);
+        let serve_args: Vec<String> = serve_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            serve_args,
+            vec![
+                clean_path_string(&serve_js),
+                "--data".to_string(),
+                "jimubotsDataS8".to_string(),
+                "--port".to_string(),
+                "30086".to_string(),
+            ]
+        );
+
+        let bin_cmd = build_binary_backend_command(&s8_bin, &clean_path_string(&exe_dir), "jimubotsDataS8", 30086);
+        let bin_args: Vec<String> = bin_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            bin_args,
+            vec![
+                "serve".to_string(),
+                "--data".to_string(),
+                "jimubotsDataS8".to_string(),
+                "--port".to_string(),
+                "30086".to_string(),
+            ]
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 }

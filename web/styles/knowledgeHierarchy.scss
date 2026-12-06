@@ -1,0 +1,502 @@
+/**
+ * 积木 AI 多形态知识画布（左→右思维树 / 金字塔 / 星网双链）、掌握度徽章与双视图切换样式（纯语义 Sass）：
+ * 1. 掌握度徽章（✓ 已掌握·过一眼即可 / ★ 重点精读）与一键掌握度筛选胶囊；
+ * 2. 知识库「卡片墙 | 知识画布」双视图切换器、画布顶栏三态图形切换与右侧可调宽编辑抽屉；
+ * 3. 左→右思维树卡片（248px）、金字塔梯形层级导引带与平滑三次贝塞尔连线，完整适配 dark-tech / light 双主题。
+ */
+@use './tokens.scss' as tokens;
+
+/* ==================== 1. 掌握度徽章与筛选胶囊 ==================== */
+.jb-know-mastery-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 620;
+  line-height: 17px;
+  white-space: nowrap;
+
+  &--mastered {
+    border: 1px solid var(--jb-ok-border);
+    background: var(--jb-ok-soft);
+    color: var(--jb-ok);
+  }
+
+  &--focus {
+    border: 1px solid rgba(251, 191, 36, 0.58);
+    background: rgba(245, 158, 11, 0.18);
+    color: #fbbf24;
+    box-shadow: 0 0 10px rgba(245, 158, 11, 0.18);
+  }
+
+  &[data-compact='true'] {
+    padding: 0 6px;
+    font-size: 10px;
+    line-height: 15px;
+  }
+}
+
+[data-theme='light'] .jb-know-mastery-badge--mastered {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.12);
+}
+
+[data-theme='light'] .jb-know-mastery-badge--focus {
+  color: #b45309;
+  border-color: rgba(217, 119, 6, 0.45);
+  background: rgba(245, 158, 11, 0.14);
+  box-shadow: none;
+}
+
+.jb-know-mastery-filter {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.jb-know-mastery-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-elevated);
+  color: var(--jb-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.13s ease, border-color 0.13s ease, color 0.13s ease;
+
+  &:hover {
+    border-color: var(--jb-accent-border);
+    color: var(--jb-text-primary);
+  }
+
+  &[data-active='true'][data-kind='all'] {
+    border-color: var(--jb-cyan-border);
+    background: var(--jb-cyan-soft);
+    color: var(--jb-cyan);
+    font-weight: 600;
+  }
+
+  &[data-active='true'][data-kind='focus'] {
+    border-color: rgba(251, 191, 36, 0.62);
+    background: rgba(245, 158, 11, 0.18);
+    color: #fbbf24;
+    font-weight: 620;
+  }
+
+  &[data-active='true'][data-kind='mastered'] {
+    border-color: var(--jb-ok-border);
+    background: var(--jb-ok-soft);
+    color: var(--jb-ok);
+    font-weight: 600;
+  }
+
+  &__count {
+    font-family: tokens.$jb-mono-font;
+    font-size: 10.5px;
+    opacity: 0.8;
+  }
+}
+
+.jb-know-mastery-filter[data-compact='true'] .jb-know-mastery-pill {
+  padding: 2px 8px;
+  font-size: 11.5px;
+}
+
+[data-theme='light'] .jb-know-mastery-pill[data-active='true'][data-kind='focus'] {
+  color: #b45309;
+}
+
+/* ==================== 2. 卡片墙视图切换、筛选行与卡片掌握度降噪/高亮 ==================== */
+.jb-know-board__filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.jb-know-view-switch,
+.jb-kb-layout-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-elevated);
+  gap: 2px;
+
+  &__btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--jb-text-muted);
+    font: inherit;
+    font-size: 12px;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background 0.13s ease, color 0.13s ease;
+
+    &:hover { color: var(--jb-text-primary); }
+
+    &[data-active='true'] {
+      background: var(--jb-bg-surface-active);
+      color: var(--jb-accent-bright);
+      font-weight: 600;
+    }
+  }
+}
+
+[data-theme='light'] .jb-know-view-switch__btn[data-active='true'],
+[data-theme='light'] .jb-kb-layout-switch__btn[data-active='true'] {
+  color: var(--jb-accent);
+}
+
+.jb-know-card[data-mastery='mastered'],
+.jb-know-subitem-row[data-mastery='mastered'] {
+  opacity: 0.78;
+
+  &:hover { opacity: 1; }
+}
+
+.jb-know-card[data-mastery='focus'] {
+  border-color: rgba(251, 191, 36, 0.44);
+  box-shadow: inset 3px 0 0 rgba(251, 191, 36, 0.85);
+}
+
+.jb-know-subitem-row[data-mastery='focus'] {
+  border-color: rgba(251, 191, 36, 0.42);
+}
+
+/* ==================== 3. 知识画布顶栏舞台与右侧详情编辑抽屉 ==================== */
+.jb-know-canvas-stage {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--jb-bg-stage);
+
+  &__topbar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--jb-divider);
+    background: var(--jb-bg-panel);
+  }
+
+  &__title-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  &__actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  &__body {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    overflow: hidden;
+  }
+}
+
+.jb-know-canvas-drawer {
+  position: relative;
+  flex: 0 0 auto;
+  height: 100%;
+  min-width: 360px;
+  max-width: min(860px, 65%);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-left: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-stage);
+  box-shadow: -6px 0 24px rgba(0, 0, 0, 0.24);
+  z-index: 14;
+
+  &.is-resizing { transition: none; }
+}
+
+.jb-know-editor--drawer .jb-know-editor__inner {
+  width: 100%;
+  max-width: none;
+  padding: 14px 16px 28px;
+}
+
+.jb-kb-hud__primary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ==================== 4. 层级思维树 & 金字塔梯形带 & 248px 思维导图卡片 ==================== */
+.jb-kb-pyramid-band {
+  &__poly {
+    fill: rgba(45, 212, 191, 0.045);
+    stroke: rgba(94, 129, 172, 0.34);
+    stroke-width: 1.3;
+    stroke-dasharray: 6 4;
+  }
+
+  &[data-depth='0'] &__poly { fill: rgba(56, 189, 248, 0.075); stroke: rgba(56, 189, 248, 0.36); }
+  &[data-depth='1'] &__poly { fill: rgba(45, 212, 191, 0.055); }
+  &[data-depth='2'] &__poly { fill: rgba(16, 185, 129, 0.045); }
+
+  &__label {
+    fill: var(--jb-cyan);
+    font-family: tokens.$jb-sans-font;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+  }
+}
+
+[data-theme='light'] .jb-kb-pyramid-band__poly {
+  fill: rgba(37, 99, 235, 0.04);
+  stroke: rgba(37, 99, 235, 0.24);
+}
+
+.jb-kb-hedge {
+  stroke: rgba(94, 129, 172, 0.56);
+  stroke-width: 2;
+  transition: stroke 160ms ease, opacity 160ms ease, stroke-width 160ms ease;
+
+  &.is-dimmed { opacity: 0.16; }
+
+  &.is-highlighted {
+    stroke: rgba(56, 189, 248, 0.95);
+    stroke-width: 2.8;
+    filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.42));
+  }
+}
+
+.jb-kb-hcard {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-card);
+  color: var(--jb-text-primary);
+  font: inherit;
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease, background 0.14s ease;
+
+  &:hover {
+    border-color: var(--jb-cyan-border);
+    background: var(--jb-bg-surface-hover);
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+  }
+
+  &.is-selected {
+    border-color: var(--jb-cyan);
+    box-shadow: 0 0 0 2px var(--jb-cyan-soft), 0 10px 26px rgba(56, 189, 248, 0.28);
+    z-index: 6;
+  }
+
+  &[data-mastery='mastered'] {
+    opacity: 0.8;
+    border-color: rgba(52, 211, 153, 0.34);
+
+    &:hover,
+    &.is-selected { opacity: 1; }
+  }
+
+  &[data-mastery='focus'] {
+    border-color: rgba(251, 191, 36, 0.56);
+    box-shadow: inset 3px 0 0 rgba(251, 191, 36, 0.88), 0 6px 18px rgba(245, 158, 11, 0.14);
+  }
+
+  &__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  &__cat {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-bg-elevated);
+    font-size: 10.5px;
+    color: var(--jb-text-secondary);
+  }
+
+  &__level {
+    font-family: tokens.$jb-mono-font;
+    font-weight: 700;
+    color: var(--jb-cyan);
+    flex: 0 0 auto;
+  }
+
+  &__cat-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+  }
+
+  &__title {
+    font-size: 13px;
+    font-weight: 660;
+    line-height: 1.35;
+    color: var(--jb-text-primary);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  &__excerpt {
+    flex: 1 1 auto;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--jb-text-secondary);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+
+    &.is-empty {
+      color: var(--jb-text-muted);
+      font-style: italic;
+    }
+  }
+
+  &__foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-top: auto;
+    min-width: 0;
+  }
+
+  &__children {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 0 6px;
+    border-radius: 999px;
+    border: 1px solid var(--jb-cyan-border);
+    background: var(--jb-cyan-soft);
+    color: var(--jb-cyan);
+    font-size: 10px;
+    font-weight: 600;
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+
+  &__tags {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  &__tag {
+    max-width: 72px;
+    padding: 0 5px;
+    border-radius: 999px;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-bg-elevated);
+    color: var(--jb-text-muted);
+    font-size: 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__tag-more {
+    font-family: tokens.$jb-mono-font;
+    font-size: 10px;
+    color: var(--jb-text-muted);
+  }
+}
+
+/* ==================== 5. 星网圆点掌握度点缀 ==================== */
+.jb-kb-dot__mastery {
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 620;
+  line-height: 15px;
+  white-space: nowrap;
+
+  &.is-focus {
+    border: 1px solid rgba(251, 191, 36, 0.58);
+    background: rgba(245, 158, 11, 0.22);
+    color: #fbbf24;
+  }
+
+  &.is-mastered {
+    border: 1px solid var(--jb-ok-border);
+    background: rgba(16, 185, 129, 0.16);
+    color: var(--jb-ok);
+  }
+}
+
+[data-theme='light'] .jb-kb-dot__mastery.is-focus { color: #b45309; }
+[data-theme='light'] .jb-kb-dot__mastery.is-mastered { color: #047857; }
+
+.jb-kb-dot.is-focus .jb-kb-dot__orb {
+  box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.36), 0 0 18px rgba(245, 158, 11, 0.6);
+}
+
+.jb-kb-dot.is-mastered:not(.is-selected) {
+  opacity: 0.7;
+}
+
+@media (max-width: 900px) {
+  .jb-know-canvas-drawer {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 100% !important;
+    max-width: 100%;
+  }
+}

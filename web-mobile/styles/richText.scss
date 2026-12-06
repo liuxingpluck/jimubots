@@ -1,0 +1,349 @@
+/**
+ * 积木 AI 独立手机端 TipTap 富文本编辑器容器、单行横滑工具栏及内嵌节点样式：
+ * 1. 严格控制为单行横向滚动工具栏，保证 390×844 竖屏零横向溢出；
+ * 2. 完整适配暗黑科技风与浅色双主题高对比度视觉语义。
+ */
+@use './tokens.scss' as tokens;
+
+.jb-m-rte {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  border-radius: 10px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-panel);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+
+  &.is-disabled {
+    opacity: 0.65;
+  }
+
+  &__uploading {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-bottom: 1px solid var(--jb-divider);
+    background: var(--jb-cyan-soft);
+    color: var(--jb-cyan);
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+
+  &__body {
+    width: 100%;
+    min-height: 120px;
+    max-height: 320px;
+    overflow-y: auto;
+    padding: 8px 10px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  &.is-compact &__body {
+    min-height: 76px;
+    max-height: 200px;
+    padding: 7px 9px;
+  }
+
+  &__source {
+    padding: 6px;
+
+    textarea {
+      font-family: tokens.$jb-mono-font !important;
+      font-size: 12.5px !important;
+      line-height: 1.55 !important;
+    }
+  }
+}
+
+.jb-m-rte-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--jb-divider);
+  background: var(--jb-bg-elevated);
+  overflow-x: auto;
+  max-width: 100%;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+
+  &__btn {
+    flex: 0 0 auto;
+    min-width: 32px;
+    height: 32px;
+    padding: 0 6px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--jb-text-secondary);
+    font-size: 13px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+
+    &:active {
+      background: var(--jb-bg-surface-hover);
+    }
+
+    &:disabled {
+      opacity: 0.36;
+      cursor: default;
+    }
+
+    &.is-active {
+      border-color: var(--jb-accent-border);
+      background: var(--jb-accent-soft);
+      color: var(--jb-accent-bright);
+    }
+  }
+
+  &__txt {
+    font-size: 11.5px;
+    font-weight: 700;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  &__sep {
+    flex: 0 0 auto;
+    width: 1px;
+    height: 16px;
+    margin: 0 2px;
+    background: var(--jb-border-strong);
+  }
+}
+
+[data-theme='light'] .jb-m-rte-toolbar__btn.is-active {
+  color: var(--jb-accent);
+}
+
+.jb-m-rte__prosemirror {
+  outline: none;
+  color: var(--jb-text-primary);
+  font-size: 14px;
+  line-height: 1.6;
+  min-height: inherit;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+
+  p {
+    margin: 0 0 8px;
+
+    &:last-child {
+      margin-bottom: 0;
+    }
+  }
+
+  p.is-editor-empty:first-child::before {
+    content: attr(data-placeholder);
+    float: left;
+    height: 0;
+    color: var(--jb-text-muted);
+    pointer-events: none;
+  }
+
+  h1,
+  h2,
+  h3 {
+    margin: 10px 0 6px;
+    font-weight: 700;
+    line-height: 1.35;
+  }
+
+  h1 {
+    font-size: 16.5px;
+  }
+
+  h2 {
+    font-size: 15px;
+  }
+
+  h3 {
+    font-size: 14px;
+  }
+
+  ul,
+  ol {
+    margin: 6px 0 8px;
+    padding-left: 20px;
+  }
+
+  blockquote {
+    margin: 6px 0;
+    padding: 5px 10px;
+    border-left: 3px solid var(--jb-accent);
+    background: var(--jb-accent-soft);
+    border-radius: 0 7px 7px 0;
+  }
+
+  code {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--jb-bg-code);
+    font-family: tokens.$jb-mono-font;
+    font-size: 12.5px;
+  }
+
+  pre {
+    margin: 8px 0;
+    padding: 9px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-bg-code);
+    overflow-x: auto;
+
+    code {
+      padding: 0;
+      background: transparent;
+      font-size: 12px;
+    }
+  }
+
+  a {
+    color: var(--jb-accent-bright);
+    text-decoration: underline;
+  }
+}
+
+.jb-m-rte-node-img {
+  display: inline-block;
+  max-width: 100%;
+  margin: 4px 4px 4px 0;
+  vertical-align: middle;
+
+  &__box {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    border-radius: 9px;
+    border: 1px solid var(--jb-border-strong);
+    background: var(--jb-bg-elevated);
+    overflow: hidden;
+  }
+
+  &.is-selected &__box {
+    border-color: var(--jb-accent-bright);
+    box-shadow: 0 0 0 2px var(--jb-accent-soft);
+  }
+
+  &__preview {
+    display: block;
+    padding: 0;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+
+    img {
+      display: block;
+      max-width: 100%;
+      max-height: 200px;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+    }
+  }
+
+  &__fallback {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 28px 8px 10px;
+    font-size: 12px;
+    color: var(--jb-text-secondary);
+  }
+
+  &__del {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(10, 12, 16, 0.72);
+    color: #ffffff;
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+}
+
+.jb-m-rte-node-attach {
+  display: inline-block;
+  max-width: 100%;
+  margin: 2px 4px 2px 0;
+  vertical-align: middle;
+
+  &__pill {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    min-height: 30px;
+    padding: 2px 6px 2px 9px;
+    border-radius: 8px;
+    border: 1px solid var(--jb-border-strong);
+    background: var(--jb-bg-elevated);
+    gap: 6px;
+  }
+
+  &.is-selected &__pill {
+    border-color: var(--jb-accent-bright);
+    background: var(--jb-accent-soft);
+  }
+
+  &__link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    color: var(--jb-text-primary) !important;
+    text-decoration: none !important;
+    font-size: 12px;
+    font-weight: 550;
+  }
+
+  &__name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 190px;
+  }
+
+  &__size {
+    flex: 0 0 auto;
+    font-family: tokens.$jb-mono-font;
+    font-size: 11px;
+    color: var(--jb-text-muted);
+  }
+
+  &__del {
+    flex: 0 0 auto;
+    width: 20px;
+    height: 20px;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--jb-text-muted);
+    font-size: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+
+    &:active {
+      background: var(--jb-err-soft);
+      color: var(--jb-err);
+    }
+  }
+}

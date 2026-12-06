@@ -1,65 +1,52 @@
 /**
  * 积木 AI 工作区上下文顶栏组件：
- * 清爽展示机器人名称、可搜索模型下拉选择器、工作区标签、工具清单 Popover、对话流/会话地图切换及运行态徽章。
+ * 清爽展示可点击管理配置的「机器人头像 + 名称」触发区、工作区标签、
+ * 工具清单 Popover、对话流/会话地图切换及运行态徽章。
+ * 挂载方：web/plugins/bots-chat/ChatPane.tsx。
  */
 import * as antdIcons from '@ant-design/icons';
 import * as antd from 'antd';
 import * as react from 'react';
-import type * as types from '../../core/Types.ts';
-import type * as mapTypes from '../session-map/MapTypes.ts';
+import type * as mapTypes from '../../types/MapTypes.ts';
+import type * as types from '../../types/Types.ts';
 import * as toolsPopover from './ToolsCatalogPopover.tsx';
 
 /** 上下文顶栏组件属性。 */
 export interface ChatContextBarProps {
-  readonly botId: string;                                                /** 当前选中机器人 ID */
-  readonly botName: string;                                              /** 机器人展示名称 */
-  readonly botWorkspace: string;                                         /** 绑定工作区名称 */
-  readonly selectedModel: string;                                        /** 当前选定模型标识 */
-  readonly defaultBotModel: string;                                      /** 当前机器人默认配置模型 */
-  readonly models: readonly types.ModelOptionItem[];                     /** 全部可用脱敏模型选项 */
-  readonly tools: readonly types.ToolCatalogEntry[];                     /** 全部已注册工具清单 */
-  readonly runningCount: number;                                         /** 当前并发运行中路数 */
-  readonly workspaceView: mapTypes.WorkspaceViewMode;                    /** 当前视图模式 */
-  readonly onChangeModel: (input: { readonly model: string }) => void;   /** 切换当前机器人选定模型回调 */
+  /** 当前选中机器人 ID。 */
+  readonly botId: string;
+  /** 机器人展示名称。 */
+  readonly botName: string;
+  /** 绑定工作区名称。 */
+  readonly botWorkspace: string;
+  /** 全部已注册工具清单。 */
+  readonly tools: readonly types.ToolCatalogEntry[];
+  /** 当前并发运行中路数。 */
+  readonly runningCount: number;
+  /** 当前视图模式（对话流 chat / 会话地图 map）。 */
+  readonly workspaceView: mapTypes.WorkspaceViewMode;
+  /** 右侧机器人专属管理面板是否展开。 */
+  readonly configOpen?: boolean;
+  /** 点击机器人头像/名称切换右侧专属管理面板回调。 */
+  readonly onToggleConfig?: () => void;
+  /** 切换对话流/会话地图回调。 */
   readonly onChangeView: (input: {
+    /** 目标工作区视图模式。 */
     readonly view: mapTypes.WorkspaceViewMode;
-  }) => void;                                                            /** 切换对话流/会话地图回调 */
+  }) => void;
 }
 
 /**
- * 构造 Ant Design Select 可搜索模型选项列表（确保默认模型与已选模型始终可显示）。
- * @param input 模型清单、机器人默认模型与当前选定模型。
- * @returns 去重后的下拉选项数组。
- */
-function buildModelSelectOptions(input: {
-  readonly models: readonly types.ModelOptionItem[];
-  readonly defaultBotModel: string;
-  readonly selectedModel: string;
-}): Array<{ readonly value: string; readonly label: string }> {
-  const options: Array<{ readonly value: string; readonly label: string }> = [];
-  const seen = new Set<string>();
-  const addCandidate = (modelId: string): void => {
-    const clean = modelId.trim();
-    if (clean.length === 0 || seen.has(clean)) return;
-
-    seen.add(clean);
-    options.push({ value: clean, label: clean });
-  };
-
-  addCandidate(input.selectedModel);
-  addCandidate(input.defaultBotModel);
-  for (const item of input.models) {
-    addCandidate(item.id);
-  }
-  return options;
-}
-
-/**
- * 渲染机器人上下文信息（可搜索模型下拉框 + 工具清单 + 视图切换 + 简洁运行态徽章）顶栏。
+ * 渲染机器人上下文信息（工具清单 + 视图切换 + 简洁运行态徽章）顶栏。
+ * 挂载方：web/plugins/bots-chat/ChatPane.tsx。
  * @param props 上下文顶栏属性。
  * @returns 顶栏 JSX 元素。
  */
 export function ChatContextBar(props: ChatContextBarProps): react.JSX.Element {
+
+  //==========================================================
+  //  1. 映射机器人运行态徽章与头像首字
+  //==========================================================
   let stateTagColor = 'default';
   let stateTagText = '准备就绪';
   if (props.runningCount > 0) {
@@ -71,40 +58,39 @@ export function ChatContextBar(props: ChatContextBarProps): react.JSX.Element {
     stateTagText = '已就绪';
   }
 
-  const modelOptions = react.useMemo(() => {
-    return buildModelSelectOptions({
-      models: props.models,
-      defaultBotModel: props.defaultBotModel,
-      selectedModel: props.selectedModel,
-    });
-  }, [props.models, props.defaultBotModel, props.selectedModel]);
-
-  let selectValue: string | undefined;
-  if (props.selectedModel.trim().length > 0) {
-    selectValue = props.selectedModel.trim();
+  //==========================================================
+  //  2. 渲染顶栏机器人管理触发入口、工具控件与视图切换分段器
+  //==========================================================
+  const initialChar = props.botName.trim().slice(0, 1);
+  let avatarChar = '机';
+  if (initialChar.length > 0) {
+    avatarChar = initialChar;
   }
 
   return (
     <header className="jb-context-bar">
       <div className="jb-context-bar__bot">
-        <antdIcons.RobotOutlined style={{ color: 'var(--jb-accent)', fontSize: 16 }} />
-        <span className="jb-context-bar__bot-name">{props.botName}</span>
-        <antd.Select
-          size="small"
-          showSearch={{ optionFilterProp: 'label' }}
-          popupMatchSelectWidth={false}
-          className="jb-context-bar__model-select"
-          placeholder="选择模型"
-          aria-label="选择当前对话模型"
-          value={selectValue}
-          disabled={props.botId.length === 0 || modelOptions.length === 0}
-          options={modelOptions}
-          onChange={(val) => {
-            if (typeof val === 'string' && val.trim().length > 0) {
-              props.onChangeModel({ model: val.trim() });
-            }
-          }}
-        />
+        <antd.Tooltip title="点击管理机器人配置与定时任务">
+          <button
+            type="button"
+            className="jb-context-bar__bot-trigger"
+            data-active={props.configOpen === true}
+            disabled={props.botId.length === 0}
+            aria-expanded={props.configOpen === true}
+            aria-label={`管理 ${props.botName} 配置与定时任务`}
+            onClick={() => {
+              if (props.onToggleConfig !== undefined) {
+                props.onToggleConfig();
+              }
+            }}
+          >
+            <span className="jb-context-bar__avatar" aria-hidden="true">
+              {avatarChar}
+            </span>
+            <span className="jb-context-bar__bot-name">{props.botName}</span>
+            <antdIcons.SlidersOutlined className="jb-context-bar__trigger-icon" />
+          </button>
+        </antd.Tooltip>
         <span className="jb-mono-chip">{props.botWorkspace}</span>
         <toolsPopover.ToolsCatalogPopover tools={props.tools} />
       </div>
@@ -114,8 +100,8 @@ export function ChatContextBar(props: ChatContextBarProps): react.JSX.Element {
           size="small"
           value={props.workspaceView}
           options={[
-            { label: '对话流', value: 'chat', icon: <antdIcons.MessageOutlined /> },
-            { label: '会话地图', value: 'map', icon: <antdIcons.DeploymentUnitOutlined /> },
+            { label: '对话 (Chat)', value: 'chat', icon: <antdIcons.MessageOutlined /> },
+            { label: '思考网', value: 'map', icon: <antdIcons.DeploymentUnitOutlined /> },
           ]}
           onChange={(val) => {
             if (val === 'chat' || val === 'map') {
@@ -126,7 +112,7 @@ export function ChatContextBar(props: ChatContextBarProps): react.JSX.Element {
       </div>
 
       <div className="jb-context-bar__meta">
-        <antd.Tag color={stateTagColor} style={{ marginInlineEnd: 0 }}>
+        <antd.Tag color={stateTagColor} className="jb-tag-tight">
           {stateTagText}
         </antd.Tag>
       </div>

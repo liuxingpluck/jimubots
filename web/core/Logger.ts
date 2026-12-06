@@ -1,10 +1,12 @@
 /**
  * 积木 AI 前端竖线日志引擎：
  * 1. 在浏览器 Console 以分组着色样式实时打印与后端同款的竖线时间轴日志；
- * 2. 经 1 秒防抖缓冲批量调用 POST /api/client-logs，将日志落盘至 logs/web-YYYYMMDD.log；
- * 3. 自动跳过日志通道自身与高频静默轮询，防止噪声刷屏并支持页面卸载保活刷盘。
+ * 2. 经 1 秒防抖缓冲批量调用 POST ./api/client-logs，将日志落盘至 logs/web-YYYYMMDD.log；
+ * 3. 调用方：HttpBase.ts、App.tsx、BotStore.ts、ChatDispatchHelper.ts、ChecklistStore.ts、
+ *           SessionLogStore.ts、UiStore.ts、UiPrefsHelper.ts、WorkspaceStore.ts。
  */
-import type * as types from './Types.ts';
+import type * as types from '../types/Types.ts';
+import * as formatUtils from '../utils/FormatUtils.ts';
 
 /** 前端日志防抖批量上报等待时长（毫秒）。 */
 const FLUSH_DEBOUNCE_MS = 1_000;
@@ -17,11 +19,7 @@ const MAX_PENDING_QUEUE = 200;
 
 /** 浏览器控制台各类标签着色映射表。 */
 const TAG_STYLE_MAP: Readonly<Record<types.ClientLogTag, string>> = {
-  MOUNT: 'color:#2dd4bf;font-weight:700',
   ACTION: 'color:#4c8dff;font-weight:700',
-  EMIT: 'color:#a78bfa;font-weight:700',
-  HANDLE: 'color:#34d399;font-weight:600',
-  STATE: 'color:#fbbf24;font-weight:700',
   HTTP: 'color:#93c5fd;font-weight:600',
   INFO: 'color:#b2bdd0;font-weight:600',
   WARN: 'color:#f59e0b;font-weight:700',
@@ -44,28 +42,15 @@ let flushing = false;
 let authTokenReader: (() => string) | undefined;
 
 /**
- * 格式化本地时分秒毫秒文本（HH:mm:ss.SSS）。
- * @param input 可选日期对象，默认当前时刻。
- * @returns 12 位本地时钟字符串。
- */
-export function formatLocalClockMs(input?: { readonly date?: Date }): string {
-  let target = new Date();
-  if (input !== undefined && input.date !== undefined) {
-    target = input.date;
-  }
-  const hh = String(target.getHours()).padStart(2, '0');
-  const mm = String(target.getMinutes()).padStart(2, '0');
-  const ss = String(target.getSeconds()).padStart(2, '0');
-  const ms = String(target.getMilliseconds()).padStart(3, '0');
-  return `${hh}:${mm}:${ss}.${ms}`;
-}
-
-/**
  * 注入认证令牌读取器，供日志上报携带 Bearer 请求头。
+ * 调用方：web/core/HttpBase.ts。
  * @param input 包含读取回调的配置对象。
  * @returns 无返回值。
  */
-export function configureLoggerAuth(input: { readonly getToken: () => string }): void {
+export function configureLoggerAuth(input: {
+  /** 读取当前 Bearer 令牌的回调函数。 */
+  readonly getToken: () => string;
+}): void {
   authTokenReader = input.getToken;
 }
 
@@ -74,7 +59,12 @@ export function configureLoggerAuth(input: { readonly getToken: () => string }):
  * @param input 原始文本与最大字符上限。
  * @returns 清洗并截断后的安全文本。
  */
-function clipSingleLine(input: { readonly text: string; readonly maxChars: number }): string {
+function clipSingleLine(input: {
+  /** 原始文本。 */
+  readonly text: string;
+  /** 允许保留的最大字符数。 */
+  readonly maxChars: number;
+}): string {
   const normalized = input.text.replace(/[\r\n\t]+/gu, ' ').trim();
   if (normalized.length <= input.maxChars) return normalized;
 
@@ -138,11 +128,14 @@ function scheduleDebouncedFlush(): void {
 }
 
 /**
- * 将本地缓冲队列中的前端竖线日志批量发送至后端 POST /api/client-logs 落盘。
+ * 将本地缓冲队列中的前端竖线日志批量发送至后端 POST ./api/client-logs 落盘（内部辅助）。
  * @param input 可选是否启用 keepalive 标志。
  * @returns 异步上报完成承诺。
  */
-export async function flushClientLogs(input?: { readonly useKeepalive?: boolean }): Promise<void> {
+async function flushClientLogs(input?: {
+  /** 是否在页面隐藏或卸载时开启 fetch keepalive。 */
+  readonly useKeepalive?: boolean;
+}): Promise<void> {
   if (pendingEntries.length === 0 || typeof fetch !== 'function') return;
   if (flushing) return;
 
@@ -175,12 +168,9 @@ export async function flushClientLogs(input?: { readonly useKeepalive?: boolean 
       body: JSON.stringify({ entries: batch }),
       keepalive: keepaliveFlag,
     });
-    if (!response.ok) {
-      // 上报失败时不无限回滚重试，避免 401 未登录或断网造成循环放大。
-      return;
-    }
+    if (!response.ok) return;
   } catch {
-    // 忽略瞬时网络异常，保障主界面交互丝滑不报错。
+    return;
   } finally {
     flushing = false;
     if (pendingEntries.length > 0) {
@@ -191,22 +181,28 @@ export async function flushClientLogs(input?: { readonly useKeepalive?: boolean 
 
 /**
  * 记录一条前端竖线日志：实时着色输出至浏览器 Console，并入队等待 1 秒防抖落盘。
+ * 调用方：HttpBase.ts、App.tsx 及各低频关键 Store 动作。
  * @param input 日志标签、发起者、目标、原因与可选详情。
  * @returns 无返回值。
  */
 export function logLine(input: {
-  readonly tag: types.ClientLogTag;    /** 日志类别标签 */
-  readonly from: string;               /** 发起模块或组件标识 */
-  readonly target: string;             /** 目标对象、方法或接口 */
-  readonly reason: string;             /** 业务原因中文说明 */
-  readonly detail?: string;            /** 可选上下文详情摘要 */
+  /** 日志类别标签。 */
+  readonly tag: types.ClientLogTag;
+  /** 发起模块或组件标识。 */
+  readonly from: string;
+  /** 目标对象、方法或接口。 */
+  readonly target: string;
+  /** 业务原因中文说明。 */
+  readonly reason: string;
+  /** 可选上下文详情摘要。 */
+  readonly detail?: string;
 }): void {
   let cleanDetail = '';
   if (input.detail !== undefined) {
     cleanDetail = input.detail;
   }
   const entry: types.ClientLogEntry = {
-    ts: formatLocalClockMs(),
+    ts: formatUtils.formatLocalClockMs(),
     tag: input.tag,
     from: clipSingleLine({ text: input.from, maxChars: 60 }),
     target: clipSingleLine({ text: input.target, maxChars: 80 }),
@@ -217,7 +213,7 @@ export function logLine(input: {
   if (typeof console !== 'undefined') {
     const badgeStyle = TAG_STYLE_MAP[entry.tag];
     const formattedLine = formatConsoleLine(entry);
-    console.log(`%c[WebBus]%c ${formattedLine}`, badgeStyle, 'color:inherit');
+    console.log(`%c[JimuWeb]%c ${formattedLine}`, badgeStyle, 'color:inherit');
   }
 
   if (pendingEntries.length >= MAX_PENDING_QUEUE) {

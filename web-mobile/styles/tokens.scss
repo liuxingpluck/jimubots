@@ -1,0 +1,105 @@
+/**
+ * 积木 AI 独立手机端设计令牌（Sass Tokens）：
+ * 1. 定义暗黑科技风（默认）与极简浅色双主题 CSS 变量、毛玻璃材质、语义色与状态令牌；
+ * 2. 专为 390×844 手机触控视口增加安全区、顶栏/底栏高度及触控热区变量。
+ */
+
+:root,
+[data-theme='dark-tech'] {
+  color-scheme: dark;
+  --jb-bg-app: #0a0c10;
+  --jb-bg-topbar: rgba(13, 16, 22, 0.9);
+  --jb-bg-sidebar: #0c0f14;
+  --jb-bg-stage: #07090c;
+  --jb-bg-surface: #12161d;
+  --jb-bg-surface-hover: #19202c;
+  --jb-bg-surface-active: #1a2438;
+  --jb-bg-elevated: #151a24;
+  --jb-bg-panel: #10141b;
+  --jb-bg-card: #151a24;
+  --jb-bg-code: #090c11;
+  --jb-bg-user-bubble: linear-gradient(135deg, #1b2f5c 0%, #16254a 100%);
+  --jb-border-user-bubble: rgba(114, 155, 255, 0.3);
+  --jb-text-user-bubble: #f4f7ff;
+  --jb-border: rgba(255, 255, 255, 0.08);
+  --jb-border-strong: rgba(255, 255, 255, 0.14);
+  --jb-divider: rgba(255, 255, 255, 0.06);
+  --jb-text-primary: #e6ebf2;
+  --jb-text-secondary: #b2bdd0;
+  --jb-text-muted: #7e8ba3;
+  --jb-accent: #4c8dff;
+  --jb-accent-bright: #7aaeff;
+  --jb-accent-soft: rgba(76, 141, 255, 0.16);
+  --jb-accent-border: rgba(76, 141, 255, 0.42);
+  --jb-cyan: #2dd4bf;
+  --jb-cyan-soft: rgba(45, 212, 191, 0.14);
+  --jb-cyan-border: rgba(45, 212, 191, 0.36);
+  --jb-brand-gradient: linear-gradient(135deg, #4c8dff 0%, #2b54c9 55%, #1fb6aa 100%);
+  --jb-ok: #34d399;
+  --jb-ok-soft: rgba(16, 185, 129, 0.14);
+  --jb-ok-border: rgba(52, 211, 153, 0.36);
+  --jb-warn: #fbbf24;
+  --jb-warn-soft: rgba(245, 158, 11, 0.15);
+  --jb-warn-border: rgba(251, 191, 36, 0.36);
+  --jb-err: #f87171;
+  --jb-err-soft: rgba(239, 68, 68, 0.14);
+  --jb-err-border: rgba(248, 113, 113, 0.36);
+  --jb-table-stripe: rgba(255, 255, 255, 0.03);
+  --jb-glass-bg: rgba(16, 20, 27, 0.84);
+  --jb-glass-blur: 16px;
+  --jb-shadow-panel: 0 10px 28px rgba(0, 0, 0, 0.45);
+  --jb-tree-line: rgba(148, 163, 184, 0.32);
+  --jb-m-topbar-h: 48px;
+  --jb-m-nav-h: 56px;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --jb-bg-app: #f7f8fb;
+  --jb-bg-topbar: rgba(255, 255, 255, 0.92);
+  --jb-bg-sidebar: #f8f9fc;
+  --jb-bg-stage: #ffffff;
+  --jb-bg-surface: #ffffff;
+  --jb-bg-surface-hover: #eef2f8;
+  --jb-bg-surface-active: #e8effd;
+  --jb-bg-elevated: #f1f4f9;
+  --jb-bg-panel: #ffffff;
+  --jb-bg-card: #ffffff;
+  --jb-bg-code: #f1f4f9;
+  --jb-bg-user-bubble: linear-gradient(135deg, #e6effe 0%, #dce8fd 100%);
+  --jb-border-user-bubble: rgba(37, 99, 235, 0.22);
+  --jb-text-user-bubble: #122347;
+  --jb-border: rgba(15, 23, 42, 0.08);
+  --jb-border-strong: rgba(15, 23, 42, 0.15);
+  --jb-divider: rgba(15, 23, 42, 0.07);
+  --jb-text-primary: #12161d;
+  --jb-text-secondary: #475467;
+  --jb-text-muted: #667085;
+  --jb-accent: #2563eb;
+  --jb-accent-bright: #1d4ed8;
+  --jb-accent-soft: rgba(37, 99, 235, 0.1);
+  --jb-accent-border: rgba(37, 99, 235, 0.3);
+  --jb-cyan: #0f766e;
+  --jb-cyan-soft: rgba(15, 118, 110, 0.1);
+  --jb-cyan-border: rgba(15, 118, 110, 0.28);
+  --jb-brand-gradient: linear-gradient(135deg, #2563eb 0%, #1d4ed8 60%, #0d9488 100%);
+  --jb-ok: #059669;
+  --jb-ok-soft: rgba(16, 185, 129, 0.12);
+  --jb-ok-border: rgba(5, 150, 105, 0.3);
+  --jb-warn: #d97706;
+  --jb-warn-soft: rgba(245, 158, 11, 0.12);
+  --jb-warn-border: rgba(217, 119, 6, 0.3);
+  --jb-err: #dc2626;
+  --jb-err-soft: rgba(239, 68, 68, 0.1);
+  --jb-err-border: rgba(220, 38, 38, 0.28);
+  --jb-table-stripe: rgba(15, 23, 42, 0.025);
+  --jb-glass-bg: rgba(255, 255, 255, 0.86);
+  --jb-glass-blur: 14px;
+  --jb-shadow-panel: 0 8px 24px rgba(15, 23, 42, 0.09);
+  --jb-tree-line: rgba(100, 116, 139, 0.34);
+  --jb-m-topbar-h: 48px;
+  --jb-m-nav-h: 56px;
+}
+
+$jb-mono-font: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+$jb-sans-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;

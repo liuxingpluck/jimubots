@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import { Database } from 'bun:sqlite';
 import * as cordis from 'cordis';
 import { drizzle } from 'drizzle-orm/bun-sqlite';
-import * as dbUtils from '../../utils/DbUtils.js';
+import * as dbUtils from './DbUtils.js';
 
 /** 迁移账本表物理名称。 */
 const STORE_LEDGER_TABLE = '_store_tables';
@@ -24,16 +24,20 @@ CREATE TABLE IF NOT EXISTS ${STORE_LEDGER_TABLE} (
   updated_at  INTEGER NOT NULL                        -- 最近登记毫秒时间戳
 );`.trim();
 
-/** Cordis 存储底座服务：统一管理唯一 bun:sqlite 连接、Drizzle ORM 实例与业务表注册台账。 */
+/**
+ * Cordis 存储底座服务：统一管理唯一 bun:sqlite 连接、Drizzle ORM 实例与业务表注册台账。
+ * 调用方：由 src/plugins/Index.js 在启用 enableStore 时挂载，全仓经 Bus 访问。
+ */
 export class Store extends cordis.Service {
-  static inject = ['resources'];  /** 依赖 resources 服务推导数据目录路径 */
+  /** 依赖 resources 服务推导数据目录路径。 */
+  static inject = ['resources'];
 
   /**
-   * 模块自声明能力清单：暴露共享 Drizzle db、路径及表登记/参数化 SQL 原语。
-   * @type {import('../../Types.ts').ModuleManifest}
+   * 插件自声明能力清单：暴露共享 Drizzle db、路径及表登记/参数化 SQL 原语。
+   * @type {import('../../types/Types.ts').ModuleManifest}
    */
   static manifest = {
-    name: 'store',                                                              /** 模块唯一名称 */
+    name: 'store',                                                              /** 插件唯一名称 */
     serviceKey: 'store',                                                        /** 挂载到 Cordis 的服务键名 */
     summary: '统一管理 bun:sqlite 连接与 Drizzle ORM 实例，受理业务插件声明式建表并保留参数化 SQL 兜底', /** 核心职责 */
     inject: ['resources'],                                                      /** 依赖 resources 服务 */
@@ -51,38 +55,65 @@ export class Store extends cordis.Service {
 
   /**
    * 构造并初始化 bun:sqlite + Drizzle ORM 底座，自动建台账表并在卸载时释放语句与连接句柄。
+   * 调用方：由 src/plugins/Index.js 的 mountBuiltinPlugins 在启用 store 时经 bus.mount 实例化。
    * @param {import('cordis').Context} ctx Cordis 上下文容器。
    * @param {{ readonly bus: import('../../Bus.ts').Bus, readonly dbPath?: string }} config 总线与可选数据库路径。
    */
   constructor(ctx, config) {
     super(ctx, 'store');
-    /** @private @readonly @type {import('../../Bus.ts').Bus} */
+    /**
+     * 强类型总线显式门面实例（用于访问 resources 服务读取数据根目录）。
+     * @private
+     * @readonly
+     * @type {import('../../Bus.ts').Bus}
+     */
     this.bus = config.bus;
-    const dataRoot = this.bus.readVal({
+    const dataRoot = this.bus.ReadVal({
       from: 'store',
       plugin: 'resources',
       key: 'root',
       reason: '初始化：读取数据根目录以确定默认 jimu.db 存储路径',
     });
 
-    /** @readonly @type {string} */
+    /**
+     * 当前 SQLite 数据库文件绝对路径（内存测试库为 :memory:）。
+     * @readonly
+     * @type {string}
+     */
     this.dbPath = dbUtils.resolveDbPath({ dataRoot, customDbPath: config.dbPath });
     if (this.dbPath !== ':memory:') {
       fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     }
 
-    /** @private @readonly @type {import('bun:sqlite').Database} */
+    /**
+     * 底层 bun:sqlite 原生数据库连接句柄。
+     * @private
+     * @readonly
+     * @type {import('bun:sqlite').Database}
+     */
     this.rawDb = new Database(this.dbPath);
-    /** @private @readonly */
+    /**
+     * 预编译语句句柄追踪器（停机卸载前统一 finalize 防句柄泄漏）。
+     * @private
+     * @readonly
+     */
     this.stmtTracker = dbUtils.trackPreparedStatements(this.rawDb);
     this.rawDb.exec('PRAGMA journal_mode = WAL;');
     this.rawDb.exec('PRAGMA busy_timeout = 5000;');
     this.rawDb.exec('PRAGMA foreign_keys = ON;');
     this.rawDb.exec(STORE_LEDGER_DDL);
 
-    /** @readonly @type {import('drizzle-orm/bun-sqlite').BunSQLiteDatabase} */
+    /**
+     * 共享 Drizzle SQLite ORM 实例（供各业务插件声明表结构与类型安全查询）。
+     * @readonly
+     * @type {import('drizzle-orm/bun-sqlite').BunSQLiteDatabase}
+     */
     this.db = drizzle({ client: this.rawDb });
-    /** @private @type {boolean} */
+    /**
+     * 存储底座是否已执行停机关闭标记（防止重复释放连接句柄）。
+     * @private
+     * @type {boolean}
+     */
     this.closed = false;
 
     this.ctx.effect(() => {
@@ -109,8 +140,9 @@ export class Store extends cordis.Service {
 
   /**
    * 注册数据表：由业务插件初始化时调用，幂等执行建表 DDL 与索引并记入 `_store_tables` 台账。
-   * @param {import('../../Types.ts').StoreRegisterTableInput} input 插件名、物理表名、建表 SQL 与索引列表。
-   * @returns {import('../../Types.ts').StoreRegisterTableResult} 登记确认结果。
+   * 调用方：由 session-store、workspaces、checklist、scheduler、bots、ch_feishu、ch_web_api 经 bus.callFn 调用。
+   * @param {import('../../types/Types.ts').StoreRegisterTableInput} input 插件名、物理表名、建表 SQL 与索引列表。
+   * @returns {import('../../types/Types.ts').StoreRegisterTableResult} 登记确认结果。
    */
   registerTable(input) {
     const pluginName = input.plugin.trim();
@@ -150,8 +182,9 @@ export class Store extends cordis.Service {
 
   /**
    * 执行语句：执行原生参数化 SQL 写语句（INSERT / UPDATE / DELETE / DDL）。
-   * @param {import('../../Types.ts').StoreSqlInput} input SQL 语句与参数数组。
-   * @returns {import('../../Types.ts').StoreSqlRunResult} 影响行数与自增行编号。
+   * 调用方：由 ch_web_api、session-store、ch_feishu、workspaces 与本类 registerTable 经 bus.callFn 调用。
+   * @param {import('../../types/Types.ts').StoreSqlInput} input SQL 语句与参数数组。
+   * @returns {import('../../types/Types.ts').StoreSqlRunResult} 影响行数与自增行编号。
    */
   runSql(input) {
     const bindings = dbUtils.normalizeSqlParams(input.params);
@@ -169,16 +202,20 @@ export class Store extends cordis.Service {
 
   /**
    * 查询多行：执行原生参数化 SELECT 查询并返回行对象数组。
-   * @param {import('../../Types.ts').StoreSqlInput} input SQL 查询与参数数组。
+   * 调用方：由 ch_web_api（ApiRoutes / RelayRoutes）与 session-store 经 bus.callFn 调用。
+   * @param {import('../../types/Types.ts').StoreSqlInput} input SQL 查询与参数数组。
    * @returns {Record<string, unknown>[]} 普通键值对象数组。
    */
   queryAll(input) {
     const bindings = dbUtils.normalizeSqlParams(input.params);
     const stmt = this.rawDb.prepare(input.sql);
     try {
-      /** @type {unknown} */
+      /**
+       * bun:sqlite 返回的多行原始查询结果集。
+       * @type {unknown}
+       */
       const rawRows = stmt.all(...bindings);
-      return /** @type {Record<string, unknown>[]} */ (rawRows);
+      return /** 转为标准键值对象数组 @type {Record<string, unknown>[]} */ (rawRows);
     } finally {
       stmt.finalize();
     }
@@ -186,18 +223,22 @@ export class Store extends cordis.Service {
 
   /**
    * 查询单行：执行原生参数化 SELECT 查询并返回首行对象（无结果返回 undefined）。
-   * @param {import('../../Types.ts').StoreSqlInput} input SQL 查询与参数数组。
+   * 调用方：由 ch_web_api（ApiRoutes / RelayRoutes）经 bus.callFn 调用。
+   * @param {import('../../types/Types.ts').StoreSqlInput} input SQL 查询与参数数组。
    * @returns {Record<string, unknown> | undefined} 首行对象或 undefined。
    */
   queryOne(input) {
     const bindings = dbUtils.normalizeSqlParams(input.params);
     const stmt = this.rawDb.prepare(input.sql);
     try {
-      /** @type {unknown} */
+      /**
+       * bun:sqlite 返回的单行原始查询结果。
+       * @type {unknown}
+       */
       const row = stmt.get(...bindings);
       if (row === null || row === undefined) return undefined;
 
-      return /** @type {Record<string, unknown>} */ (row);
+      return /** 转为标准键值对象 @type {Record<string, unknown>} */ (row);
     } finally {
       stmt.finalize();
     }

@@ -1,0 +1,18 @@
+/**
+ * 积木 AI 独立手机端全局 Sass 主样式入口：
+ * 汇总设计令牌、壳层导航、Markdown、触控 SVG 画布、消息卡片、机器人对话、Bot 管理、工作区、轨迹弹层与清单样式。
+ */
+@use './tokens.scss';
+@use './base.scss';
+@use './markdown.scss';
+@use './richText.scss';
+@use './attachments.scss';
+@use './chatCanvas.scss';
+@use './chatTurns.scss';
+@use './bots.scss';
+@use './botAdmin.scss';
+@use './workspaces.scss';
+@use './trace.scss';
+@use './traceTemplates.scss';
+@use './checklist.scss';
+@use './checklistTree.scss';

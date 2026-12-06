@@ -1,35 +1,129 @@
 // @ts-check
 /**
- * 积木 AI 会话存储在线迁移与机器人聊天消息高效查询辅助模块（归属 session-store 插件目录）：
- * 1. 启动时检测老版本 SQLite sessions 表并幂等补齐多 Bot 三列与复合分页索引；
- * 2. 将历史 messages 行一次性增量同步至 bot_messages，配合 (bot_id, created_at DESC, id DESC) 实现无扫描分页。
+ * 积木 AI 会话存储在线迁移与机器人聊天消息高效查询辅助工具（归属 session-store 插件目录）：
+ * 1. 启动时单一入口检测老版本 SQLite sessions 表：幂等补齐多 Bot 三列、workspace_id 列、查询索引与历史空工作区回填；
+ * 2. 启动时一次性将旧 messages 表中尚未进入 bot_messages 的历史消息增量同步落盘；
+ * 3. 走 (bot_id, created_at DESC, id DESC) 复合索引实现无扫描 keyset 分页查询。
  */
 import * as recordUtils from '../../utils/RecordUtils.js';
 import * as sessionSchema from './Schema.js';
+import * as workspaceStatsHelper from './WorkspaceStatsHelper.js';
 
-/** sessions 表多 Bot 归属与工作区列在线增量迁移规则。 */
-const SESSION_MULTI_BOT_COLUMNS = [
+/** sessions 表老库在线增量补列规则清单（多 Bot 三列与工作区关联列）。 */
+const SESSION_LEGACY_COLUMNS = [
   { column: 'origin_bot_id', suffix: "TEXT NOT NULL DEFAULT ''" },
   { column: 'current_bot_id', suffix: "TEXT NOT NULL DEFAULT ''" },
   { column: 'handled_bot_ids', suffix: "TEXT NOT NULL DEFAULT '[]'" },
   { column: 'workspace_id', suffix: "TEXT NOT NULL DEFAULT ''" },
 ];
 
-/** 单次增量回填 legacy messages 的最大批大小。 */
+/** 单次增量回填老库历史记录的最大批大小。 */
 const BACKFILL_BATCH_SIZE = 500;
 
 /**
- * 在线幂等校验并补齐旧库 sessions 表多 Bot 三列及 bot_messages 复合索引。
- * 建议英文：ensureLegacySessionColumns
- * @param {{ readonly bus: import('../../Bus.ts').Bus }} input 总线门面实例。
+ * 缓存每个总线实例的 sessions 表是否包含 ext_json 列（兼容无 ext_json 的历史测试库）。
+ * @type {WeakMap<object, boolean>}
  */
-export function 确保旧库多Bot结构(input) {
-  const colRows = input.bus.callFn({
+const sessionExtJsonColCache = new WeakMap();
+
+/**
+ * 检测当前数据库 sessions 表是否包含 ext_json 列（按总线实例缓存一次 PRAGMA 结果）。
+ * @param {import('../../Bus.ts').Bus} bus 总线门面实例。
+ * @returns {boolean} 存在 ext_json 列返回 true。
+ */
+function hasSessionsExtJsonColumn(bus) {
+  const cached = sessionExtJsonColCache.get(bus);
+  if (typeof cached === 'boolean') return cached;
+
+  const colRows = bus.CallFn({
     from: 'session-store',
     plugin: 'store',
     fn: 'queryAll',
     args: [{ sql: 'PRAGMA table_info("sessions");' }],
-    reason: '启动自检 sessions 表结构，兼容老库自动补齐多 Bot 三列',
+    reason: '检测 sessions 表是否包含 ext_json 列以安全联查思考强度字段',
+  });
+  const exists = colRows.some((row) => row.name === 'ext_json');
+  sessionExtJsonColCache.set(bus, exists);
+  return exists;
+}
+
+/**
+ * 一次性幂等回填老库 sessions.workspace_id 为空的历史行（按 meta_json.workspaceId/workspace -> workspace -> 'default'）。
+ * @param {{ readonly bus: import('../../Bus.ts').Bus }} input 总线门面实例。
+ */
+function backfillLegacyWorkspaceIds(input) {
+  const probeRows = input.bus.CallFn({
+    from: 'session-store',
+    plugin: 'store',
+    fn: 'queryAll',
+    args: [{ sql: "SELECT 1 AS hit FROM sessions WHERE workspace_id = '' LIMIT 1;" }],
+    reason: '快速检查 sessions 表是否存在尚未回填 workspace_id 的历史老行',
+  });
+  if (probeRows.length === 0) return;
+
+  let cursorRowid = 0;                                                         // 分批扫描单调递增行号游标
+  for (;;) {
+    const legacyRows = input.bus.CallFn({
+      from: 'session-store',
+      plugin: 'store',
+      fn: 'queryAll',
+      args: [
+        {
+          sql: [
+            'SELECT rowid AS rid, id, workspace, workspace_id, meta_json',
+            'FROM sessions',
+            "WHERE workspace_id = '' AND rowid > ?",
+            'ORDER BY rowid ASC LIMIT ?',
+          ].join(' '),
+          params: [cursorRowid, BACKFILL_BATCH_SIZE],
+        },
+      ],
+      reason: '一次性分批回填老库 sessions.workspace_id 工作区关联字段',
+    });
+    if (legacyRows.length === 0) break;
+
+    for (const row of legacyRows) {
+      const rid = Number(row.rid);
+      if (Number.isFinite(rid) && rid > cursorRowid) {
+        cursorRowid = rid;
+      }
+      const sessionId = recordUtils.readStringField({ record: row, keys: ['id'] });
+      if (sessionId.length === 0) {
+        continue;
+      }
+      let resolvedWs = workspaceStatsHelper.resolveSessionRowWorkspaceId(row);
+      if (resolvedWs.length === 0) {
+        resolvedWs = 'default';
+      }
+      input.bus.CallFn({
+        from: 'session-store',
+        plugin: 'store',
+        fn: 'runSql',
+        args: [{ sql: 'UPDATE sessions SET workspace_id = ? WHERE id = ?', params: [resolvedWs, sessionId] }],
+        reason: '回填历史会话的 workspace_id 列以走 idx_sessions_workspace_id 索引',
+      });
+    }
+    if (legacyRows.length < BACKFILL_BATCH_SIZE) break;
+  }
+}
+
+/**
+ * 启动单一入口：幂等检查并补齐老库 sessions 表多 Bot 三列与 workspace_id 列、建索引并一次性回填历史空工作区。
+ * 调用方：由 src/plugins/session-store/Index.js 的 SessionStore.constructor 在建表后调用一次。
+ * 建议英文：ensureLegacySessionSchema
+ * @param {{ readonly bus: import('../../Bus.ts').Bus }} input 总线门面实例。
+ */
+export function 确保旧库结构与回填(input) {
+
+  //==========================================================
+  //  1. 单次 PRAGMA 探测缺失列并按需补齐老库 sessions 列
+  //==========================================================
+  const colRows = input.bus.CallFn({
+    from: 'session-store',
+    plugin: 'store',
+    fn: 'queryAll',
+    args: [{ sql: 'PRAGMA table_info("sessions");' }],
+    reason: '启动自检 sessions 表结构，单一入口兼容老库补齐多 Bot 与工作区列',
   });
   const existingCols = new Set();
   for (const row of colRows) {
@@ -37,9 +131,9 @@ export function 确保旧库多Bot结构(input) {
       existingCols.add(row.name);
     }
   }
-  for (const spec of SESSION_MULTI_BOT_COLUMNS) {
+  for (const spec of SESSION_LEGACY_COLUMNS) {
     if (!existingCols.has(spec.column)) {
-      input.bus.callFn({
+      input.bus.CallFn({
         from: 'session-store',
         plugin: 'store',
         fn: 'runSql',
@@ -48,59 +142,31 @@ export function 确保旧库多Bot结构(input) {
       });
     }
   }
-  input.bus.callFn({
-    from: 'session-store',
-    plugin: 'store',
-    fn: 'runSql',
-    args: [{ sql: sessionSchema.SESSION_INDEXES_SQL[2] }],
-    reason: '确保旧库 bot_messages 具备 (bot_id, created_at DESC, id DESC) 复合索引',
-  });
-  input.bus.callFn({
+
+  //==========================================================
+  //  2. 确保工作区倒序索引并一次性回填历史空 workspace_id 记录
+  //==========================================================
+  input.bus.CallFn({
     from: 'session-store',
     plugin: 'store',
     fn: 'runSql',
     args: [{ sql: 'CREATE INDEX IF NOT EXISTS idx_sessions_workspace_id ON sessions (workspace_id, id DESC);' }],
     reason: '确保 sessions 表具备 (workspace_id, id DESC) 查询索引',
   });
+  backfillLegacyWorkspaceIds({ bus: input.bus });
 }
 
 /**
- * O(1) 读取 messages 表当前最大 rowid（用于判断是否需要增量补同步历史消息）。
- * 建议英文：readMaxMessageRowid
- * @param {{ readonly bus: import('../../Bus.ts').Bus }} input 总线门面实例。
- * @returns {number} 最大 rowid（空表返回 0）。
- */
-export function 读取消息最大行号(input) {
-  const rows = input.bus.callFn({
-    from: 'session-store',
-    plugin: 'store',
-    fn: 'queryAll',
-    args: [{ sql: 'SELECT COALESCE(MAX(rowid), 0) AS max_rid FROM messages;' }],
-    reason: '快速检查 messages 表是否有未回填至 bot_messages 的外部增量行',
-  });
-  if (rows.length === 0) return 0;
-
-  const parsed = Number(rows[0].max_rid);
-  if (Number.isFinite(parsed) && parsed > 0) return parsed;
-
-  return 0;
-}
-
-/**
- * 将 messages 表中 rowid 大于 minRowid 且尚未进入 bot_messages 的历史消息增量回填落盘。
+ * 启动时一次性将旧 messages 表中尚未进入 bot_messages 的历史消息增量回填落盘。
+ * 调用方：由 src/plugins/session-store/Index.js 的 SessionStore.constructor 在启动阶段调用一次。
  * 建议英文：backfillUnmigratedMessages
  * @param {{
  *   readonly bus: import('../../Bus.ts').Bus,
  *   readonly db: import('drizzle-orm/bun-sqlite').BunSQLiteDatabase,
- *   readonly minRowid: number,
- * }} input 总线、Drizzle 实例与已同步最大行号下界。
- * @returns {number} 同步完成后的最新 max rowid。
+ * }} input 总线门面与共享 Drizzle 实例。
  */
 export function 回填未迁移消息(input) {
-  const latestMax = 读取消息最大行号({ bus: input.bus });
-  if (latestMax <= input.minRowid) return latestMax;
-
-  let cursorRowid = input.minRowid;
+  let cursorRowid = 0;                                                         // 分批扫描 messages 的行号游标
   for (;;) {
     const fetchSql = [
       'SELECT m.rowid AS rid, m.id, s.bot_id, m.session_id, m.role, s.channel, m.text,',
@@ -112,16 +178,14 @@ export function 回填未迁移消息(input) {
       'ORDER BY m.rowid ASC',
       'LIMIT ?',
     ].join(' ');
-    const rows = input.bus.callFn({
+    const rows = input.bus.CallFn({
       from: 'session-store',
       plugin: 'store',
       fn: 'queryAll',
       args: [{ sql: fetchSql, params: [cursorRowid, BACKFILL_BATCH_SIZE] }],
-      reason: '一次性增量补同步仅存在于旧 messages 表的历史消息至 bot_messages',
+      reason: '启动时一次性回填仅存在于旧 messages 表的历史消息至 bot_messages',
     });
-    if (rows.length === 0) {
-      break;
-    }
+    if (rows.length === 0) break;
 
     for (const row of rows) {
       const rid = Number(row.rid);
@@ -138,7 +202,7 @@ export function 回填未迁移消息(input) {
         content: row.text,
         created_at: row.timestamp,
       });
-      /** @type {'user' | 'assistant' | 'toolResult'} */
+      /** 规范化后的持久化消息角色 @type {'user' | 'assistant' | 'toolResult'} */
       let msgRole = 'user';
       if (parsed.role === 'assistant' || parsed.role === 'toolResult') {
         msgRole = parsed.role;
@@ -167,11 +231,8 @@ export function 回填未迁移消息(input) {
         .onConflictDoNothing({ target: sessionSchema.botMessagesTable.id })
         .run();
     }
-    if (rows.length < BACKFILL_BATCH_SIZE) {
-      break;
-    }
+    if (rows.length < BACKFILL_BATCH_SIZE) break;
   }
-  return latestMax;
 }
 
 /**
@@ -192,7 +253,7 @@ function resolveBeforeCursor(input) {
     }
   }
 
-  const anchorRows = input.bus.callFn({
+  const anchorRows = input.bus.CallFn({
     from: 'session-store',
     plugin: 'store',
     fn: 'queryAll',
@@ -218,6 +279,7 @@ function resolveBeforeCursor(input) {
 
 /**
  * 走复合索引 `(bot_id, created_at DESC, id DESC)` 分页查询机器人聊天流并反转为时间升序。
+ * 调用方：由 src/plugins/session-store/Index.js 的 SessionStore.listBotMessages 调用。
  * 建议英文：queryBotMessagesPage
  * @param {{
  *   readonly bus: import('../../Bus.ts').Bus,
@@ -225,25 +287,30 @@ function resolveBeforeCursor(input) {
  *   readonly limit: number,
  *   readonly before?: string,
  * }} input 机器人 ID、分页大小与可选游标。
- * @returns {import('../../Types.ts').BotChatMessage[]} 按时间升序排列的聊天消息列表。
+ * @returns {import('../../types/Types.ts').BotChatMessage[]} 按时间升序排列的聊天消息列表。
  */
 export function 分页查询Bot消息(input) {
   const cursor = resolveBeforeCursor({ bus: input.bus, botId: input.botId, before: input.before });
   if (cursor !== undefined && !cursor.found) return [];
 
-  /** @type {unknown[]} */
+  /** SQL 参数绑定数组 @type {unknown[]} */
   const params = [input.botId];
-  let cursorClause = '';
+  let cursorClause = '';                                                       // 可选向前翻页游标 WHERE 片段
   if (cursor !== undefined) {
     cursorClause = 'AND (bm.created_at < ? OR (bm.created_at = ? AND bm.id < ?))';
     params.push(cursor.createdAt, cursor.createdAt, cursor.id);
   }
   params.push(input.limit);
 
+  let sessionSelectClause = 's.state AS session_state, s.steps AS session_steps, '
+    + 's.model AS session_model, s.meta_json AS session_meta_json';
+  if (hasSessionsExtJsonColumn(input.bus)) {
+    sessionSelectClause = `${sessionSelectClause}, s.ext_json AS session_ext_json`;
+  }
   const querySql = [
     'SELECT bm.id, bm.bot_id, bm.session_id, bm.sender, bm.role, bm.channel, bm.content,',
     'bm.created_at, bm.ext_json,',
-    's.state AS session_state, s.steps AS session_steps, s.model AS session_model',
+    sessionSelectClause,
     'FROM bot_messages bm',
     'LEFT JOIN sessions s ON bm.session_id = s.id',
     'WHERE bm.bot_id = ?',
@@ -254,7 +321,7 @@ export function 分页查询Bot消息(input) {
     .filter((seg) => seg.length > 0)
     .join(' ');
 
-  const botRows = input.bus.callFn({
+  const botRows = input.bus.CallFn({
     from: 'session-store',
     plugin: 'store',
     fn: 'queryAll',
@@ -263,7 +330,7 @@ export function 分页查询Bot消息(input) {
   });
   botRows.reverse();
 
-  /** @type {import('../../Types.ts').BotChatMessage[]} */
+  /** 规整后的时间升序聊天流输出数组 @type {import('../../types/Types.ts').BotChatMessage[]} */
   const out = [];
   for (const row of botRows) {
     const item = sessionSchema.buildBotChatMessage(row);

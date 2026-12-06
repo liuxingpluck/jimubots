@@ -1,0 +1,498 @@
+/**
+ * 积木 AI 独立手机端全局基础壳层、触控按钮、公网令牌登录门禁、顶栏、底部安全区三栏导航与通用抽屉样式。
+ */
+@use './tokens.scss' as tokens;
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 100dvh;
+  overflow: hidden;
+  background: var(--jb-bg-app);
+  color: var(--jb-text-primary);
+  font-family: tokens.$jb-sans-font;
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior-y: contain;
+}
+
+/* 手机端公网 Bearer 令牌登录门禁 */
+.jb-m-auth-shell {
+  width: 100%;
+  height: 100dvh;
+  overflow-y: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(24px + env(safe-area-inset-bottom, 0px));
+  background:
+    radial-gradient(circle at 20% 15%, var(--jb-accent-soft), transparent 52%),
+    radial-gradient(circle at 82% 80%, var(--jb-cyan-soft), transparent 48%),
+    var(--jb-bg-app);
+}
+
+.jb-m-auth-card {
+  width: 100%;
+  max-width: 400px;
+  padding: 24px 20px;
+  border-radius: 18px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-surface);
+  box-shadow: var(--jb-shadow-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+
+  &--checking {
+    align-items: center;
+    text-align: center;
+    padding: 32px 24px;
+  }
+
+  &__logo {
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+    background: var(--jb-brand-gradient);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 22px;
+    box-shadow: 0 6px 18px rgba(76, 141, 255, 0.3);
+  }
+
+  &__title {
+    margin: 0;
+    font-size: 19px;
+    font-weight: 700;
+    color: var(--jb-text-primary);
+  }
+
+  &__subtitle {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--jb-text-secondary);
+  }
+
+  &__checking-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13.5px;
+    color: var(--jb-text-secondary);
+  }
+
+  &__alert {
+    margin-bottom: 2px;
+  }
+
+  &__form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  &__label {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--jb-text-secondary);
+  }
+
+  &__remember {
+    padding: 2px 0;
+  }
+
+  &__submit {
+    min-height: 44px;
+    font-weight: 600;
+  }
+
+  &__hint {
+    padding-top: 6px;
+    border-top: 1px solid var(--jb-divider);
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--jb-text-muted);
+  }
+}
+
+/* 手机端主应用壳层：顶部栏 + 可滚动/全屏主区 + 底部安全区三栏导航 */
+.jb-m-app-shell {
+  width: 100%;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--jb-bg-app);
+}
+
+.jb-m-topbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: calc(var(--jb-m-topbar-h) + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 12px 0;
+  border-bottom: 1px solid var(--jb-border);
+  background: var(--jb-bg-topbar);
+  backdrop-filter: blur(var(--jb-glass-blur));
+  -webkit-backdrop-filter: blur(var(--jb-glass-blur));
+  z-index: 20;
+
+  &__left {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  &__brand {
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    background: var(--jb-brand-gradient);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    flex: 0 0 auto;
+  }
+
+  &__title {
+    font-size: 15.5px;
+    font-weight: 700;
+    color: var(--jb-text-primary);
+    white-space: nowrap;
+  }
+
+  &__dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex: 0 0 auto;
+
+    &.is-online {
+      background: var(--jb-ok);
+      box-shadow: 0 0 0 3px var(--jb-ok-soft);
+    }
+
+    &.is-offline {
+      background: var(--jb-err);
+      box-shadow: 0 0 0 3px var(--jb-err-soft);
+    }
+  }
+
+  &__actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+}
+
+.jb-m-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+.jb-m-bottom-nav {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: stretch;
+  justify-content: space-around;
+  min-height: calc(var(--jb-m-nav-h) + env(safe-area-inset-bottom, 0px));
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  border-top: 1px solid var(--jb-border);
+  background: var(--jb-bg-topbar);
+  backdrop-filter: blur(var(--jb-glass-blur));
+  -webkit-backdrop-filter: blur(var(--jb-glass-blur));
+  z-index: 20;
+
+  &__item {
+    flex: 1 1 0;
+    min-height: 44px;
+    padding: 6px 4px;
+    border: none;
+    background: transparent;
+    color: var(--jb-text-muted);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    cursor: pointer;
+    position: relative;
+    transition: color 0.16s ease;
+
+    &.is-active {
+      color: var(--jb-accent-bright);
+
+      &::before {
+        content: '';
+        position: absolute;
+        top: 0;
+        left: 28%;
+        right: 28%;
+        height: 2.5px;
+        border-radius: 0 0 4px 4px;
+        background: var(--jb-brand-gradient);
+      }
+    }
+  }
+
+  &__icon {
+    font-size: 18px;
+    line-height: 1;
+  }
+
+  &__label {
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+}
+
+[data-theme='light'] .jb-m-bottom-nav__item.is-active {
+  color: var(--jb-accent);
+}
+
+/* 通用 36~44px 触控友好的小图标按钮、徽章与态卡 */
+.jb-m-icon-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--jb-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  cursor: pointer;
+  flex: 0 0 auto;
+
+  &:active {
+    background: var(--jb-bg-surface-hover);
+  }
+
+  &--danger {
+    color: var(--jb-err);
+  }
+}
+
+.jb-mono-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-elevated);
+  color: var(--jb-text-secondary);
+  font-family: tokens.$jb-mono-font;
+  font-size: 11px;
+  line-height: 1.35;
+
+  &--btn {
+    cursor: pointer;
+
+    &:active {
+      background: var(--jb-bg-surface-hover);
+    }
+  }
+}
+
+.jb-tag-tight {
+  margin-inline-end: 0 !important;
+  font-size: 11px !important;
+  line-height: 16px !important;
+  padding-inline: 6px !important;
+}
+
+.jb-icon-cyan {
+  color: var(--jb-cyan);
+}
+
+.jb-icon-ok {
+  color: var(--jb-ok);
+}
+
+.jb-full-width {
+  width: 100%;
+}
+
+.jb-m-alert-wrap {
+  padding: 8px 12px 0;
+  flex: 0 0 auto;
+}
+
+.jb-m-center-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 36px 16px;
+  color: var(--jb-text-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.jb-empty-hint {
+  padding: 16px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--jb-border-strong);
+  background: var(--jb-bg-elevated);
+  color: var(--jb-text-muted);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.jb-pending-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--jb-border);
+  background: var(--jb-bg-surface);
+  color: var(--jb-text-secondary);
+  font-size: 13px;
+}
+
+.jb-m-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 6px;
+}
+
+/* 通用底部滑出操作单与全屏滑出抽屉 */
+.jb-m-bottom-sheet {
+  .ant-drawer-content {
+    border-radius: 18px 18px 0 0 !important;
+    background: var(--jb-bg-surface) !important;
+    overflow: hidden;
+  }
+
+  &__inner {
+    display: flex;
+    flex-direction: column;
+    max-height: 82dvh;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    background: var(--jb-bg-surface);
+  }
+
+  &__handle {
+    width: 38px;
+    height: 4px;
+    margin: 8px auto 4px;
+    border-radius: 999px;
+    background: var(--jb-border-strong);
+    flex: 0 0 auto;
+  }
+
+  &__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 14px 10px;
+    border-bottom: 1px solid var(--jb-divider);
+  }
+
+  &__titles {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  &__title {
+    margin: 0;
+    font-size: 15.5px;
+    font-weight: 700;
+    color: var(--jb-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__sub {
+    font-size: 11.5px;
+    color: var(--jb-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 10px 14px 4px;
+  }
+}
+
+.jb-m-action-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+
+  &__btn {
+    width: 100%;
+    min-height: 46px;
+    padding: 0 14px;
+    border-radius: 11px;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-bg-elevated);
+    color: var(--jb-text-primary);
+    font-size: 14px;
+    font-weight: 550;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    text-align: left;
+
+    &:active {
+      background: var(--jb-bg-surface-hover);
+    }
+
+    &.is-primary {
+      border-color: var(--jb-accent-border);
+      background: var(--jb-accent-soft);
+      color: var(--jb-accent-bright);
+    }
+
+    &.is-danger {
+      border-color: var(--jb-err-border);
+      background: var(--jb-err-soft);
+      color: var(--jb-err);
+    }
+  }
+}
+
+.jb-m-fullscreen-drawer {
+  .ant-drawer-content {
+    background: var(--jb-bg-app) !important;
+  }
+}

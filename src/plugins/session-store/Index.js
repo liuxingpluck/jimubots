@@ -1,34 +1,40 @@
 // @ts-check
 /**
- * 积木 AI 默认会话持久化插件（Cordis Service: sessionStore，模块名 session-store）：
- * 自持 Schema.js 表定义并调用 Store.registerTable 建表，
- * 经 Bus 监听 session/new-message 与 session/change 自动通过 Drizzle 落盘，并提供最近会话与消息读取接口。
+ * 积木 AI 默认会话持久化插件（Cordis Service: sessionStore，插件名 session-store）：
+ * 1. 核心职责：独占托管 sessions / messages / bot_messages 三张表的全部读写、地图组装与工作区聚合统计；
+ * 2. 协作拆分：查询与外置写入门面见 SessionQueryFacade.js，Drizzle 落盘见 WriteHelper.js，
+ *    老库迁移与聊天流分页见 MessageQueryHelper.js，会话地图组装见 MapQueryHelper.js，工作区统计见 WorkspaceStatsHelper.js；
+ * 3. 核心导出：SessionStore 服务类（暴露 listRecentSessions / getSessionDetail / getSessionMessages /
+ *    listBotMessages / flushSnapshot / recordExternalMessage / buildSessionMap / queryWorkspaceStats /
+ *    getSessionWorkspaceInfo / updateSessionArchiveState / updateSessionTitle 共 12 个正式方法）。
  */
 import * as cordis from 'cordis';
 import * as drizzle from 'drizzle-orm';
 import * as recordUtils from '../../utils/RecordUtils.js';
 import * as botChatArchive from './ChatArchive.js';
+import * as mapQueryHelper from './MapQueryHelper.js';
 import * as messageQueryHelper from './MessageQueryHelper.js';
 import * as sessionSchema from './Schema.js';
+import * as queryFacade from './SessionQueryFacade.js';
+import * as workspaceStatsHelper from './WorkspaceStatsHelper.js';
+import * as writeHelper from './WriteHelper.js';
 
-/** 默认查询最近会话条数上限。 */
-const DEFAULT_RECENT_LIMIT = 100;
-
-/** 默认查询机器人连续聊天流消息条数上限。 */
-const DEFAULT_BOT_MESSAGES_LIMIT = 200;
-
-/** Cordis 会话持久化服务：自动同步内存会话与消息至 SQLite 并暴露历史查询接口。 */
+/**
+ * Cordis 会话持久化服务：独占 sessions / messages / bot_messages 三表读写并对外暴露正式领域查询接口。
+ * 调用方：由 src/plugins/Index.js 在启用 enableStore 时挂载，全仓经 Bus 访问。
+ */
 export class SessionStore extends cordis.Service {
-  static inject = ['store', 'sessions', 'resources'];  /** 声明前置依赖 store、sessions 与 resources 服务 */
+  /** 声明前置依赖 store、sessions 与 resources 服务。 */
+  static inject = ['store', 'sessions', 'resources'];
 
   /**
-   * 模块自声明能力清单：声明监听事件与外部渠道查询最近会话及消息的方法白名单。
-   * @type {import('../../Types.ts').ModuleManifest}
+   * 插件自声明能力清单：声明监听事件与全部会话读写、外置中继落盘、地图组装与工作区聚合方法白名单。
+   * @type {import('../../types/Types.ts').ModuleManifest}
    */
   static manifest = {
-    name: 'session-store',                                                       /** 模块唯一名称 */
+    name: 'session-store',                                                       /** 插件唯一名称 */
     serviceKey: 'sessionStore',                                                  /** 挂载到 Cordis 的服务键名 */
-    summary: '注册 sessions/messages/bot_messages 表并落盘聊天记录与按天归档',    /** 模块核心职责 */
+    summary: '独占托管 sessions/messages/bot_messages 三表读写、外置消息落盘、地图组装与按天归档', /** 插件核心职责 */
     inject: ['store', 'sessions', 'resources'],                                  /** 依赖 store、sessions 与 resources */
     emits: [],                                                                   /** 不发出新事件 */
     listens: [
@@ -41,28 +47,67 @@ export class SessionStore extends cordis.Service {
       { name: 'getSessionMessages', kind: 'method', description: '读取会话消息：读取指定会话按时间排列的消息' },
       { name: 'listBotMessages', kind: 'method', description: '查询机器人聊天流：按时间升序返回统一聊天记录' },
       { name: 'flushSnapshot', kind: 'method', description: '读前快照屏障：等待当前写批次落盘完成' },
+      { name: 'recordExternalMessage', kind: 'method', description: '外置中继正式写消息（三表同步落盘与归档）' },
+      { name: 'buildSessionMap', kind: 'method', description: '统一合并库与内存态组装机器人或工作区会话地图' },
+      { name: 'queryWorkspaceStats', kind: 'method', description: '聚合统计全部工作区会话总数、运行态与最近活跃时间' },
+      { name: 'getSessionWorkspaceInfo', kind: 'method', description: '查询单场会话所属工作区与运行状态' },
+      { name: 'updateSessionArchiveState', kind: 'method', description: '持久化更新会话归档隐藏状态与时间戳' },
+      { name: 'updateSessionTitle', kind: 'method', description: '持久化更新会话简短目的标题与来源标记' },
+      { name: 'updateSessionMapMeta', kind: 'method', description: '持久化更新会话地图节点备注、划掉删除线状态与 AI 坐标' },
     ],                                                                           /** 对外服务成员白名单 */
   };
 
   /**
-   * 初始化会话持久化插件：向 Store 注册业务表、兼容补齐老库结构、读取 Drizzle db 并挂载事件监听。
+   * 初始化会话持久化插件：向 Store 登记三张表、单入口兼容旧库、启动一次性历史回填并挂载事件监听。
+   * 调用方：由 src/plugins/Index.js 的 mountBuiltinPlugins 在应用装配阶段通过 bus.mount 实例化。
    * @param {import('cordis').Context} ctx Cordis 上下文容器。
    * @param {{ readonly bus: import('../../Bus.ts').Bus }} config 总线依赖配置对象。
    */
   constructor(ctx, config) {
     super(ctx, 'sessionStore');
-    /** @private @readonly @type {import('../../Bus.ts').Bus} */
+
+    //==========================================================
+    //  1. 绑定总线句柄并初始化串行写队列与在途任务追踪集合
+    //==========================================================
+    /**
+     * 强类型总线显式门面实例。
+     * @private
+     * @readonly
+     * @type {import('../../Bus.ts').Bus}
+     */
     this.bus = config.bus;
-    /** @private @readonly @type {Map<string, Promise<void>>} */
+    /**
+     * 按会话 ID 维护的串行写盘尾随 Promise 链。
+     * @private
+     * @readonly
+     * @type {Map<string, Promise<void>>}
+     */
     this.writeTailBySession = new Map();
-    /** @private @readonly @type {Set<Promise<void>>} */
+    /**
+     * 当前尚未落盘完成的在途写任务集合。
+     * @private
+     * @readonly
+     * @type {Set<Promise<void>>}
+     */
     this.inFlightWrites = new Set();
-    /** @private @readonly @type {Map<string, number>} */
+    /**
+     * 按会话缓存的下一条单调递增消息序号。
+     * @private
+     * @readonly
+     * @type {Map<string, number>}
+     */
     this.nextSeqBySession = new Map();
-    /** @private @type {boolean} */
+    /**
+     * 插件是否已触发停机卸载标记。
+     * @private
+     * @type {boolean}
+     */
     this.disposed = false;
 
-    this.bus.callFn({
+    //==========================================================
+    //  2. 向 Store 幂等登记三张核心表并单一入口兼容补齐旧库结构
+    //==========================================================
+    this.bus.CallFn({
       from: 'session-store',
       plugin: 'store',
       fn: 'registerTable',
@@ -76,7 +121,7 @@ export class SessionStore extends cordis.Service {
       ],
       reason: '初始化：注册 sessions 主数据表',
     });
-    this.bus.callFn({
+    this.bus.CallFn({
       from: 'session-store',
       plugin: 'store',
       fn: 'registerTable',
@@ -90,7 +135,7 @@ export class SessionStore extends cordis.Service {
       ],
       reason: '初始化：注册 messages 消息流水表',
     });
-    this.bus.callFn({
+    this.bus.CallFn({
       from: 'session-store',
       plugin: 'store',
       fn: 'registerTable',
@@ -105,28 +150,42 @@ export class SessionStore extends cordis.Service {
       reason: '初始化：注册 bot_messages 机器人统一聊天消息表',
     });
 
-    // 先检查并在线补齐旧 SQLite 数据库缺少的多 Bot 三列与复合索引，再执行后续初始化查询。
-    messageQueryHelper.确保旧库多Bot结构({ bus: this.bus });
+    // 启动阶段单次检查并补齐老库多 Bot 三列、workspace_id 列、索引并一次性回填历史空工作区。
+    messageQueryHelper.确保旧库结构与回填({ bus: this.bus });
 
-    const botsRootDir = this.bus.callFn({
+    //==========================================================
+    //  3. 初始化按天归档器、读取共享 Drizzle 实例并完成一次性历史回填
+    //==========================================================
+    const botsRootDir = this.bus.CallFn({
       from: 'session-store',
       plugin: 'resources',
       fn: 'getRuntimeDir',
       args: ['bots'],
       reason: '初始化：确保机器人按天聊天归档根目录 bots 存在',
     });
-    /** @private @readonly @type {botChatArchive.BotChatArchive} */
+    /**
+     * 按天将全渠道对话归档至 Markdown 文件的归档器。
+     * @private
+     * @readonly
+     * @type {botChatArchive.BotChatArchive}
+     */
     this.chatArchive = new botChatArchive.BotChatArchive({ rootDir: botsRootDir });
 
-    /** @private @readonly @type {import('drizzle-orm/bun-sqlite').BunSQLiteDatabase} */
-    this.db = this.bus.readVal({
+    /**
+     * 共享 Drizzle SQLite ORM 实例。
+     * @private
+     * @readonly
+     * @type {import('drizzle-orm/bun-sqlite').BunSQLiteDatabase}
+     */
+    this.db = this.bus.ReadVal({
       from: 'session-store',
       plugin: 'store',
       key: 'db',
       reason: '初始化：获取共享 Drizzle ORM 实例进行强类型会话落盘与查询',
     });
-    // 启动时收敛上次进程异常退出残留的 running 状态，防止前端刷新后永久等待不会到达的 done 帧。
-    this.bus.callFn({
+
+    // 启动时收敛上次进程异常退出残留的 running 状态，防止前端刷新后永久等待不会到达的终态。
+    this.bus.CallFn({
       from: 'session-store',
       plugin: 'store',
       fn: 'runSql',
@@ -140,49 +199,52 @@ export class SessionStore extends cordis.Service {
       reason: '初始化：收敛历史遗留 running 会话为 stopped 防止前端永久挂起',
     });
 
-    /** @private @type {number} */
-    this.syncedMaxMessageRowid = messageQueryHelper.回填未迁移消息({
-      bus: this.bus,
-      db: this.db,
-      minRowid: 0,
-    });
+    // 启动时一次性将仅存在于旧 messages 表的历史消息补齐至 bot_messages，运行期零重复全表扫描。
+    messageQueryHelper.回填未迁移消息({ bus: this.bus, db: this.db });
 
-    this.bus.on({
+    //==========================================================
+    //  4. 挂载会话消息与状态变更总线监听，并登记停机优雅刷盘钩子
+    //==========================================================
+    this.bus.On({
       module: 'session-store',
       event: 'session/new-message',
       handlerName: 'onNewMessage',
       reason: '会话追加消息时自动通过 Drizzle 持久化到 SQLite',
       handler: (payload) => {
         const sessionId = payload.session.row.id;
-        this.enqueueSessionWrite({
+        void this.enqueueSessionWrite({
           sessionId,
           taskFn: () => {
             const nextSeq = this.分配下条序号({ sessionId });
-            this.writeSessionAndMessage({
+            writeHelper.writeSessionAndMessage({
+              db: this.db,
+              chatArchive: this.chatArchive,
               session: payload.session,
               message: payload.message,
               seq: nextSeq,
             });
           },
         });
+        return sessionSchema.formatMessageWriteSummary(payload.message);
       },
     });
-    this.bus.on({
+    this.bus.On({
       module: 'session-store',
       event: 'session/change',
       handlerName: 'onSessionChange',
       reason: '会话状态切换时自动同步最新状态、步数与回复到 SQLite',
       handler: (payload) => {
-        this.enqueueSessionWrite({
+        void this.enqueueSessionWrite({
           sessionId: payload.session.row.id,
           taskFn: () => {
-            this.saveSessionRow(payload.session);
+            writeHelper.saveSessionRow({ db: this.db, session: payload.session });
           },
         });
+        return sessionSchema.formatSessionWriteSummary(payload.session);
       },
     });
 
-    const archiveRef = this.chatArchive;
+    const archiveRef = this.chatArchive;                                       // 供卸载回调捕获归档器引用
     this.ctx.effect(() => {
       return async () => {
         this.disposed = true;
@@ -194,6 +256,7 @@ export class SessionStore extends cordis.Service {
 
   /**
    * 读前快照屏障：等待当前读取前既有的写批次落盘完成，消除写后读竞态。
+   * 调用方：由 ch_web_api、workspaces 与自检探针按需经 bus.callFn 调用。
    * @returns {Promise<void>} 落盘完成承诺。
    */
   flushSnapshot() {
@@ -202,135 +265,223 @@ export class SessionStore extends cordis.Service {
 
   /**
    * 列出最近会话：按 20 位时间有序编号倒序列出最近会话摘要（默认最多 100 条）。
-   * @param {import('../../Types.ts').SessionListQuery} [query] 可选机器人过滤与条数限制。
-   * @returns {Promise<import('../../Types.ts').StoredSessionSummary[]>} 持久化会话摘要列表。
+   * 调用方：由 ch_web_api/SessionRoutes.js（GET /api/sessions）与自检探针经 bus.callFn 调用。
+   * @param {import('../../types/Types.ts').SessionListQuery} [query] 可选机器人过滤与条数限制。
+   * @returns {Promise<import('../../types/Types.ts').StoredSessionSummary[]>} 持久化会话摘要列表。
    */
-  async listRecentSessions(query = {}) {
-    await this.等待当前批次落盘();
-
-    let maxRows = DEFAULT_RECENT_LIMIT;
-    if (query.limit !== undefined && Number.isInteger(query.limit) && query.limit > 0) {
-      maxRows = Math.min(query.limit, 500);
-    }
-
-    const baseQuery = this.db.select().from(sessionSchema.sessionsTable);
-    let rows = /** @type {Array<typeof sessionSchema.sessionsTable.$inferSelect>} */ ([]);
-    if (query.botId !== undefined && query.botId.trim().length > 0) {
-      const cleanBotId = query.botId.trim();
-      rows = baseQuery
-        .where(drizzle.eq(sessionSchema.sessionsTable.botId, cleanBotId))
-        .orderBy(drizzle.desc(sessionSchema.sessionsTable.id))
-        .limit(maxRows)
-        .all();
-    }
-    if (query.botId === undefined || query.botId.trim().length === 0) {
-      rows = baseQuery
-        .orderBy(drizzle.desc(sessionSchema.sessionsTable.id))
-        .limit(maxRows)
-        .all();
-    }
-
-    /** @type {import('../../Types.ts').StoredSessionSummary[]} */
-    const result = [];
-    for (const row of rows) {
-      result.push(sessionSchema.buildSessionSummary(row));
-    }
-    return result;
+  listRecentSessions(query) {
+    return queryFacade.listRecentSessionsFromStore({
+      db: this.db,
+      waitFlush: () => this.等待当前批次落盘(),
+      query,
+    });
   }
 
   /**
    * 读取会话详情：按会话 ID 查询持久化详情与全部历史消息轨迹。
-   * @param {import('../../Types.ts').SessionDetailQuery} query 包含 20 位会话唯一编号的查询对象。
-   * @returns {Promise<import('../../Types.ts').StoredSessionDetail | undefined>} 会话完整详情或 undefined。
+   * 调用方：由 ch_web_api/SessionRoutes.js（GET/POST /api/sessions/:id*）与自检探针经 bus.callFn 调用。
+   * @param {import('../../types/Types.ts').SessionDetailQuery} query 包含 20 位会话唯一编号的查询对象。
+   * @returns {Promise<import('../../types/Types.ts').StoredSessionDetail | undefined>} 会话完整详情或 undefined。
    */
-  async getSessionDetail(query) {
-    await this.等待当前批次落盘();
-
-    const cleanId = query.sessionId.trim();
-    if (cleanId.length === 0) return undefined;
-
-    const foundRow = this.db
-      .select()
-      .from(sessionSchema.sessionsTable)
-      .where(drizzle.eq(sessionSchema.sessionsTable.id, cleanId))
-      .get();
-    if (foundRow === undefined) return undefined;
-
-    const summary = sessionSchema.buildSessionSummary(foundRow);
-    const transcript = await this.getSessionMessages({ sessionId: cleanId });
-    return {
-      ...summary,
-      transcript,    /** 按顺序排列的历史消息列表 */
-    };
+  getSessionDetail(query) {
+    return queryFacade.getSessionDetailFromStore({
+      db: this.db,
+      waitFlush: () => this.等待当前批次落盘(),
+      query,
+    });
   }
 
   /**
    * 读取会话消息：按时间与序号正序读取指定会话的持久化消息列表。
-   * @param {import('../../Types.ts').SessionMessagesQuery} query 会话编号与可选条数上限。
-   * @returns {Promise<import('../../Types.ts').SessionMessage[]>} 结构化会话消息列表。
+   * 调用方：由 ch_web_api/SessionRoutes.js（GET /api/sessions/:id/messages）与本类 getSessionDetail 调用。
+   * @param {import('../../types/Types.ts').SessionMessagesQuery} query 会话编号与可选条数上限。
+   * @returns {Promise<import('../../types/Types.ts').SessionMessage[]>} 结构化会话消息列表。
    */
-  async getSessionMessages(query) {
-    await this.等待当前批次落盘();
-
-    const cleanId = query.sessionId.trim();
-    if (cleanId.length === 0) return [];
-
-    let maxRows = 500;
-    if (query.limit !== undefined && Number.isInteger(query.limit) && query.limit > 0) {
-      maxRows = query.limit;
-    }
-
-    const descRows = this.db
-      .select()
-      .from(sessionSchema.messagesTable)
-      .where(drizzle.eq(sessionSchema.messagesTable.sessionId, cleanId))
-      .orderBy(
-        drizzle.desc(sessionSchema.messagesTable.seq),
-        drizzle.desc(sessionSchema.messagesTable.id),
-      )
-      .limit(maxRows)
-      .all();
-    // 先按最新倒序截取尾部上下文，再反转为升序还原模型所需的对话时间流。
-    descRows.reverse();
-
-    /** @type {import('../../Types.ts').SessionMessage[]} */
-    const messages = [];
-    for (const msgRow of descRows) {
-      messages.push(sessionSchema.buildSessionMessage(msgRow));
-    }
-    return messages;
+  getSessionMessages(query) {
+    return queryFacade.getSessionMessagesFromStore({
+      db: this.db,
+      waitFlush: () => this.等待当前批次落盘(),
+      query,
+    });
   }
 
   /**
    * 查询机器人聊天流：按复合索引分页读取 bot_messages 并支持 before 游标，按时间升序返回。
-   * @param {import('../../Types.ts').BotMessagesQuery} query 机器人 ID、可选返回条数上限与可选向前分页游标。
-   * @returns {Promise<import('../../Types.ts').BotChatMessage[]>} 按时间升序排列的连续聊天记录列表。
+   * 调用方：由 ch_web_api/SessionRoutes.js（GET /api/bots/:botId/messages）经 bus.callFn 调用。
+   * @param {import('../../types/Types.ts').BotMessagesQuery} query 机器人 ID、可选返回条数上限与可选向前分页游标。
+   * @returns {Promise<import('../../types/Types.ts').BotChatMessage[]>} 按时间升序排列的连续聊天记录列表。
    */
-  async listBotMessages(query) {
-    await this.等待当前批次落盘();
-
-    const cleanBotId = query.botId.trim();
-    if (cleanBotId.length === 0) return [];
-
-    let maxRows = DEFAULT_BOT_MESSAGES_LIMIT;
-    if (query.limit !== undefined && Number.isInteger(query.limit) && query.limit > 0) {
-      maxRows = Math.min(query.limit, 500);
-    }
-
-    const currentMaxRowid = messageQueryHelper.读取消息最大行号({ bus: this.bus });
-    if (currentMaxRowid > this.syncedMaxMessageRowid) {
-      this.syncedMaxMessageRowid = messageQueryHelper.回填未迁移消息({
-        bus: this.bus,
-        db: this.db,
-        minRowid: this.syncedMaxMessageRowid,
-      });
-    }
-
-    return messageQueryHelper.分页查询Bot消息({
+  listBotMessages(query) {
+    return queryFacade.listBotMessagesFromStore({
       bus: this.bus,
-      botId: cleanBotId,
-      limit: maxRows,
-      before: query.before,
+      waitFlush: () => this.等待当前批次落盘(),
+      query,
+    });
+  }
+
+  /**
+   * 外置中继正式写消息入口：同步落盘 sessions、messages、bot_messages 与按天归档，并合法同步内存态。
+   * 调用方：由 ch_web_api/RelayRoutes.js（POST /api/relay/inbox 与 POST /api/relay/reply）经 bus.callFn 调用。
+   * @param {import('../../types/Types.ts').RecordExternalMessageInput} input 外置消息会话、机器人、渠道、角色与正文。
+   * @returns {Promise<import('../../types/Types.ts').RecordExternalMessageResult>} 实际落库的会话编号与消息编号。
+   */
+  recordExternalMessage(input) {
+    return queryFacade.recordExternalMessageInStore({
+      bus: this.bus,
+      db: this.db,
+      chatArchive: this.chatArchive,
+      data: input,
+      enqueueSessionWrite: (task) => this.enqueueSessionWrite(task),
+      allocateNextSeq: (args) => this.分配下条序号(args),
+    });
+  }
+
+  /**
+   * 统一组装机器人或工作区会话地图（合并库记录、内存实时运行态、消息统计与血缘连线）。
+   * 调用方：由 ch_web_api/SessionMapRoute.js 与 workspaces/WorkspaceSessionOps.js 经 bus.callFn 调用。
+   * @param {import('../../types/Types.ts').BuildSessionMapQuery} [query] 可选机器人、工作区与条数筛选条件。
+   * @returns {Promise<import('../../types/Types.ts').BuiltSessionMapResult>} 图谱节点、连线与生成时间戳。
+   */
+  async buildSessionMap(query = {}) {
+    await this.等待当前批次落盘();
+    return mapQueryHelper.buildSessionMapGraph({ bus: this.bus, db: this.db, query });
+  }
+
+  /**
+   * 聚合统计全部工作区的会话总数、运行中数量与最近活跃时间戳（已对齐内存实时运行态）。
+   * 调用方：由 workspaces/WorkspaceOps.js（listWorkspaces）经 bus.callFn 调用。
+   * @returns {Promise<Record<string, import('../../types/Types.ts').WorkspaceSessionStat>>} 按工作区 ID 索引的统计字典。
+   */
+  async queryWorkspaceStats() {
+    await this.等待当前批次落盘();
+    return workspaceStatsHelper.queryWorkspaceStatsFromStore({ bus: this.bus, db: this.db });
+  }
+
+  /**
+   * 查询单场会话所属工作区与运行状态（优先命中内存零 SQL，未命中按主键查 sessions 表）。
+   * 调用方：由 workspaces/WorkspaceSessionGuards.js 与 bots/ChannelInbox.js 分叉边界校验经 bus.callFn 调用。
+   * @param {string} sessionId 目标 20 位会话编号。
+   * @returns {Promise<import('../../types/Types.ts').SessionWorkspaceInfo | undefined>} 会话归属快照或 undefined。
+   */
+  getSessionWorkspaceInfo(sessionId) {
+    return workspaceStatsHelper.getSessionWorkspaceInfoFromStore({
+      bus: this.bus,
+      db: this.db,
+      sessionId,
+      waitFlush: () => this.等待当前批次落盘(),
+    });
+  }
+
+  /**
+   * 串行执行单场会话同步落盘更新（统一等待批次刷盘、按需补写主行并透传真实错误）。
+   * @private
+   * @template T
+   * @param {{
+   *   readonly sessionId: string,
+   *   readonly disposedError: string,
+   *   readonly execute: (memSession: import('../../types/Types.ts').SessionInstance | undefined) => T,
+   * }} input 会话编号、卸载提示语与同步写库回调。
+   * @returns {Promise<T>} 写库回调返回的结果对象。
+   */
+  async runSerializedSessionUpdate(input) {
+    if (this.disposed) {
+      throw new Error(input.disposedError);
+    }
+    await this.等待当前批次落盘();
+    /** 串行队列执行结果 @type {T | undefined} */
+    let outcome;
+    /** 队列任务内部抛出的业务异常 @type {unknown} */
+    let taskError;
+    await this.enqueueSessionWrite({
+      sessionId: input.sessionId,
+      taskFn: () => {
+        try {
+          const memSession = this.bus.CallFn({
+            from: 'session-store',
+            plugin: 'sessions',
+            fn: 'peek',
+            args: [input.sessionId],
+            reason: '按需同步尚未首次落盘的内存会话主行后再更新扩展状态',
+          });
+          outcome = input.execute(memSession);
+        } catch (err) {
+          taskError = err;
+        }
+      },
+    });
+    if (taskError !== undefined) {
+      if (taskError instanceof Error) {
+        throw taskError;
+      }
+      throw new Error(recordUtils.getErrorMessage(taskError));
+    }
+    if (outcome === undefined) {
+      throw new Error(`会话不存在：${input.sessionId}`);
+    }
+    return outcome;
+  }
+
+  /**
+   * 持久化更新指定会话的归档隐藏状态与时间戳（先等在途写批次落盘再按会话串行更新）。
+   * 调用方：由 src/Sessions.js 的 Sessions.setArchived 经 bus.callFn 调用。
+   * @param {import('../../types/Types.ts').UpdateSessionArchiveStateInput} input 会话编号、归档开关与归档时间戳。
+   * @returns {Promise<import('../../types/Types.ts').SetSessionArchivedResult>} 更新后的归档状态与时间戳。
+   */
+  updateSessionArchiveState(input) {
+    return this.runSerializedSessionUpdate({
+      sessionId: input.sessionId,
+      disposedError: 'session-store 已卸载，无法更新归档状态',
+      execute: (memSession) => writeHelper.updateSessionArchiveStateInDb({
+        db: this.db,
+        sessionId: input.sessionId,
+        archived: input.archived,
+        archivedAt: input.archivedAt,
+        memSession,
+      }),
+    });
+  }
+
+  /**
+   * 持久化更新指定会话的简短目的标题与来源（auto 绝不覆盖已有 manual 标题）。
+   * 调用方：由 src/Sessions.js 的 Sessions.setTitle 经 bus.callFn 调用。
+   * @param {import('../../types/Types.ts').UpdateSessionTitleInput} input 会话编号、标题、来源与更新时间戳。
+   * @returns {Promise<import('../../types/Types.ts').SetSessionTitleResult>} 生效后的标题、来源与时间戳。
+   */
+  updateSessionTitle(input) {
+    return this.runSerializedSessionUpdate({
+      sessionId: input.sessionId,
+      disposedError: 'session-store 已卸载，无法更新会话标题',
+      execute: (memSession) => writeHelper.updateSessionTitleInDb({
+        db: this.db,
+        sessionId: input.sessionId,
+        title: input.title,
+        source: input.source,
+        updatedAt: input.updatedAt,
+        memSession,
+      }),
+    });
+  }
+
+  /**
+   * 持久化更新会话地图节点的标题、备注、划掉状态与 AI 坐标。
+   * 调用方：由 ch_web_api/SessionRoutes.js 与 plugins/decision/Index.js 经 bus.callFn 调用。
+   * @param {import('../../types/Types.ts').UpdateSessionMapMetaInput} input 节点编号与待局部合并更新的地图元信息。
+   * @returns {Promise<import('../../types/Types.ts').UpdateSessionMapMetaResult>} 生效后的节点元信息快照。
+   */
+  updateSessionMapMeta(input) {
+    return this.runSerializedSessionUpdate({
+      sessionId: input.sessionId,
+      disposedError: 'session-store 已卸载，无法更新会话地图节点信息',
+      execute: (memSession) => writeHelper.updateSessionMapMetaInDb({
+        db: this.db,
+        sessionId: input.sessionId,
+        title: input.title,
+        note: input.note,
+        struck: input.struck,
+        struckReason: input.struckReason,
+        aiPosition: input.aiPosition,
+        memSession,
+      }),
     });
   }
 
@@ -353,7 +504,7 @@ export class SessionStore extends cordis.Service {
       .from(sessionSchema.messagesTable)
       .where(drizzle.eq(sessionSchema.messagesTable.sessionId, input.sessionId))
       .get();
-    let baseSeq = 0;
+    let baseSeq = 0;                                                           // 数据库中已有最大消息序号
     if (maxRow !== undefined && maxRow.maxSeq !== null) {
       const parsedMax = Number(maxRow.maxSeq);
       if (Number.isFinite(parsedMax)) {
@@ -366,13 +517,14 @@ export class SessionStore extends cordis.Service {
   }
 
   /**
-   * 将单场会话的持久化任务按到达顺序串行化，防止同会话并发写入乱序。
+   * 将单场会话的持久化任务按到达顺序串行化，防止同会话并发写入乱序，并返回该任务的完成承诺。
    * 建议英文：enqueueSessionWrite
    * @private
    * @param {{ readonly sessionId: string, readonly taskFn: () => void }} input 会话编号与同步落盘任务。
+   * @returns {Promise<void>} 当前写入任务执行完成承诺。
    */
   enqueueSessionWrite(input) {
-    if (this.disposed) return;
+    if (this.disposed) return Promise.resolve();
 
     const sessionId = input.sessionId;
     // 按会话维护尾随 Promise 链，保证同会话增量落盘严格有序而不同会话互不阻塞。
@@ -385,7 +537,7 @@ export class SessionStore extends cordis.Service {
       .then(() => {
         input.taskFn();
       })
-      .catch((/** @type {unknown} */ writeError) => {
+      .catch((/** 落盘回调抛出的未知异常对象 @type {unknown} */ writeError) => {
         // 记录落盘异常并继续释放同会话后续队列，防止单次报错永久卡死写链。
         console.error(`[session-store] 持久化写入失败（${sessionId}）：${recordUtils.getErrorMessage(writeError)}`);
       });
@@ -398,6 +550,7 @@ export class SessionStore extends cordis.Service {
         this.writeTailBySession.delete(sessionId);
       }
     });
+    return nextTask;
   }
 
   /**
@@ -409,7 +562,7 @@ export class SessionStore extends cordis.Service {
   async 等待当前批次落盘() {
     if (this.inFlightWrites.size === 0) return;
 
-    const snapshot = [...this.inFlightWrites];
+    const snapshot = [...this.inFlightWrites];                                 // 仅等待读前已入队的写任务快照
     await Promise.allSettled(snapshot);
   }
 
@@ -424,149 +577,5 @@ export class SessionStore extends cordis.Service {
       await Promise.allSettled([...this.inFlightWrites]);
     }
     await this.chatArchive.flush();
-  }
-
-  /**
-   * 同步会话行：更新或插入 sessions 表当前状态快照与多 Bot 归属三列。
-   * @private
-   * @param {import('../../Types.ts').SessionInstance} session 内存会话实例。
-   */
-  saveSessionRow(session) {
-    const nowMs = Date.now();
-    const row = session.row;
-    const botId = sessionSchema.读取扩展文本({ meta: row.meta, key: 'botId', fallback: 'default' });
-    const botName = sessionSchema.读取扩展文本({ meta: row.meta, key: 'botName', fallback: botId });
-    const workspaceId = sessionSchema.读取扩展文本({
-      meta: row.meta,
-      key: 'workspaceId',
-      fallback: sessionSchema.读取扩展文本({ meta: row.meta, key: 'workspace', fallback: 'default' }),
-    });
-    const workspace = sessionSchema.读取扩展文本({ meta: row.meta, key: 'workspace', fallback: workspaceId });
-    const channel = sessionSchema.读取扩展文本({ meta: row.meta, key: 'channel', fallback: 'app' });
-    const originBotId = row.originBotId;
-    const currentBotId = row.currentBotId;
-    const handledBotIds = JSON.stringify(row.handledBotIds);
-    const metaJson = JSON.stringify(row.meta);
-
-    this.db
-      .insert(sessionSchema.sessionsTable)
-      .values({
-        id: row.id,
-        botId,
-        botName,
-        originBotId,
-        currentBotId,
-        handledBotIds,
-        workspace,
-        workspaceId,
-        kind: row.kind,
-        channel,
-        model: row.model,
-        state: row.state,
-        steps: row.steps,
-        reply: row.reply,
-        metaJson,
-        createdAt: nowMs,
-        updatedAt: nowMs,
-      })
-      .onConflictDoUpdate({
-        target: sessionSchema.sessionsTable.id,
-        set: {
-          botId,
-          botName,
-          originBotId,
-          currentBotId,
-          handledBotIds,
-          workspace,
-          workspaceId,
-          model: row.model,
-          state: row.state,
-          steps: row.steps,
-          reply: row.reply,
-          metaJson,
-          updatedAt: nowMs,
-        },
-      })
-      .run();
-  }
-
-  /**
-   * 写入会话与消息：在写入会话行后增量向 messages 与 bot_messages 表双写 20 位有序记录。
-   * @private
-   * @param {{
-   *   readonly session: import('../../Types.ts').SessionInstance,
-   *   readonly message: import('../../Types.ts').SessionMessage,
-   *   readonly seq: number,
-   * }} input 会话实例、新增消息与序号。
-   */
-  writeSessionAndMessage(input) {
-    this.saveSessionRow(input.session);
-
-    const message = input.message;
-    const messageId = recordUtils.generateId20(new Date(message.timestamp));
-    let toolCallsJson = '';
-    if (message.toolCalls !== undefined && message.toolCalls.length > 0) {
-      toolCallsJson = JSON.stringify(message.toolCalls);
-    }
-    let toolCallId = '';
-    if (message.toolCallId !== undefined) {
-      toolCallId = message.toolCallId;
-    }
-    let isErrorFlag = 0;
-    if (message.isError === true) {
-      isErrorFlag = 1;
-    }
-
-    this.db
-      .insert(sessionSchema.messagesTable)
-      .values({
-        id: messageId,
-        sessionId: input.session.row.id,
-        seq: input.seq,
-        role: message.role,
-        text: message.text,
-        toolCallsJson,
-        toolCallId,
-        isError: isErrorFlag,
-        timestamp: message.timestamp,
-      })
-      .run();
-
-    const meta = input.session.row.meta;
-    const botId = sessionSchema.读取扩展文本({ meta, key: 'botId', fallback: 'default' });
-    const rawChannel = sessionSchema.读取扩展文本({ meta, key: 'channel', fallback: 'web' });
-    const channel = sessionSchema.normalizeBotChannel(rawChannel);
-    let sender = String(message.role);
-    if (message.role === 'user') {
-      sender = sessionSchema.读取扩展文本({ meta, key: 'sender', fallback: 'user' });
-    }
-    const extJson = sessionSchema.buildMessageExtJson(message);
-
-    this.db
-      .insert(sessionSchema.botMessagesTable)
-      .values({
-        id: messageId,
-        botId,
-        sessionId: input.session.row.id,
-        sender,
-        role: message.role,
-        channel,
-        content: message.text,
-        createdAt: message.timestamp,
-        extJson,
-      })
-      .run();
-
-    this.syncedMaxMessageRowid = Math.max(
-      this.syncedMaxMessageRowid,
-      messageQueryHelper.读取消息最大行号({ bus: this.bus }),
-    );
-
-    this.chatArchive.archiveMessage({
-      botId,
-      sessionId: input.session.row.id,
-      channel,
-      message,
-    });
   }
 }

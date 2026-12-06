@@ -4,20 +4,27 @@
 @use './tokens.scss' as tokens;
 
 .jb-sidebar {
+  position: relative;
   display: flex;
   flex-direction: column;
-  flex: 0 0 288px;
+  flex: 0 0 auto;
   width: 288px;
+  min-width: 200px;
+  max-width: 420px;
   min-height: 0;
   background: var(--jb-bg-sidebar);
   border-right: 1px solid var(--jb-border);
   overflow: hidden;
 
+  &.is-resizing {
+    transition: none;
+  }
+
   &__bots {
     display: flex;
     flex-direction: column;
     flex: 1 1 auto;
-    padding: 14px 12px 12px;
+    padding: 14px 15px 12px 12px;
     min-height: 0;
   }
 }

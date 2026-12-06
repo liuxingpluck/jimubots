@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * 飞书渠道精简配置解析与密钥脱敏模块（归属 ch_feishu 插件目录）：
+ * 飞书渠道精简配置解析与密钥脱敏工具（归属 ch_feishu 插件）：
  * 支持 enabled、owner_open_ids、allow_all_users、ping_timeout_sec 与 apps 配置，严禁外泄 app_secret。
  */
 import * as recordUtils from '../../utils/RecordUtils.js';
@@ -10,15 +10,6 @@ export const DEFAULT_PING_TIMEOUT_SEC = 10;
 const MIN_PING_TIMEOUT_SEC = 1;
 const MAX_PING_TIMEOUT_SEC = 300;
 const APP_ID_PREFIX_CHARS = 6;
-
-/** 匹配行内 Bearer 凭据、sk-* 与敏感键值赋值正则。 */
-const BEARER_TOKEN_RE = /\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/giu;
-const SK_KEY_RE = /\bsk-[A-Za-z0-9._-]+\b/gu;
-const INLINE_SECRET_KV_RE = new RegExp(
-  '(["\']?(?:app_secret|appSecret|encrypt_key|encryptKey|api_key|apiKey|token|secret)["\']?\\s*[:=]\\s*)'
-    + '(?:"([^"\\r\\n]*)"|\'([^\'\\r\\n]*)\'|([^\\s,;}\\]\\r\\n]+))',
-  'giu',
-);
 
 /**
  * 单个飞书应用与渠道总配置结构定义。
@@ -64,7 +55,11 @@ function readClampedIntField(input) {
   return input.fallback;
 }
 
-/** 读取多别名字符串列表。 @param {{ readonly rec: Record<string, unknown>, readonly keys: readonly string[] }} input */
+/**
+ * 读取多别名字符串列表。
+ * @param {{ readonly rec: Record<string, unknown>, readonly keys: readonly string[] }} input 记录与候选键名数组。
+ * @returns {string[]} 规整后的字符串列表。
+ */
 function readStringListField(input) {
   for (const key of input.keys) {
     if (Array.isArray(input.rec[key])) return recordUtils.readStringList(input.rec[key]);
@@ -72,7 +67,11 @@ function readStringListField(input) {
   return [];
 }
 
-/** 从配置快照提取原始 channels.feishu 记录。 @param {{ readonly config: import('../../Types.ts').ConfigSnapshot }} input */
+/**
+ * 从配置快照提取原始 channels.feishu 记录。
+ * @param {{ readonly config: import('../../types/Types.ts').ConfigSnapshot }} input 全局配置快照。
+ * @returns {Record<string, unknown> | undefined} 飞书渠道配置节点或 undefined。
+ */
 function readRawFeishuRecord(input) {
   if (recordUtils.isPlainObject(input.config.channels) && recordUtils.isPlainObject(input.config.channels.feishu)) {
     return input.config.channels.feishu;
@@ -105,7 +104,8 @@ function parseSingleApp(input) {
 
 /**
  * 解析 config.yaml 的 channels.feishu 精简配置。
- * @param {{ readonly config: import('../../Types.ts').ConfigSnapshot }} input 全局配置快照。
+ * 调用方：由 ch_feishu/Index.js、ch_web_api/ApiRoutes.js（GET /api/config）与离线安全探针调用。
+ * @param {{ readonly config: import('../../types/Types.ts').ConfigSnapshot }} input 全局配置快照。
  * @returns {FeishuConfig} 归一化后的飞书配置。
  */
 export function parseFeishuConfig(input) {
@@ -124,7 +124,10 @@ export function parseFeishuConfig(input) {
     rec: rawRecord, keys: ['ping_timeout_sec', 'pingTimeoutSec'],
     fallback: DEFAULT_PING_TIMEOUT_SEC, min: MIN_PING_TIMEOUT_SEC, max: MAX_PING_TIMEOUT_SEC,
   });
-  /** @type {FeishuAppConfig[]} */
+  /**
+   * 归一化后的飞书应用配置条目数组。
+   * @type {FeishuAppConfig[]}
+   */
   const apps = [];
   if (Array.isArray(rawRecord.apps)) {
     for (const item of rawRecord.apps) {
@@ -149,15 +152,12 @@ export function parseFeishuConfig(input) {
   return { enabled, ownerOpenIds, allowAllUsers, pingTimeoutSec, apps };
 }
 
-/** 判断启动阶段是否应自动挂载 ch_feishu。 @param {{ readonly config: import('../../Types.ts').ConfigSnapshot }} input */
-export function shouldMountFeishuChannel(input) {
-  const rawRecord = readRawFeishuRecord({ config: input.config });
-  if (rawRecord === undefined) return false;
-
-  return readBooleanAliasField({ rec: rawRecord, keys: ['enabled'], fallback: false });
-}
-
-/** 生成飞书应用 ID 脱敏前缀（前 6 位）。 @param {{ readonly appId: string }} input */
+/**
+ * 生成飞书应用 ID 脱敏前缀（前 6 位）。
+ * 调用方：由 ch_feishu/ClientRuntime.js、ch_feishu/Index.js 与本文件 maskFeishuConfig 调用。
+ * @param {{ readonly appId: string }} input 原始飞书应用 ID。
+ * @returns {string} 脱敏前缀或空串。
+ */
 export function maskAppId(input) {
   const clean = input.appId.trim();
   if (clean.length === 0) return '';
@@ -165,20 +165,22 @@ export function maskAppId(input) {
   return `${clean.slice(0, APP_ID_PREFIX_CHARS)}****`;
 }
 
-/** 对文本擦除所有敏感密钥。 @param {{ readonly text: string, readonly secrets?: readonly string[] }} input */
+/**
+ * 对文本擦除所有显式应用密钥、Bearer 令牌、sk-* 密钥、URL 凭据与内联敏感键值（统一委托 RecordUtils.scrubSecretText）。
+ * 调用方：由 ch_feishu/ClientRuntime.js、Index.js、Media.js 与 SdkAdapter.js 调用。
+ * @param {{ readonly text: string, readonly secrets?: readonly string[] }} input 待脱敏文本与可选应用密钥列表。
+ * @returns {string} 脱敏后的安全文本。
+ */
 export function sanitizeSecretText(input) {
-  if (input.text.length === 0) return '';
-
-  let sanitized = input.text;
-  if (input.secrets !== undefined) {
-    for (const secret of input.secrets) {
-      if (secret.length > 0) sanitized = sanitized.replaceAll(secret, '***');
-    }
-  }
-  return sanitized.replace(BEARER_TOKEN_RE, '$1 ***').replace(SK_KEY_RE, '***').replace(INLINE_SECRET_KV_RE, '$1***');
+  return recordUtils.scrubSecretText({ text: input.text, extraSecrets: input.secrets });
 }
 
-/** 脱敏飞书配置快照（完整打码 app_secret）。 @param {{ readonly feishuConfig: FeishuConfig }} input */
+/**
+ * 脱敏飞书配置快照（完整打码 app_secret）。
+ * 调用方：由 src/plugins/ch_web_api/ApiRoutes.js（GET /api/config）与离线探针调用。
+ * @param {{ readonly feishuConfig: FeishuConfig }} input 已解析的飞书配置对象。
+ * @returns {Record<string, unknown>} 密钥脱敏后的配置对象。
+ */
 export function maskFeishuConfig(input) {
   const maskedApps = input.feishuConfig.apps.map((app) => {
     let secretMask = '';

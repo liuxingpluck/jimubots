@@ -1,0 +1,515 @@
+/**
+ * 积木 AI 聊天内嵌交互画布组件与全网页放大浮层样式（纯语义 Sass）：
+ * 1. 内嵌态严格遵守 max-width: 90% 与高度 300px ~ 50vh（半屏）约束；
+ * 2. 全屏态经 createPortal 占满 100vw × 100vh，完整适配 dark-tech（默认）与 light 双主题；
+ * 3. 包含思维导图分级节点/分支描边与流程图 start / decision / step / end 节点、箭头及边标签样式。
+ */
+@use './tokens.scss' as tokens;
+
+.jb-canvas-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-panel);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.24);
+
+  &--inline {
+    width: 100%;
+    max-width: 90%;
+    min-height: 300px;
+    max-height: 50vh;
+    margin: 10px 0;
+  }
+
+  &--fullscreen {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    min-height: 0;
+    margin: 0;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  &__head {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-height: 44px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--jb-border);
+    background: var(--jb-bg-elevated);
+  }
+
+  &__meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 180px;
+  }
+
+  &__badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+
+    &--mindmap {
+      border: 1px solid var(--jb-cyan-border);
+      background: var(--jb-cyan-soft);
+      color: var(--jb-cyan);
+    }
+
+    &--flowchart {
+      border: 1px solid var(--jb-accent-border);
+      background: var(--jb-accent-soft);
+      color: var(--jb-accent-bright);
+    }
+  }
+
+  &__title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 650;
+    color: var(--jb-text-primary);
+  }
+
+  &__stats {
+    flex: 0 0 auto;
+    font-family: tokens.$jb-mono-font;
+    font-size: 11px;
+    color: var(--jb-text-muted);
+    white-space: nowrap;
+  }
+
+  &__tools {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    flex: 0 0 auto;
+  }
+
+  &__zoom-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 4px;
+    border-radius: 7px;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-bg-surface);
+  }
+
+  &__zoom-val {
+    min-width: 40px;
+    text-align: center;
+    font-family: tokens.$jb-mono-font;
+    font-size: 11.5px;
+    color: var(--jb-text-secondary);
+    user-select: none;
+  }
+
+  &__fs-btn {
+    font-weight: 600;
+  }
+
+  &__viewport {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    cursor: grab;
+    user-select: none;
+    touch-action: none;
+    background-color: var(--jb-bg-stage);
+    background-image: radial-gradient(circle, rgba(124, 152, 209, 0.22) 1.15px, transparent 1.15px);
+
+    &.is-panning {
+      cursor: grabbing;
+    }
+  }
+
+  &__hint {
+    position: absolute;
+    right: 12px;
+    bottom: 10px;
+    z-index: 2;
+    pointer-events: none;
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-glass-bg);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    font-size: 11px;
+    color: var(--jb-text-muted);
+    white-space: nowrap;
+  }
+
+  &__source {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding: 12px 14px;
+    background: var(--jb-bg-code);
+
+    pre {
+      margin: 0;
+      padding: 0;
+      border: none;
+      background: transparent;
+
+      code {
+        padding: 0;
+        background: transparent;
+        font-family: tokens.$jb-mono-font;
+        font-size: 12.5px;
+        line-height: 1.55;
+        color: var(--jb-text-primary);
+      }
+    }
+  }
+
+  &__placeholder {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 20px;
+    text-align: center;
+    background: var(--jb-bg-stage);
+  }
+
+  &__placeholder-title {
+    font-size: 14px;
+    color: var(--jb-text-primary);
+  }
+
+  &__placeholder-desc {
+    font-size: 12px;
+    color: var(--jb-text-muted);
+  }
+}
+
+.jb-canvas-portal {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 1060;
+  display: flex;
+  flex-direction: column;
+  background: var(--jb-bg-app);
+}
+
+.jb-canvas-fallback {
+  margin: 10px 0;
+
+  &__notice {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 11px;
+    margin-bottom: 6px;
+    border-radius: 8px;
+    border: 1px solid var(--jb-warn-border);
+    background: var(--jb-warn-soft);
+    color: var(--jb-warn);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .jb-pre-wrap {
+    margin-top: 0;
+  }
+}
+
+.jb-canvas-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* 原生 SVG 连线与箭头样式 */
+.jb-canvas-edge {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+
+  &--mindmap {
+    stroke: rgba(148, 163, 184, 0.52);
+    stroke-width: 1.75;
+  }
+
+  &--root-link {
+    stroke: var(--jb-cyan-border);
+    stroke-width: 2.15;
+  }
+
+  &--flow {
+    stroke: var(--jb-accent-bright);
+    stroke-width: 1.9;
+  }
+
+  &--back {
+    stroke: var(--jb-warn);
+    stroke-width: 1.8;
+    stroke-dasharray: 5 4;
+  }
+}
+
+.jb-canvas-anchor-dot {
+  fill: var(--jb-cyan);
+  opacity: 0.72;
+}
+
+.jb-canvas-arrow {
+  &--forward {
+    fill: var(--jb-accent-bright);
+  }
+
+  &--back {
+    fill: var(--jb-warn);
+  }
+}
+
+/* 原生 SVG 节点通用排版与按类型/深度分层着色 */
+.jb-canvas-node {
+  &__shape {
+    fill: var(--jb-bg-card);
+    stroke: var(--jb-border-strong);
+    stroke-width: 1.4;
+    filter: drop-shadow(0 3px 10px rgba(0, 0, 0, 0.28));
+  }
+
+  &__inner-ring {
+    fill: none;
+    stroke: var(--jb-cyan);
+    stroke-width: 1;
+    opacity: 0.55;
+  }
+
+  &__text {
+    fill: var(--jb-text-primary);
+    font-family: tokens.$jb-sans-font;
+    font-weight: 500;
+    pointer-events: none;
+  }
+
+  /* 思维导图：中心根节点 */
+  &--root {
+    .jb-canvas-node__shape {
+      fill: rgba(76, 141, 255, 0.2);
+      stroke: var(--jb-accent);
+      stroke-width: 2.1;
+      filter: drop-shadow(0 4px 14px rgba(76, 141, 255, 0.28));
+    }
+
+    .jb-canvas-node__text {
+      font-weight: 700;
+    }
+  }
+
+  /* 思维导图：一级分支（4 组和谐科技配色轮换） */
+  &--branch {
+    .jb-canvas-node__shape {
+      fill: var(--jb-cyan-soft);
+      stroke: var(--jb-cyan);
+      stroke-width: 1.75;
+    }
+
+    .jb-canvas-node__text {
+      font-weight: 620;
+    }
+
+    &.jb-canvas-node--b1 .jb-canvas-node__shape {
+      fill: var(--jb-accent-soft);
+      stroke: var(--jb-accent-bright);
+    }
+
+    &.jb-canvas-node--b2 .jb-canvas-node__shape {
+      fill: rgba(167, 139, 250, 0.15);
+      stroke: #a78bfa;
+    }
+
+    &.jb-canvas-node--b3 .jb-canvas-node__shape {
+      fill: var(--jb-ok-soft);
+      stroke: var(--jb-ok);
+    }
+  }
+
+  /* 思维导图：二级子节点 */
+  &--sub {
+    .jb-canvas-node__shape {
+      fill: var(--jb-bg-elevated);
+      stroke: var(--jb-cyan-border);
+      stroke-width: 1.35;
+    }
+
+    &.jb-canvas-node--b1 .jb-canvas-node__shape {
+      stroke: var(--jb-accent-border);
+    }
+
+    &.jb-canvas-node--b2 .jb-canvas-node__shape {
+      stroke: rgba(167, 139, 250, 0.42);
+    }
+
+    &.jb-canvas-node--b3 .jb-canvas-node__shape {
+      stroke: var(--jb-ok-border);
+    }
+  }
+
+  /* 思维导图：深层叶子节点 */
+  &--leaf {
+    .jb-canvas-node__shape {
+      fill: var(--jb-bg-surface);
+      stroke: var(--jb-border-strong);
+      stroke-width: 1.2;
+    }
+
+    .jb-canvas-node__text {
+      fill: var(--jb-text-secondary);
+    }
+  }
+
+  /* 流程图：开始胶囊 */
+  &--start {
+    .jb-canvas-node__shape {
+      fill: var(--jb-ok-soft);
+      stroke: var(--jb-ok);
+      stroke-width: 1.9;
+    }
+
+    .jb-canvas-node__text {
+      font-weight: 650;
+    }
+  }
+
+  /* 流程图：条件判断切角菱形 */
+  &--decision {
+    .jb-canvas-node__shape {
+      fill: var(--jb-warn-soft);
+      stroke: var(--jb-warn);
+      stroke-width: 1.85;
+    }
+
+    .jb-canvas-node__text {
+      font-weight: 620;
+    }
+  }
+
+  /* 流程图：常规执行步骤 */
+  &--step {
+    .jb-canvas-node__shape {
+      fill: var(--jb-bg-card);
+      stroke: var(--jb-accent-border);
+      stroke-width: 1.5;
+    }
+  }
+
+  /* 流程图：收口结束胶囊 */
+  &--end {
+    .jb-canvas-node__shape {
+      fill: var(--jb-cyan-soft);
+      stroke: var(--jb-cyan);
+      stroke-width: 1.9;
+    }
+
+    .jb-canvas-node__text {
+      font-weight: 650;
+    }
+  }
+}
+
+/* 流程图连线中点条件标签徽章 */
+.jb-canvas-edge-label {
+  &__bg {
+    fill: var(--jb-bg-panel);
+    stroke: var(--jb-border-strong);
+    stroke-width: 1.1;
+  }
+
+  &__text {
+    fill: var(--jb-text-primary);
+    font-family: tokens.$jb-sans-font;
+    font-size: 11.5px;
+    font-weight: 600;
+    pointer-events: none;
+  }
+
+  &--back {
+    .jb-canvas-edge-label__bg {
+      stroke: var(--jb-warn-border);
+    }
+
+    .jb-canvas-edge-label__text {
+      fill: var(--jb-warn);
+    }
+  }
+}
+
+/* 浅色主题专属微调，确保卡片层次、点阵底纹与文字对比度清晰锐利 */
+[data-theme='light'] {
+  .jb-canvas-card {
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+
+    &__viewport {
+      background-color: #f6f8fc;
+      background-image: radial-gradient(circle, rgba(15, 23, 42, 0.13) 1.15px, transparent 1.15px);
+    }
+  }
+
+  .jb-canvas-node {
+    &__shape {
+      filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.08));
+    }
+
+    &--root .jb-canvas-node__shape {
+      fill: #e8f0fe;
+      stroke: var(--jb-accent);
+      filter: drop-shadow(0 3px 10px rgba(37, 99, 235, 0.14));
+    }
+
+    &--branch.jb-canvas-node--b2 .jb-canvas-node__shape {
+      fill: rgba(124, 58, 237, 0.09);
+      stroke: #7c3aed;
+    }
+
+    &--sub.jb-canvas-node--b2 .jb-canvas-node__shape {
+      stroke: rgba(124, 58, 237, 0.34);
+    }
+  }
+
+  .jb-canvas-edge {
+    &--mindmap {
+      stroke: rgba(71, 84, 103, 0.38);
+    }
+  }
+}
+
+@media (max-width: 640px) {
+  .jb-canvas-card__hint {
+    display: none;
+  }
+}

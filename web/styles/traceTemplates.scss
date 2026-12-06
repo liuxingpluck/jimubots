@@ -1,0 +1,295 @@
+/**
+ * 积木 AI 执行轨迹卡片 4 类精简预设信息块样式（entry / state_change / tools / prompt_inject）：
+ * 全部采用高对比度双主题设计令牌，直出入口消息、状态流转徽章、工具标签与提示词路径。
+ */
+@use './tokens.scss' as tokens;
+
+.jb-trace-tpl {
+  margin-top: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-code);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+
+  &--entry {
+    border-color: var(--jb-accent-border);
+  }
+
+  &--state {
+    border-color: var(--jb-cyan-border);
+  }
+
+  &--tools,
+  &--tool-exec {
+    border-color: var(--jb-border-strong);
+  }
+
+  &--tool-exec.is-error {
+    border-color: var(--jb-err-border);
+    background: var(--jb-err-soft);
+  }
+
+  &--prompt {
+    border-color: var(--jb-cyan-border);
+  }
+
+  &__title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--jb-text-primary);
+  }
+
+  &__stat {
+    margin-left: auto;
+    font-family: tokens.$jb-mono-font;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--jb-text-muted);
+  }
+
+  &__dir-code {
+    padding: 1px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--jb-cyan-border);
+    background: var(--jb-cyan-soft);
+    color: var(--jb-cyan);
+    font-family: tokens.$jb-mono-font;
+    font-size: 11.5px;
+  }
+
+  &__msg-box {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 6px 9px;
+    border-radius: 6px;
+    border-left: 3px solid var(--jb-accent);
+    background: var(--jb-bg-elevated);
+  }
+
+  &__msg-label {
+    font-size: 10.5px;
+    font-weight: 650;
+    color: var(--jb-text-muted);
+  }
+
+  &__msg-text {
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--jb-text-primary);
+    overflow-wrap: anywhere;
+    max-height: 110px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+  }
+
+  &__pills {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  &__state-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  &__state-label {
+    font-size: 11.5px;
+    font-weight: 650;
+    color: var(--jb-text-secondary);
+  }
+
+  &__arrow {
+    font-weight: 700;
+    color: var(--jb-cyan);
+  }
+
+  &__tool-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  &__io-row {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  &__io-key {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--jb-text-muted);
+  }
+
+  &__io-pre {
+    margin: 0;
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-bg-elevated);
+    font-family: tokens.$jb-mono-font;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--jb-text-primary);
+    max-height: 130px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  &__prompt-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  &__prompt-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 4px 7px;
+    border-radius: 6px;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-bg-elevated);
+    font-size: 11.5px;
+  }
+
+  &__prompt-name {
+    font-weight: 620;
+    color: var(--jb-text-primary);
+  }
+
+  &__prompt-path {
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--jb-cyan-soft);
+    color: var(--jb-cyan);
+    font-family: tokens.$jb-mono-font;
+    font-size: 11px;
+    overflow-wrap: anywhere;
+  }
+
+  &__prompt-chars {
+    margin-left: auto;
+    font-family: tokens.$jb-mono-font;
+    font-size: 11px;
+    color: var(--jb-text-muted);
+  }
+
+  &__msg-inline {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+  }
+
+  &__msg-preview {
+    font-size: 12px;
+    color: var(--jb-text-primary);
+    overflow-wrap: anywhere;
+  }
+}
+
+.jb-trace-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-elevated);
+  color: var(--jb-text-primary);
+  font-family: tokens.$jb-mono-font;
+  font-size: 11px;
+
+  &--api {
+    border-color: var(--jb-accent-border);
+    background: var(--jb-accent-soft);
+    color: var(--jb-accent-bright);
+    font-weight: 650;
+  }
+
+  &--cyan {
+    border-color: var(--jb-cyan-border);
+    background: var(--jb-cyan-soft);
+    color: var(--jb-cyan);
+  }
+}
+
+[data-theme='light'] .jb-trace-pill--api {
+  color: var(--jb-accent);
+}
+
+.jb-trace-tool-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-elevated);
+  color: var(--jb-text-primary);
+  font-family: tokens.$jb-mono-font;
+  font-size: 11px;
+  font-weight: 600;
+
+  &--active {
+    border-color: var(--jb-cyan-border);
+    background: var(--jb-cyan-soft);
+    color: var(--jb-cyan);
+  }
+}
+
+.jb-trace-state-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: tokens.$jb-mono-font;
+  font-size: 11px;
+  font-weight: 700;
+
+  &--neutral {
+    border: 1px solid var(--jb-border-strong);
+    background: var(--jb-bg-elevated);
+    color: var(--jb-text-secondary);
+  }
+
+  &--running {
+    border: 1px solid var(--jb-accent-border);
+    background: var(--jb-accent-soft);
+    color: var(--jb-accent-bright);
+  }
+
+  &--ok {
+    border: 1px solid var(--jb-ok-border);
+    background: var(--jb-ok-soft);
+    color: var(--jb-ok);
+  }
+
+  &--warn {
+    border: 1px solid var(--jb-warn-border);
+    background: var(--jb-warn-soft);
+    color: var(--jb-warn);
+  }
+
+  &--err {
+    border: 1px solid var(--jb-err-border);
+    background: var(--jb-err-soft);
+    color: var(--jb-err);
+  }
+}
+
+[data-theme='light'] .jb-trace-state-badge--running {
+  color: var(--jb-accent);
+}

@@ -1,0 +1,145 @@
+/**
+ * 积木 AI 独立手机端 Markdown 排版、横向滚动表格包装与代码块复制样式。
+ */
+@use './tokens.scss' as tokens;
+
+.jb-markdown {
+  color: var(--jb-text-primary);
+  font-size: 14px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+
+  p {
+    margin: 0 0 9px;
+
+    &:last-child {
+      margin-bottom: 0;
+    }
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    margin: 11px 0 6px;
+    font-weight: 700;
+    line-height: 1.35;
+    color: var(--jb-text-primary);
+  }
+
+  h1 {
+    font-size: 17px;
+  }
+
+  h2 {
+    font-size: 15.5px;
+  }
+
+  h3,
+  h4 {
+    font-size: 14.5px;
+  }
+
+  ul,
+  ol {
+    margin: 6px 0 9px;
+    padding-left: 20px;
+  }
+
+  li {
+    margin-bottom: 3px;
+  }
+
+  blockquote {
+    margin: 8px 0;
+    padding: 6px 11px;
+    border-left: 3px solid var(--jb-accent);
+    background: var(--jb-accent-soft);
+    border-radius: 0 7px 7px 0;
+  }
+
+  a {
+    color: var(--jb-accent-bright);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  code {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--jb-bg-code);
+    font-family: tokens.$jb-mono-font;
+    font-size: 12.5px;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+
+  th,
+  td {
+    padding: 6px 9px;
+    border: 1px solid var(--jb-border-strong);
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  th {
+    background: var(--jb-bg-elevated);
+  }
+
+  tr:nth-child(even) td {
+    background: var(--jb-table-stripe);
+  }
+}
+
+.jb-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 8px 0;
+  -webkit-overflow-scrolling: touch;
+}
+
+.jb-pre-wrap {
+  position: relative;
+  margin: 9px 0;
+
+  pre {
+    margin: 0;
+    padding: 11px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-bg-code);
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+
+    code {
+      padding: 0;
+      background: transparent;
+      font-size: 12px;
+      line-height: 1.52;
+    }
+  }
+}
+
+.jb-pre-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+}
+
+.jb-md-img-blocked {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 5px;
+  border: 1px dashed var(--jb-border-strong);
+  background: var(--jb-bg-elevated);
+  color: var(--jb-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}

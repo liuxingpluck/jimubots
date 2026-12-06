@@ -1,74 +1,62 @@
 /**
  * 积木 AI 非阻塞并发消息派发与独立停止辅助模块：
- * 保持 ChatStore 主切片精简，每次发消息均在连续聊天流底部追加乐观气泡并直开独立 20 位并发会话，绝不清屏。
+ * 1. 每次发消息均在连续聊天流底部追加乐观气泡并直开独立 20 位并发会话，绝不清屏阻塞输入；
+ * 2. 直接接收 ChatStore 的 Zustand get / set 读写句柄，零多层闭包包装，复用 ErrorUtils 提取异常；
+ * 3. 调用方：web/stores/ChatStore.ts。
  */
 import * as apiClient from '../core/ApiClient.ts';
-import * as storeMiddleware from '../core/StoreMiddleware.ts';
-import type * as types from '../core/Types.ts';
-import * as streamHelper from './ChatStreamHelper.ts';
+import * as logger from '../core/Logger.ts';
+import type * as types from '../types/Types.ts';
+import * as errorUtils from '../utils/ErrorUtils.ts';
+import * as pollHelper from './ChatPollHelper.ts';
 import * as timelineHelper from './ChatTimelineHelper.ts';
+import * as sessionLogStoreMod from './SessionLogStore.ts';
 
-/** 当前机器人聊天视图代数（每次切换机器人或显式全量重置递增，防在途异步误改新视图计数）。 */
-let activeViewEpoch = 0;
-
-/**
- * 递增视图代数，令切走前发起的在途派发自动失去修改当前视图权限。
- * @returns 无返回值。
- */
-export function bumpViewEpoch(): void {
-  activeViewEpoch += 1;
-}
-
-/** 派发消息所需 Store 状态读取与更新回调函数集合。 */
+/** 派发并发消息的完整入参契约。 */
 export interface DispatchMessageInput {
-  readonly botId: string;                                                    /** 目标机器人 ID */
-  readonly botName: string;                                                  /** 机器人展示名称 */
-  readonly model?: string;                                                   /** 可选模型覆盖 */
-  readonly text: string;                                                     /** 发送正文 */
-  readonly forkFromSessionId?: string;                                       /** 可选分叉血缘会话 ID */
-  readonly getSnapshot: () => {
-    readonly timelineEntries: readonly types.ChatStreamEntry[];
-    readonly runningTurns: Readonly<Record<string, types.RunningTurnMeta>>;
-    readonly pendingDispatches: number;
-  };                                                                         /** 读取当前切片快照回调 */
-  readonly setPatch: (
-    updater: (prev: {
-      readonly timelineEntries: readonly types.ChatStreamEntry[];
-      readonly runningTurns: Readonly<Record<string, types.RunningTurnMeta>>;
-      readonly pendingDispatches: number;
-      readonly errorMessage: string;
-    }) => {
-      readonly timelineEntries?: readonly types.ChatStreamEntry[];
-      readonly runningTurns?: Readonly<Record<string, types.RunningTurnMeta>>;
-      readonly pendingDispatches?: number;
-      readonly errorMessage?: string;
-    },
-  ) => void;                                                                 /** 函数式局部更新回调 */
-  readonly patchDirect: (patch: {
-    readonly timelineEntries?: readonly types.ChatStreamEntry[];
-    readonly runningTurns?: Readonly<Record<string, types.RunningTurnMeta>>;
-    readonly errorMessage?: string;
-  }) => void;                                                                /** 直接局部更新回调 */
+  /** 目标机器人唯一 ID。 */
+  readonly botId: string;
+  /** 目标机器人展示名称。 */
+  readonly botName: string;
+  /** 可选覆盖模型标识（未指定时回退机器人默认模型）。 */
+  readonly model?: string;
+  /** 可选思考强度档位。 */
+  readonly thinkingEffort?: types.ThinkingEffort;
+  /** 用户输入的原始消息正文。 */
+  readonly text: string;
+  /** 可选分叉血缘父会话 20 位编号。 */
+  readonly forkFromSessionId?: string;
+  /** 底层 ChatStore 的 Zustand get / set 读写句柄。 */
+  readonly store: pollHelper.ChatStoreAccess;
 }
 
 /**
- * 非阻塞派发一条用户消息：直接在当前机器人连续聊天流底部追加乐观气泡与占位，后端直开全新 20 位并发会话。
- * @param input 机器人、正文、可选分叉来源及 Store 读写回调对象。
+ * 非阻塞派发一条用户消息：在当前机器人连续聊天流底部追加乐观气泡与占位，后端直开独立 20 位并发会话。
+ * 调用方：web/stores/ChatStore.ts（sendMessage）。
+ * @param input 机器人信息、正文、可选分叉来源及 Store 读写句柄。
  * @returns 受理的新 20 位会话编号（失败返回 undefined）。
  */
 export async function dispatchConcurrentMessage(input: DispatchMessageInput): Promise<string | undefined> {
+
+  //==========================================================
+  //  1. 校验输入并立即在聊天流底部追加乐观用户气泡与运行占位
+  //==========================================================
   const cleanText = input.text.trim();
   if (cleanText.length === 0 || input.botId.trim().length === 0) return undefined;
 
+  /** 清洗后的可选分叉父会话编号。 */
   let cleanForkId = '';
   if (input.forkFromSessionId !== undefined && input.forkFromSessionId.trim().length > 0) {
     cleanForkId = input.forkFromSessionId.trim();
   }
 
-  const startEpoch = activeViewEpoch;
+  /** 发送瞬间本地毫秒时间戳。 */
   const nowMs = Date.now();
+  /** 本地乐观条目唯一键前缀（确保连发永不碰撞）。 */
   const turnKey = timelineHelper.createLocalTurnKey();
+  /** 乐观用户气泡条目主键。 */
   const userEntryId = `user-${turnKey}`;
+  /** 乐观运行占位条目主键。 */
   const runEntryId = `run-${turnKey}`;
 
   const userEntry: types.ChatStreamEntry = {
@@ -78,6 +66,7 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
     text: cleanText,
     timestamp: nowMs,
     sessionModel: input.model,
+    thinkingEffort: input.thinkingEffort,
   };
   const runEntry: types.ChatStreamEntry = {
     id: runEntryId,
@@ -89,20 +78,17 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
     turnState: 'running',
     steps: 0,
     sessionModel: input.model,
+    thinkingEffort: input.thinkingEffort,
   };
 
-  storeMiddleware.runWithStateMeta({
-    storeName: 'ChatStore',
-    action: 'sendMessage',
-    reason: '在机器人连续聊天流底部追加乐观消息并派发异步并发会话',
-    fn: () =>
-      input.setPatch((prev) => ({
-        timelineEntries: [...prev.timelineEntries, userEntry, runEntry],
-        pendingDispatches: prev.pendingDispatches + 1,
-        errorMessage: '',
-      })),
-  });
+  input.store.set((prev) => ({
+    timelineEntries: [...prev.timelineEntries, userEntry, runEntry],
+    errorMessage: '',
+  }));
 
+  //==========================================================
+  //  2. 调用 POST /api/message/async 受理并发会话并记录关键动作日志
+  //==========================================================
   try {
     let forkOpt: string | undefined;
     if (cleanForkId.length > 0) {
@@ -111,39 +97,35 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
     const accepted = await apiClient.sendMessageAsync({
       botId: input.botId,
       model: input.model,
+      thinkingEffort: input.thinkingEffort,
       forkFromSessionId: forkOpt,
       text: cleanText,
     });
     const sid = accepted.sessionId;
-    const stillInView = input.getSnapshot().timelineEntries.some((item) => item.id === runEntryId);
-    if (!stillInView) {
-      if (startEpoch === activeViewEpoch) {
-        storeMiddleware.runWithStateMeta({
-          storeName: 'ChatStore',
-          action: 'sendMessage',
-          reason: `派发等待期间切换机器人，归零派发计数且不污染新视图 ${sid}`,
-          fn: () => input.setPatch((prev) => ({ pendingDispatches: Math.max(0, prev.pendingDispatches - 1) })),
-        });
-      }
-      return sid;
-    }
+    logger.logLine({
+      tag: 'ACTION',
+      from: 'ChatStore',
+      target: 'sendMessage',
+      reason: '用户发送对话消息并受理并发会话',
+      detail: `bot=${input.botId} session=${sid}`,
+    });
 
+    /** 校验等待 202 期间用户是否已切走机器人或触发刷新重置了视图。 */
+    const stillInView = input.store.get().timelineEntries.some((item) => item.id === runEntryId);
+    if (!stillInView) return sid;
+
+    //==========================================================
+    //  3. 处理 1 秒合帧并入场景或绑定正式 20 位会话编号并启动轮询
+    //==========================================================
     if (accepted.merged === true) {
-      storeMiddleware.runWithStateMeta({
-        storeName: 'ChatStore',
-        action: 'sendMessage',
-        reason: `本条已在 1 秒窗口内并入会话 ${sid}，移除冗余运行占位`,
-        fn: () =>
-          input.setPatch((prev) => ({
-            pendingDispatches: Math.max(0, prev.pendingDispatches - 1),
-            timelineEntries: timelineHelper.dropRunAndBindUser({
-              entries: prev.timelineEntries,
-              userEntryId,
-              runEntryId,
-              sessionId: sid,
-            }),
-          })),
-      });
+      input.store.set((prev) => ({
+        timelineEntries: timelineHelper.dropRunAndBindUser({
+          entries: prev.timelineEntries,
+          userEntryId,
+          runEntryId,
+          sessionId: sid,
+        }),
+      }));
       return sid;
     }
 
@@ -167,6 +149,11 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
       runModel = input.model.trim();
     }
 
+    let runEffort = input.thinkingEffort;
+    if (accepted.thinkingEffort !== undefined) {
+      runEffort = accepted.thinkingEffort;
+    }
+
     const runMeta: types.RunningTurnMeta = {
       sessionId: sid,
       botId: runBotId,
@@ -176,6 +163,7 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
       handledBotIds: [runBotId],
       kind: 'front',
       model: runModel,
+      thinkingEffort: runEffort,
       state: runState,
       steps: 0,
       liveReplyPreview: '',
@@ -185,116 +173,104 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
       startedAt: nowMs,
     };
 
-    storeMiddleware.runWithStateMeta({
-      storeName: 'ChatStore',
-      action: 'sendMessage',
-      reason: `受理并发会话 ${sid}，挂载独立 SSE 推流`,
-      fn: () =>
-        input.setPatch((prev) => ({
-          pendingDispatches: Math.max(0, prev.pendingDispatches - 1),
-          runningTurns: { ...prev.runningTurns, [sid]: runMeta },
-          timelineEntries: timelineHelper.bindSessionIdToEntries({
-            entries: prev.timelineEntries,
-            userEntryId,
-            runEntryId,
-            sessionId: sid,
-            model: runModel,
-          }),
-        })),
-    });
+    input.store.set((prev) => ({
+      runningTurns: { ...prev.runningTurns, [sid]: runMeta },
+      timelineEntries: timelineHelper.bindSessionIdToEntries({
+        entries: prev.timelineEntries,
+        userEntryId,
+        runEntryId,
+        sessionId: sid,
+        model: runModel,
+        thinkingEffort: runEffort,
+      }),
+    }));
 
-    streamHelper.attachConcurrentSessionStream({
+    pollHelper.startConcurrentSessionPoll({
       sessionId: sid,
       botId: input.botId,
       runEntryId,
       promptText: cleanText,
       baseTranscriptLen: 0,
-      getTimelineEntries: () => input.getSnapshot().timelineEntries,
-      getRunningTurns: () => input.getSnapshot().runningTurns,
-      updateChatState: input.patchDirect,
+      store: input.store,
     });
     return sid;
   } catch (err: unknown) {
-    const stillInView = input.getSnapshot().timelineEntries.some((item) => item.id === runEntryId);
-    if (!stillInView) {
-      if (startEpoch === activeViewEpoch) {
-        storeMiddleware.runWithStateMeta({
-          storeName: 'ChatStore',
-          action: 'sendMessage',
-          reason: '派发失败且用户已切换视图，仅归零派发计数',
-          fn: () => input.setPatch((prev) => ({ pendingDispatches: Math.max(0, prev.pendingDispatches - 1) })),
-        });
-      }
-      return undefined;
-    }
+    const stillInView = input.store.get().timelineEntries.some((item) => item.id === runEntryId);
+    if (!stillInView) return undefined;
 
-    const errText = `发送失败：${timelineHelper.readErrorText({ err })}`;
-    storeMiddleware.runWithStateMeta({
-      storeName: 'ChatStore',
-      action: 'sendMessage',
-      reason: '派发并发对话消息失败',
-      fn: () =>
-        input.setPatch((prev) => ({
-          pendingDispatches: Math.max(0, prev.pendingDispatches - 1),
-          errorMessage: errText,
-          timelineEntries: timelineHelper.failRunningEntry({
-            entries: prev.timelineEntries,
-            runEntryId,
-            sessionId: '',
-            errorText: errText,
-          }),
-        })),
-    });
+    const errText = `发送失败：${errorUtils.extractErrorMessage({ err })}`;
+    input.store.set((prev) => ({
+      errorMessage: errText,
+      timelineEntries: timelineHelper.failRunningEntry({
+        entries: prev.timelineEntries,
+        runEntryId,
+        sessionId: '',
+        errorText: errText,
+      }),
+    }));
     return undefined;
   }
 }
 
 /**
- * 停止指定单个 20 位并发会话，并在无 SSE 连接兜底时主动同步其终态消息轨迹。
- * @param input 目标会话编号与 Store 读取回调。
+ * 停止指定单个 20 位并发会话，并主动回查同步其终态消息轨迹与执行轨迹抽屉。
+ * 调用方：web/stores/ChatStore.ts（stopSessionById）。
+ * @param input 目标会话编号与 Store 读写句柄。
  * @returns 停止处理完成承诺。
  */
 export async function stopSingleSession(input: {
+  /** 待手动停止的 20 位会话编号。 */
   readonly sessionId: string;
-  readonly getSnapshot: () => {
-    readonly timelineEntries: readonly types.ChatStreamEntry[];
-    readonly runningTurns: Readonly<Record<string, types.RunningTurnMeta>>;
-  };
-  readonly patchDirect: (patch: {
-    readonly timelineEntries?: readonly types.ChatStreamEntry[];
-    readonly runningTurns?: Readonly<Record<string, types.RunningTurnMeta>>;
-    readonly errorMessage?: string;
-  }) => void;
-  readonly refreshLogIfMatching: (sessionId: string) => Promise<void>;
+  /** 底层 ChatStore 的 Zustand get / set 读写句柄。 */
+  readonly store: pollHelper.ChatStoreAccess;
 }): Promise<void> {
+
+  //==========================================================
+  //  1. 向服务端提交停止指令并记录低频显式动作日志
+  //==========================================================
   const cleanId = input.sessionId.trim();
   if (cleanId.length === 0) return;
 
+  logger.logLine({
+    tag: 'ACTION',
+    from: 'ChatStore',
+    target: 'stopSessionById',
+    reason: '用户手动停止运行中会话',
+    detail: cleanId,
+  });
+
   try {
     await apiClient.stopSession({ sessionId: cleanId });
-    await input.refreshLogIfMatching(cleanId);
-    const snap = input.getSnapshot();
+
+    //==========================================================
+    //  2. 同步独立执行轨迹抽屉状态与最新切片日志
+    //==========================================================
+    const logStore = sessionLogStoreMod.useSessionLogStore.getState();
+    logStore.syncSessionStatus({ sessionId: cleanId, isRunning: false });
+    if (logStore.open && logStore.targetSessionId === cleanId) {
+      void logStore.refreshSessionLog({ silent: true });
+    }
+
+    //==========================================================
+    //  3. 回查会话终态并原地收口连续聊天流中的运行占位
+    //==========================================================
+    const snap = input.store.get();
     const meta = snap.runningTurns[cleanId];
     if (meta === undefined) return;
 
     const detail = await apiClient.fetchSessionDetail({ sessionId: cleanId, silent: true });
     if (detail.state === 'running') return;
 
-    streamHelper.closeStreamForSession({ sessionId: cleanId });
-    const snapNow = input.getSnapshot();
-    const nextRunning = streamHelper.removeRunningTurnRecord({
+    pollHelper.stopPollForSession({ sessionId: cleanId });
+    const snapNow = input.store.get();
+    const nextRunning = pollHelper.removeRunningTurnRecord({
       runningTurns: snapNow.runningTurns,
       sessionId: cleanId,
     });
     const runStillPresent = snapNow.timelineEntries.some((item) => item.id === meta.entryId);
     if (!runStillPresent) {
       if (snapNow.runningTurns[cleanId] !== undefined) {
-        storeMiddleware.runWithStateMeta({
-          storeName: 'ChatStore',
-          action: 'stopSessionById',
-          reason: `停止会话 ${cleanId} 时占位已收口，清理运行记录`,
-          fn: () => input.patchDirect({ runningTurns: nextRunning }),
-        });
+        input.store.set({ runningTurns: nextRunning });
       }
       return;
     }
@@ -306,18 +282,8 @@ export async function stopSingleSession(input: {
       baseTranscriptLen: meta.baseTranscriptLen,
       detail,
     });
-    storeMiddleware.runWithStateMeta({
-      storeName: 'ChatStore',
-      action: 'stopSessionById',
-      reason: `停止会话 ${cleanId} 并同步最新终态轨迹`,
-      fn: () => input.patchDirect({ timelineEntries: nextEntries, runningTurns: nextRunning }),
-    });
+    input.store.set({ timelineEntries: nextEntries, runningTurns: nextRunning });
   } catch (err: unknown) {
-    storeMiddleware.runWithStateMeta({
-      storeName: 'ChatStore',
-      action: 'stopSessionById',
-      reason: `停止会话 ${cleanId} 失败`,
-      fn: () => input.patchDirect({ errorMessage: timelineHelper.readErrorText({ err }) }),
-    });
+    input.store.set({ errorMessage: errorUtils.extractErrorMessage({ err }) });
   }
 }

@@ -6,7 +6,8 @@
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
-import * as traceFormat from '../../utils/TraceFormat.js';
+import * as tracer from '../../trace/Tracer.ts';
+import * as recordUtils from '../../utils/RecordUtils.js';
 
 /** 单条工具结果写入归档的最大字符数。 */
 const MAX_TOOL_TEXT_CHARS = 2000;
@@ -23,14 +24,12 @@ const ROLE_TITLES = { user: '用户', assistant: '助手', toolResult: '工具�
  * @returns {string} 本地 YYYY-MM-DD 日期字符串。
  */
 function formatLocalDate(input) {
-  const yyyy = String(input.date.getFullYear());
-  const mm = String(input.date.getMonth() + 1).padStart(2, '0');
-  const dd = String(input.date.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
+  return tracer.FormatDateStamp({ date: input.date, separator: '-' });
 }
 
 /**
  * 解析归档路径：白名单校验 botId，再用 path.resolve 前缀二次确认未逃出 bots 根目录。
+ * 调用方：由本文件 BotChatArchive.archiveMessage 及 CheckP0Probes.js 调用。
  * @param {{ readonly rootDir: string, readonly botId: string, readonly timestamp: number }} input 根目录、机器人与时间。
  * @returns {string} 归档文件绝对路径（<rootDir>/<botId>/chats/YYYY-MM-DD.md）；botId 非法或越界时返回空串。
  */
@@ -46,18 +45,40 @@ export function resolveArchivePath(input) {
 }
 
 /**
- * 格式化归档段落：将消息排版为 Markdown 段落。
+ * 构造指向人类可读会话详细审计 Markdown 的安全相对链接（防恶意 botId / sessionId 逃逸）。
+ * @param {{ readonly botId?: string, readonly sessionId: string, readonly timestamp: number }} input 参数。
+ * @returns {string} 相对归档文件的 `.md` 路径，不安全或缺失时返回空串。
+ */
+function buildReadableDocLink(input) {
+  if (typeof input.botId !== 'string' || !SAFE_BOT_ID_RE.test(input.botId)) return '';
+  if (!recordUtils.SAFE_SESSION_ID_RE.test(input.sessionId)) return '';
+
+  let dayText = formatLocalDate({ date: new Date(input.timestamp) });
+  if (recordUtils.ID20_RE.test(input.sessionId)) {
+    const sid = input.sessionId;
+    dayText = `${sid.slice(0, 4)}-${sid.slice(4, 6)}-${sid.slice(6, 8)}`;
+  }
+  return `../../../logs/sessions/${dayText}/${input.botId}_${input.sessionId}.md`;
+}
+
+/**
+ * 格式化归档段落：将消息排版为 Markdown 段落，并附带指向会话级详情审计文档的相对链接。
+ * 调用方：由本文件 BotChatArchive.archiveMessage 及 CheckP0Probes.js 调用。
  * @param {{
+ *   readonly botId?: string,
  *   readonly sessionId: string,
  *   readonly channel: string,
- *   readonly message: import('../../Types.ts').SessionMessage,
- * }} input 会话、渠道与消息。
+ *   readonly message: import('../../types/Types.ts').SessionMessage,
+ * }} input 机器人（可选）、会话、渠道与消息。
  * @returns {string} Markdown 段落文本。
  */
 export function formatArchiveBlock(input) {
   const message = input.message;
-  const clock = traceFormat.formatClockMs(new Date(message.timestamp)).slice(0, 8);
-  /** @type {string[]} */
+  const clock = tracer.FormatClockMs(new Date(message.timestamp)).slice(0, 8);
+  /**
+   * 排版中的 Markdown 段落行列表。
+   * @type {string[]}
+   */
   const lines = [];
   if (message.role === 'toolResult') {
     let callId = '';
@@ -69,7 +90,16 @@ export function formatArchiveBlock(input) {
     return lines.join('\n');
   }
 
-  lines.push(`### ${clock} · ${ROLE_TITLES[message.role]} · ${input.channel} · 会话 ${input.sessionId}`, '');
+  lines.push(`### ${clock} · ${ROLE_TITLES[message.role]} · ${input.channel} · 会话 ${input.sessionId}`);
+  const detailLink = buildReadableDocLink({
+    botId: input.botId,
+    sessionId: input.sessionId,
+    timestamp: message.timestamp,
+  });
+  if (detailLink.length > 0) {
+    lines.push(`> 会话详细审计：[查看可读详情 (.md)](${detailLink})`);
+  }
+  lines.push('');
   if (message.text.trim().length > 0) lines.push(message.text.trim(), '');
   if (message.toolCalls !== undefined && message.toolCalls.length > 0) {
     for (const call of message.toolCalls) {
@@ -80,32 +110,61 @@ export function formatArchiveBlock(input) {
   return lines.join('\n');
 }
 
-/** 机器人聊天按天归档器：按目标文件维护 Promise 串行链，统一服务全部渠道。 */
+/**
+ * 机器人聊天按天归档器：按目标文件维护 Promise 串行链，统一服务全部渠道。
+ * 调用方：由 src/plugins/session-store/Index.js 的 SessionStore.constructor 实例化及 CheckP0Probes.js 测试。
+ */
 export class BotChatArchive {
   /**
    * 构造机器人按天归档器。
+   * 调用方：由 src/plugins/session-store/Index.js 与离线归档探针调用。
    * @param {{ readonly rootDir: string }} deps 机器人归档根目录（<dataDir>/bots）。
    */
   constructor(deps) {
-    /** @private @readonly @type {string} */
+    /**
+     * 机器人按天聊天归档根目录绝对路径（`<dataDir>/bots`）。
+     * @private
+     * @readonly
+     * @type {string}
+     */
     this.rootDir = deps.rootDir;
-    /** @private @readonly @type {Map<string, Promise<void>>} */
+    /**
+     * 按目标归档文件路径维护的串行写入 Promise 链尾映射表。
+     * @private
+     * @readonly
+     * @type {Map<string, Promise<void>>}
+     */
     this.writeTails = new Map();
-    /** @private @readonly @type {Set<string>} */
+    /**
+     * 已确保存在并创建完成的归档子目录路径缓存集合。
+     * @private
+     * @readonly
+     * @type {Set<string>}
+     */
     this.ensuredDirs = new Set();
-    /** @private @readonly @type {Set<string>} */
+    /**
+     * 已初始化并写过首行标题的每日归档文件路径缓存集合。
+     * @private
+     * @readonly
+     * @type {Set<string>}
+     */
     this.ensuredFiles = new Set();
-    /** @private @type {boolean} */
+    /**
+     * 归档器是否已关闭标记（置 true 后拒收后续追加消息）。
+     * @private
+     * @type {boolean}
+     */
     this.closed = false;
   }
 
   /**
    * 归档一条消息：校验 botId 安全性并加入目标天文件串行追加链。
+   * 调用方：由 src/plugins/session-store/WriteHelper.js（writeSessionAndMessage / writeBotStreamMessage）调用。
    * @param {{
    *   readonly botId: string,
    *   readonly sessionId: string,
    *   readonly channel: string,
-   *   readonly message: import('../../Types.ts').SessionMessage,
+   *   readonly message: import('../../types/Types.ts').SessionMessage,
    * }} input 机器人编号、会话编号、渠道与消息。
    */
   archiveMessage(input) {
@@ -122,6 +181,7 @@ export class BotChatArchive {
     }
 
     const text = formatArchiveBlock({
+      botId: input.botId,
       sessionId: input.sessionId,
       channel: input.channel,
       message: input.message,
@@ -131,6 +191,7 @@ export class BotChatArchive {
 
   /**
    * 等待当前全部在途写盘任务完成（供读取前对齐）。
+   * 调用方：由本类 close 及 CheckP0Probes.js 归档探针调用。
    * @returns {Promise<void>} 全部写入完成承诺。
    */
   async flush() {
@@ -141,6 +202,7 @@ export class BotChatArchive {
 
   /**
    * 关闭归档器：拒收新消息并等待在途写盘结束。
+   * 调用方：由 src/plugins/session-store/Index.js 的 ctx.effect 停机卸载回调调用。
    * @returns {Promise<void>} 全部写完承诺。
    */
   async close() {
