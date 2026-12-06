@@ -8,6 +8,7 @@
  * 3. 核心导出：BuiltinTools 服务类（暴露 listRegisteredToolNames 供只读自省与清单校验）。
  */
 import * as cordis from 'cordis';
+import * as approvalStoreMod from './CommandApprovalStore.js';
 import * as toolSpecs from './ToolSpecs.js';
 
 /**
@@ -31,6 +32,8 @@ export class BuiltinTools extends cordis.Service {
     listens: [],                                                                        /** 本插件不监听外部事件 */
     exports: [
       { name: 'listRegisteredToolNames', kind: 'method', description: '列出本内置插件已登记的全部内建工具名称' },
+      { name: 'listPendingApprovals', kind: 'method', description: '列出当前挂起等待用户确认的 CLI 命令审核卡片' },
+      { name: 'decideApproval', kind: 'method', description: '提交用户对 CLI 命令审核卡片的允许或拒绝裁决' },
     ],                                                                                  /** 对外服务成员白名单 */
   };
 
@@ -60,11 +63,24 @@ export class BuiltinTools extends cordis.Service {
      * @type {string[]}
      */
     this.registeredToolNames = [];
+    /**
+     * 内置 CLI 命令审核卡片内存状态机（随插件卸载自动清理挂起项）。
+     * @private
+     * @readonly
+     * @type {approvalStoreMod.CommandApprovalStore}
+     */
+    this.approvalStore = new approvalStoreMod.CommandApprovalStore({ bus: this.bus });
+    const storeRef = this.approvalStore;
+    this.ctx.effect(() => {
+      return () => {
+        storeRef.disposeAll();
+      };
+    });
 
     //==========================================================
-    //  2. 向 tools 骨架逐一登记全部内建工作区与工作子会话工具
+    //  2. 向 tools 骨架逐一登记全部内建工作区、命令执行与工作子会话工具
     //==========================================================
-    const specs = toolSpecs.构造内建工具清单({ bus: this.bus });               // 7 个内建工具定义清单
+    const specs = toolSpecs.构造内建工具清单({ bus: this.bus, approvalStore: this.approvalStore });
     for (const spec of specs) {
       this.bus.CallFn({
         from: 'builtin-tools',
@@ -84,5 +100,25 @@ export class BuiltinTools extends cordis.Service {
    */
   listRegisteredToolNames() {
     return [...this.registeredToolNames];
+  }
+
+  /**
+   * 列出当前挂起等待用户确认的 CLI 命令审核卡片（支持按 botId / sessionId 过滤）。
+   * 调用方：由 ch_web_api/ApprovalRoutes.js（GET /api/approvals）经 bus.CallFn 调用。
+   * @param {import('../../types/Types.ts').ListPendingApprovalsInput | undefined} query 可选过滤条件。
+   * @returns {import('../../types/Types.ts').ToolApprovalItem[]} 待审核卡片数组。
+   */
+  listPendingApprovals(query) {
+    return this.approvalStore.listPending(query);
+  }
+
+  /**
+   * 提交用户对单条 CLI 命令审核卡片的允许或拒绝裁决。
+   * 调用方：由 ch_web_api/ApprovalRoutes.js（POST /api/approvals/:id/decide）经 bus.CallFn 调用。
+   * @param {import('../../types/Types.ts').DecideApprovalInput} input 卡片 ID、裁决动作与可选备注。
+   * @returns {import('../../types/Types.ts').DecideApprovalResponse} 裁决处理回执。
+   */
+  decideApproval(input) {
+    return this.approvalStore.decide(input);
   }
 }

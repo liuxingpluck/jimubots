@@ -9,6 +9,15 @@
 /** @type {readonly (readonly [string, string] | readonly [string, string, string])[]} */
 export const STATIC_CALL_SHARD_2 = [
   [
+    "CALL|ch_web_api|sessionStore.buildSessionMap|委派 session-store 统一合并持久化与内存活跃会话并组装地图图谱",
+    "plugins/ch_web_api/SessionMapRoute.js:55",
+    "plugins/ch_web_api/SessionMapRoute.js:55   ch_web_api -> sessionStore.buildSessionMap | "
+      + "说明： 委派 session-store 统一合并持久化与内存活跃会话并组装地图图谱",
+  ],
+  ["CALL|ch_web_api|sessionStore.getSessionDetail|读取单个会话详情及历史消息轨迹", "plugins/ch_web_api/SessionRoutes.js:101",
+    "plugins/ch_web_api/SessionRoutes.js:101    ch_web_api -> sessionStore.getSessionDetail | "
+      + "说明： 读取单个会话详情及历史消息轨迹   "],
+  [
     "CALL|ch_web_api|sessionStore.getSessionDetail|读取会话持久化详情用于审计文档或历史动态渲染",
     "plugins/ch_web_api/SessionRouteHelpers.js:570",
     "plugins/ch_web_api/SessionRouteHelpers.js:570 ch_web_api -> sessionStore.getSessionDetail | "
@@ -62,8 +71,8 @@ export const STATIC_CALL_SHARD_2 = [
   ["CALL|ch_web_api|store.queryOne|增量合并前端引导进度偏好前读取现有记录", "plugins/ch_web_api/ApiRoutes.js:288",
     "plugins/ch_web_api/ApiRoutes.js:288        ch_web_api -> store.queryOne             | "
       + "说明： 增量合并前端引导进度偏好前读取现有记录"],
-  ["CALL|ch_web_api|store.registerTable|初始化：注册前端引导与界面偏好持久化表", "plugins/ch_web_api/Index.js:146",
-    "plugins/ch_web_api/Index.js:146            ch_web_api -> store.registerTable        | "
+  ["CALL|ch_web_api|store.registerTable|初始化：注册前端引导与界面偏好持久化表", "plugins/ch_web_api/Index.js:147",
+    "plugins/ch_web_api/Index.js:147            ch_web_api -> store.registerTable        | "
       + "初始化： 注册前端引导与界面偏好持久化表 "],
   ["CALL|ch_web_api|store.runSql|持久化前端引导与界面偏好至 SQLite", "plugins/ch_web_api/ApiRoutes.js:308",
     "plugins/ch_web_api/ApiRoutes.js:308        ch_web_api -> store.runSql               | "
@@ -500,13 +509,5 @@ export const STATIC_CALL_SHARD_2 = [
       + "说明： 关口三：执行工具前串行审查 deny 或 stop"],
   ["ENTRY|FEISHU im.message.receive_v1", "plugins/ch_feishu/Index.js:340"],
   ["ENTRY|HTTP_TRACE", "plugins/ch_web_api/HttpTrace.js:248"],
-  ["ENTRY|POST /api/message/async", "plugins/ch_web_api/SessionRoutes.js:452"],
-  ["ENTRY|POST /api/workspaces/:workspaceId/sessions", "plugins/ch_web_api/WorkspaceRoutes.js:300"],
-  ["MOUNT_FB|aobb", "plugins/Index.js:43"],
-  ["MOUNT_FB|bots", "plugins/Index.js:74"],
-  ["MOUNT_FB|builtin-tools", "plugins/Index.js:37"],
-  ["MOUNT_FB|ch_feishu", "plugins/Index.js:165"],
-  ["MOUNT_FB|ch_web_api", "plugins/Index.js:123"],
-  ["MOUNT_FB|checklist", "plugins/Index.js:92"],
-  ["MOUNT_FB|decision", "plugins/Index.js:98"],
+  ["ENTRY|POST /api/message/async", "plugins/ch_web_api/SessionRoutes.js:455"],
 ];

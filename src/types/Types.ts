@@ -4,6 +4,8 @@
  */
 import type * as cordis from 'cordis';
 import type * as bunDrizzle from 'drizzle-orm/bun-sqlite';
+import type * as approvalTypes from './ApprovalTypes.ts';
+export type * from './ApprovalTypes.ts';
 import type {
   BotChatMessage,
   BotMessagesQuery,
@@ -433,7 +435,9 @@ export interface SessionsApi {
 
 /** BuiltinTools 内建工具插件对外暴露的服务接口。 */
 export interface BuiltinToolsApi {
-  listRegisteredToolNames(): readonly string[];    /** 列出本插件注册的全部内建工具名称 */
+  listRegisteredToolNames(): readonly string[];
+  listPendingApprovals(query?: approvalTypes.ListPendingApprovalsInput): approvalTypes.ToolApprovalItem[];
+  decideApproval(input: approvalTypes.DecideApprovalInput): approvalTypes.DecideApprovalResponse;
 }
 
 /** Bots 对外暴露的服务接口（与 manifest.exports 严格一致）。 */

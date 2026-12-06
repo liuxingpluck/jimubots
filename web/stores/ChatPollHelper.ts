@@ -6,6 +6,7 @@
  */
 import * as apiClient from '../core/ApiClient.ts';
 import type * as types from '../types/Types.ts';
+import * as attentionFlashUtils from '../utils/AttentionFlashUtils.ts';
 import * as botStoreMod from './BotStore.ts';
 import * as timelineHelper from './ChatTimelineHelper.ts';
 import * as mapStoreMod from './MapStore.ts';
@@ -236,8 +237,9 @@ function finalizeSessionTurn(args: {
   }
 
   //==========================================================
-  //  2. 直连点亮新手引导、同步轨迹抽屉终态并按需刷新会话地图
+  //  2. 触发新消息桌面任务栏/标题闪烁、点亮新手引导、同步轨迹抽屉与地图
   //==========================================================
+  attentionFlashUtils.triggerNewMessageAttention({ label: '🔔 新消息' });
   uiStoreMod.useUiStore.getState().completeGuideStep({ stepId: 'send-first-chat' });
 
   const logStore = sessionLogStoreMod.useSessionLogStore.getState();

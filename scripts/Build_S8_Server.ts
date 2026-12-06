@@ -21,7 +21,7 @@ const DEFAULT_BINARY_BASE_NAME = 'jimubotsS8-server';
 const DEFAULT_OUT_REL_DIR = path.join('dist', 's8-portable');
 
 /** 无法读取 package.json 时的安全兜底版本号。 */
-const FALLBACK_APP_VERSION = '0.8.103';
+const FALLBACK_APP_VERSION = '0.8.105';
 
 /** 合法可执行基础名白名单正则。 */
 const SAFE_BINARY_NAME_RE = /^[A-Za-z0-9._-]+$/u;

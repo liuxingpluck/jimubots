@@ -8,6 +8,7 @@ import * as cordis from 'cordis';
 import * as fastify from 'fastify';
 import * as configParser from '../../utils/ConfigParser.js';
 import * as apiRoutes from './ApiRoutes.js';
+import * as approvalRoutes from './ApprovalRoutes.js';
 import * as attachmentRoutes from './AttachmentRoutes.js';
 import * as catalogRoutes from './CatalogRoutes.js';
 import * as checklistRoutes from './ChecklistRoutes.js';
@@ -184,6 +185,10 @@ export class WebApiChannel extends cordis.Service {
       bus: this.bus,
     });
     feishuRoutes.注册飞书控制路由({
+      app: this.app,
+      bus: this.bus,
+    });
+    approvalRoutes.注册命令审核与闪烁路由({
       app: this.app,
       bus: this.bus,
     });

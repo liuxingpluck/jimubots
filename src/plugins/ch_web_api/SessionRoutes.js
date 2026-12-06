@@ -430,6 +430,9 @@ export function 注册会话与对话路由(deps) {
     //==========================================================
     const requestedBotId = routeHelpers.readOptionalBotId(body);
     const requestedModel = recordUtils.readOptionalText({ record: body, key: 'model', trim: false });
+    /** 前端透传的工具执行模式（默认审核确认 approve） @type {'auto' | 'approve'} */
+    let executionMode = 'approve';
+    if (body.executionMode === 'auto') { executionMode = 'auto'; }
     let thinkingEffort = recordUtils.normalizeThinkingEffort({ value: body.thinkingEffort });
     if (thinkingEffort === 'default') {
       const config = bus.ReadVal({
@@ -463,6 +466,7 @@ export function 注册会话与对话路由(deps) {
           text: messageText,
           model: requestedModel,
           thinkingEffort,
+          executionMode,
           forkFromSessionId: cleanForkId,
           entryTrace: {
             channel: 'web',
@@ -494,18 +498,9 @@ export function 注册会话与对话路由(deps) {
     });
     if (outcome.index < outcome.count - 1) {
       await reply.code(202).send({
-        ok: true,
-        accepted: true,
-        merged: true,
-        mergedInto: session.row.id,
-        mergedCount: outcome.count,
-        mergedIndex: outcome.index,
-        sessionId: session.row.id,
-        botId,
-        botName,
-        thinkingEffort: sessionEffort,
-        state: 'merged',
-        status: 'merged',
+        ok: true, accepted: true, merged: true, mergedInto: session.row.id,
+        mergedCount: outcome.count, mergedIndex: outcome.index, sessionId: session.row.id,
+        botId, botName, thinkingEffort: sessionEffort, state: 'merged', status: 'merged',
       });
       return;
     }
@@ -513,22 +508,11 @@ export function 注册会话与对话路由(deps) {
     const rawStoredFork = session.读取扩展数据('forkFromSessionId');
     /** 已落盘的 20 位分叉来源会话编号（无分叉时为 undefined） @type {string | undefined} */
     let forkFromSessionId;
-    if (typeof rawStoredFork === 'string' && rawStoredFork.length > 0) {
-      forkFromSessionId = rawStoredFork;
-    }
+    if (typeof rawStoredFork === 'string' && rawStoredFork.length > 0) { forkFromSessionId = rawStoredFork; }
     await reply.code(202).send({
-      ok: true,
-      accepted: true,
-      sessionId: session.row.id,
-      botId,
-      botName,
-      model: session.row.model,
-      thinkingEffort: sessionEffort,
-      forkFromSessionId,
-      status: session.row.state,
-      messageId: recordUtils.generateId20(),
-      merged: false,
-      mergedCount: outcome.count,
+      ok: true, accepted: true, sessionId: session.row.id, botId, botName,
+      model: session.row.model, thinkingEffort: sessionEffort, forkFromSessionId,
+      status: session.row.state, messageId: recordUtils.generateId20(), merged: false, mergedCount: outcome.count,
     });
   });
 
@@ -575,6 +559,9 @@ export function 注册会话与对话路由(deps) {
     }
 
     const session = resolved.session;                                          // 已就绪的目标会话实例
+    if (body.executionMode === 'auto' || body.executionMode === 'approve') {
+      session.写入扩展数据({ key: 'executionMode', value: body.executionMode });
+    }
     session.appendMessage({ content: messageText });
     // 异步触发多轮推理主循环（异常由 Session.run 收敛至 failed，兜底 catch 防未处理拒绝）。
     void session.run().catch((/** 异步推进会话异常对象 @type {unknown} */ runErr) => {

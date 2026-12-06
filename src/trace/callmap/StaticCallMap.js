@@ -28,7 +28,7 @@ for (const entry of [
 /** 模板字面量理由的前缀匹配表 @type {readonly (readonly [string, string])[]} */
 const STATIC_PREFIX_LIST = [
   ["CALL|session-store|store.runSql|在线兼容迁移：为旧库 sessions 表补齐 ", "plugins/session-store/MessageQueryHelper.js:136"],
-  ["CALL|builtin-tools|tools.register|初始化：向 tools 骨架登记内建工具 ", "plugins/builtin-tools/Index.js:69"],
+  ["CALL|builtin-tools|tools.register|初始化：向 tools 骨架登记内建工具 ", "plugins/builtin-tools/Index.js:85"],
   ["CALL|scheduler|resources.resolveBotAndModel|触发定时任务 ", "plugins/scheduler/SchedulerOps.js:365"],
   ["CALL|aobb|tools.register|登记 AOBB 浏览器工具 ", "plugins/aobb/AobbTools.js:35"],
   ["CALL|scheduler|sessions.create|定时任务 ", "plugins/scheduler/SchedulerOps.js:407"],

@@ -348,8 +348,8 @@
 }
 
 [data-theme='light'] .jb-kb-viewport {
-  background-color: #f6f8fc;
-  background-image: radial-gradient(circle, rgba(15, 23, 42, 0.13) 1.15px, transparent 1.15px);
+  background-color: var(--jb-bg-stage);
+  background-image: radial-gradient(circle, rgba(30, 46, 36, 0.14) 1.15px, transparent 1.15px);
 }
 
 .jb-kb-world,

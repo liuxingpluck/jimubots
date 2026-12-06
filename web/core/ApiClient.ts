@@ -301,6 +301,7 @@ export function sendMessageAsync(input: {
   readonly botId: string;                     /** 目标机器人 ID */
   readonly model?: string;                    /** 可选覆盖模型标识 */
   readonly thinkingEffort?: types.ThinkingEffort; /** 可选思考强度档位 */
+  readonly executionMode?: 'auto' | 'approve';    /** 可选 CLI 工具执行模式 */
   readonly sessionId?: string;                /** 可选目标会话编号 */
   readonly forkFromSessionId?: string;        /** 可选分叉来源 20 位会话编号 */
   readonly text: string;                      /** 发送正文文本 */
@@ -311,6 +312,9 @@ export function sendMessageAsync(input: {
   }
   if (input.thinkingEffort !== undefined && input.thinkingEffort.trim().length > 0) {
     body.thinkingEffort = input.thinkingEffort;
+  }
+  if (input.executionMode === 'auto' || input.executionMode === 'approve') {
+    body.executionMode = input.executionMode;
   }
   if (input.forkFromSessionId !== undefined && input.forkFromSessionId.trim().length > 0) {
     body.forkFromSessionId = input.forkFromSessionId.trim();

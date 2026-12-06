@@ -193,6 +193,7 @@ export interface ReceiveMessageInput {
   readonly forkFromSessionId?: string;            /** 可选分叉来源 20 位会话编号 */
   readonly sessionKind?: string;                  /** 可选会话类型（默认 front） */
   readonly thinkingEffort?: ThinkingEffort;       /** 可选模型思考强度档位 */
+  readonly executionMode?: 'auto' | 'approve';    /** 可选工具执行模式（auto 自动执行 / approve 审核卡片确认） */
   readonly scopeKey?: string;                     /** 可选多租户/访客隔离域键 */
   readonly metadata?: Record<string, unknown>;    /** 可选渠道附加扩展元数据 */
   readonly mergeKey?: string;                     /** 可选自定义合并分组键 */

@@ -242,8 +242,8 @@ function AppShell(): react.JSX.Element {
     icon: <antdIcons.ReadOutlined />,
   });
 
-  let themeShortLabel = '浅色';
-  let themeTooltip = '切换至极简浅色模式';
+  let themeShortLabel = '护眼绿';
+  let themeTooltip = '切换至低眩光护眼柔绿浅色模式';
   let themeBtnIcon = <antdIcons.SunOutlined />;
   if (theme === 'light') {
     themeShortLabel = '深色';

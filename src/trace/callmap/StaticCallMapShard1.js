@@ -14,23 +14,23 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL_FB|app|webApi.startListening", "plugins/Index.js:130"],
   ["CALL_FB|bots|model.completeSimple", "plugins/bots/SessionTitleHelper.js:175"],
   ["CALL_FB|bots|resources.getRuntimeDir", "plugins/bots/PromptFilesHelper.js:112"],
-  ["CALL_FB|bots|resources.isPluginOnline", "plugins/bots/ChannelInbox.js:67"],
+  ["CALL_FB|bots|resources.isPluginOnline", "plugins/bots/ChannelInbox.js:68"],
   ["CALL_FB|bots|resources.pickBot", "plugins/bots/Index.js:209"],
-  ["CALL_FB|bots|resources.resolveBotAndModel", "plugins/bots/ChannelInbox.js:197"],
+  ["CALL_FB|bots|resources.resolveBotAndModel", "plugins/bots/ChannelInbox.js:198"],
   ["CALL_FB|bots|resources.resolveModel", "plugins/bots/SessionTitleHelper.js:93"],
-  ["CALL_FB|bots|sessions.create", "plugins/bots/ChannelInbox.js:482"],
+  ["CALL_FB|bots|sessions.create", "plugins/bots/ChannelInbox.js:491"],
   ["CALL_FB|bots|sessions.get", "plugins/bots/SessionTools.js:196"],
   ["CALL_FB|bots|sessions.listRunning", "plugins/bots/SessionTools.js:31"],
-  ["CALL_FB|bots|sessions.peek", "plugins/bots/ChannelInbox.js:291"],
+  ["CALL_FB|bots|sessions.peek", "plugins/bots/ChannelInbox.js:294"],
   ["CALL_FB|bots|sessions.setTitle", "plugins/bots/SessionTitleHelper.js:197"],
   ["CALL_FB|bots|sessionStore.getSessionDetail", "plugins/bots/Index.js:257"],
-  ["CALL_FB|bots|sessionStore.getSessionWorkspaceInfo", "plugins/bots/ChannelInbox.js:277"],
-  ["CALL_FB|bots|store.registerTable", "plugins/bots/ChannelInbox.js:76"],
-  ["CALL_FB|bots|store.runSql", "plugins/bots/ChannelInbox.js:153"],
+  ["CALL_FB|bots|sessionStore.getSessionWorkspaceInfo", "plugins/bots/ChannelInbox.js:280"],
+  ["CALL_FB|bots|store.registerTable", "plugins/bots/ChannelInbox.js:77"],
+  ["CALL_FB|bots|store.runSql", "plugins/bots/ChannelInbox.js:154"],
   ["CALL_FB|bots|tools.register", "plugins/bots/Index.js:118"],
   ["CALL_FB|builtin-tools|resources.getRuntimeDir", "plugins/builtin-tools/SessionPathGuard.js:40"],
-  ["CALL_FB|builtin-tools|sessions.create", "plugins/builtin-tools/ToolSpecs.js:127"],
-  ["CALL_FB|builtin-tools|tools.register", "plugins/builtin-tools/Index.js:69"],
+  ["CALL_FB|builtin-tools|sessions.create", "plugins/builtin-tools/ToolSpecs.js:128"],
+  ["CALL_FB|builtin-tools|tools.register", "plugins/builtin-tools/Index.js:85"],
   ["CALL_FB|ch_feishu|bots.receiveMessage", "plugins/ch_feishu/Index.js:341"],
   ["CALL_FB|ch_feishu|resources.getRuntimeDir", "plugins/ch_feishu/Media.js:160"],
   ["CALL_FB|ch_feishu|resources.pickBot", "plugins/ch_feishu/Index.js:254"],
@@ -38,7 +38,9 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL_FB|ch_feishu|store.runSql", "plugins/ch_feishu/DedupeStore.js:80"],
   ["CALL_FB|ch_web_api|bots.getPromptFiles", "plugins/ch_web_api/ApiRoutes.js:106"],
   ["CALL_FB|ch_web_api|bots.getReadableSessionDoc", "plugins/ch_web_api/SessionRouteHelpers.js:585"],
-  ["CALL_FB|ch_web_api|bots.receiveMessage", "plugins/ch_web_api/SessionRoutes.js:456"],
+  ["CALL_FB|ch_web_api|bots.receiveMessage", "plugins/ch_web_api/SessionRoutes.js:459"],
+  ["CALL_FB|ch_web_api|builtinTools.decideApproval", "plugins/ch_web_api/ApprovalRoutes.js:88"],
+  ["CALL_FB|ch_web_api|builtinTools.listPendingApprovals", "plugins/ch_web_api/ApprovalRoutes.js:55"],
   ["CALL_FB|ch_web_api|checklist.addBlock", "plugins/ch_web_api/ChecklistRoutes.js:296"],
   ["CALL_FB|ch_web_api|checklist.createItem", "plugins/ch_web_api/ChecklistRoutes.js:203"],
   ["CALL_FB|ch_web_api|checklist.deleteBlock", "plugins/ch_web_api/ChecklistRoutes.js:345"],
@@ -89,7 +91,7 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL_FB|ch_web_api|sessionStore.updateSessionMapMeta", "plugins/ch_web_api/SessionRoutes.js:290"],
   ["CALL_FB|ch_web_api|store.queryAll", "plugins/ch_web_api/RelayRoutes.js:155"],
   ["CALL_FB|ch_web_api|store.queryOne", "plugins/ch_web_api/ApiRoutes.js:266"],
-  ["CALL_FB|ch_web_api|store.registerTable", "plugins/ch_web_api/Index.js:146"],
+  ["CALL_FB|ch_web_api|store.registerTable", "plugins/ch_web_api/Index.js:147"],
   ["CALL_FB|ch_web_api|store.runSql", "plugins/ch_web_api/ApiRoutes.js:308"],
   ["CALL_FB|ch_web_api|tools.execute", "plugins/ch_web_api/CatalogRoutes.js:140"],
   ["CALL_FB|ch_web_api|tools.listAll", "plugins/ch_web_api/CatalogRoutes.js:103"],
@@ -166,14 +168,14 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL|bots|resources.isPluginOnline|读取审计文档前检测 session-store 是否在线", "plugins/bots/Index.js:249",
     "plugins/bots/Index.js:249                  bots -> resources.isPluginOnline         | "
       + "说明： 读取审计文档前检测 session-store 是否在线"],
-  ["CALL|bots|resources.isPluginOnline|启动单点注册 relay_messages 表前检测 store 插件是否在线", "plugins/bots/ChannelInbox.js:67",
-    "plugins/bots/ChannelInbox.js:67            bots -> resources.isPluginOnline         | "
+  ["CALL|bots|resources.isPluginOnline|启动单点注册 relay_messages 表前检测 store 插件是否在线", "plugins/bots/ChannelInbox.js:68",
+    "plugins/bots/ChannelInbox.js:68            bots -> resources.isPluginOnline         | "
       + "说明： 启动单点注册 relay_messages 表前检测 store 插件是否在线"],
-  ["CALL|bots|resources.isPluginOnline|外置模式入站分流前检测 store 插件是否在线", "plugins/bots/ChannelInbox.js:128",
-    "plugins/bots/ChannelInbox.js:128           bots -> resources.isPluginOnline         | "
+  ["CALL|bots|resources.isPluginOnline|外置模式入站分流前检测 store 插件是否在线", "plugins/bots/ChannelInbox.js:129",
+    "plugins/bots/ChannelInbox.js:129           bots -> resources.isPluginOnline         | "
       + "说明： 外置模式入站分流前检测 store 插件是否在线"],
-  ["CALL|bots|resources.isPluginOnline|校验分叉父会话前检测 session-store 是否在线", "plugins/bots/ChannelInbox.js:269",
-    "plugins/bots/ChannelInbox.js:269           bots -> resources.isPluginOnline         | "
+  ["CALL|bots|resources.isPluginOnline|校验分叉父会话前检测 session-store 是否在线", "plugins/bots/ChannelInbox.js:272",
+    "plugins/bots/ChannelInbox.js:272           bots -> resources.isPluginOnline         | "
       + "说明： 校验分叉父会话前检测 session-store 是否在线"],
   ["CALL|bots|resources.isPluginOnline|自动提炼会话标题前检查 model-runner 是否在线", "plugins/bots/SessionTitleHelper.js:152",
     "plugins/bots/SessionTitleHelper.js:152     bots -> resources.isPluginOnline         | "
@@ -184,14 +186,14 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL|bots|resources.pickBot|读取机器人内联 systemPrompt 用于解析生效提示词列表", "plugins/bots/Index.js:209",
     "plugins/bots/Index.js:209                  bots -> resources.pickBot                | "
       + "说明： 读取机器人内联 systemPrompt 用于解析生效提示词列表"],
-  ["CALL|bots|resources.resolveBotAndModel|统一收件：按优先级解析目标机器人、默认工作区、模型与外置工作节点", "plugins/bots/ChannelInbox.js:197",
-    "plugins/bots/ChannelInbox.js:197           bots -> resources.resolveBotAndModel     | "
+  ["CALL|bots|resources.resolveBotAndModel|统一收件：按优先级解析目标机器人、默认工作区、模型与外置工作节点", "plugins/bots/ChannelInbox.js:198",
+    "plugins/bots/ChannelInbox.js:198           bots -> resources.resolveBotAndModel     | "
       + "说明： 统一收件：按优先级解析目标机器人、默认工作区、模型与外置工作节点"],
   ["CALL|bots|resources.resolveModel|自动提炼会话标题前确认模型已在 providers 中配置", "plugins/bots/SessionTitleHelper.js:93",
     "plugins/bots/SessionTitleHelper.js:93      bots -> resources.resolveModel           | "
       + "说明： 自动提炼会话标题前确认模型已在 providers 中配置"],
-  ["CALL|bots|sessions.create|统一渠道收件：窗口收口后新建 20 位并发会话并开跑", "plugins/bots/ChannelInbox.js:482",
-    "plugins/bots/ChannelInbox.js:482           bots -> sessions.create                  | "
+  ["CALL|bots|sessions.create|统一渠道收件：窗口收口后新建 20 位并发会话并开跑", "plugins/bots/ChannelInbox.js:491",
+    "plugins/bots/ChannelInbox.js:491           bots -> sessions.create                  | "
       + "说明： 统一渠道收件：窗口收口后新建 20 位并发会话并开跑"],
   ["CALL|bots|sessions.get|查找同机器人同工作区目标会话以追加消息", "plugins/bots/SessionTools.js:196",
     "plugins/bots/SessionTools.js:196           bots -> sessions.get                     | "
@@ -199,8 +201,8 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL|bots|sessions.listRunning|查询同机器人且同工作区下除当前会话外仍在运行的会话", "plugins/bots/SessionTools.js:31",
     "plugins/bots/SessionTools.js:31            bots -> sessions.listRunning             | "
       + "说明： 查询同机器人且同工作区下除当前会话外仍在运行的会话"],
-  ["CALL|bots|sessions.peek|纯内存模式下只读核验分叉来源父会话的工作区归属", "plugins/bots/ChannelInbox.js:291",
-    "plugins/bots/ChannelInbox.js:291           bots -> sessions.peek                    | "
+  ["CALL|bots|sessions.peek|纯内存模式下只读核验分叉来源父会话的工作区归属", "plugins/bots/ChannelInbox.js:294",
+    "plugins/bots/ChannelInbox.js:294           bots -> sessions.peek                    | "
       + "说明： 纯内存模式下只读核验分叉来源父会话的工作区归属"],
   ["CALL|bots|sessions.peek|只读查看内存中活跃会话快照以补全审计文档", "plugins/bots/Index.js:239",
     "plugins/bots/Index.js:239                  bots -> sessions.peek                    | "
@@ -211,14 +213,14 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL|bots|sessionStore.getSessionDetail|按会话编号读取持久化详情以动态渲染可读审计文档", "plugins/bots/Index.js:257",
     "plugins/bots/Index.js:257                  bots -> sessionStore.getSessionDetail    | "
       + "说明： 按会话编号读取持久化详情以动态渲染可读审计文档"],
-  ["CALL|bots|sessionStore.getSessionWorkspaceInfo|查询分叉来源父会话的工作区归属与状态，拦截跨工作区分叉", "plugins/bots/ChannelInbox.js:277",
-    "plugins/bots/ChannelInbox.js:277           bots -> sessionStore.getSessionWorkspaceInfo | "
+  ["CALL|bots|sessionStore.getSessionWorkspaceInfo|查询分叉来源父会话的工作区归属与状态，拦截跨工作区分叉", "plugins/bots/ChannelInbox.js:280",
+    "plugins/bots/ChannelInbox.js:280           bots -> sessionStore.getSessionWorkspaceInfo | "
       + "说明： 查询分叉来源父会话的工作区归属与状态，拦截跨工作区分叉"],
-  ["CALL|bots|store.registerTable|初始化：单点注册外置中继收件箱 relay_messages 表与联合索引", "plugins/bots/ChannelInbox.js:76",
-    "plugins/bots/ChannelInbox.js:76            bots -> store.registerTable              | "
+  ["CALL|bots|store.registerTable|初始化：单点注册外置中继收件箱 relay_messages 表与联合索引", "plugins/bots/ChannelInbox.js:77",
+    "plugins/bots/ChannelInbox.js:77            bots -> store.registerTable              | "
       + "初始化： 单点注册外置中继收件箱 relay_messages 表与联合索引"],
-  ["CALL|bots|store.runSql|外置模式入站分流：将消息写入 relay_messages 供外置程序拉取", "plugins/bots/ChannelInbox.js:153",
-    "plugins/bots/ChannelInbox.js:153           bots -> store.runSql                     | "
+  ["CALL|bots|store.runSql|外置模式入站分流：将消息写入 relay_messages 供外置程序拉取", "plugins/bots/ChannelInbox.js:154",
+    "plugins/bots/ChannelInbox.js:154           bots -> store.runSql                     | "
       + "说明： 外置模式入站分流：将消息写入 relay_messages 供外置程序拉取"],
   ["CALL|bots|tools.register|初始化：登记 append_to_session 会话追加消息工具", "plugins/bots/Index.js:132",
     "plugins/bots/Index.js:132                  bots -> tools.register                   | "
@@ -234,8 +236,8 @@ export const STATIC_CALL_SHARD_1 = [
       + "说明： 内建文件工具获取工作区总根目录路径"],
   [
     "CALL|builtin-tools|sessions.create|前台会话派生完整 work 20 位并发工作会话并写入 forkFromSessionId 分叉血缘",
-    "plugins/builtin-tools/ToolSpecs.js:127",
-    "plugins/builtin-tools/ToolSpecs.js:127     builtin-tools -> sessions.create         | "
+    "plugins/builtin-tools/ToolSpecs.js:128",
+    "plugins/builtin-tools/ToolSpecs.js:128     builtin-tools -> sessions.create         | "
       + "说明： 前台会话派生完整 work 20 位并发工作会话并写入 forkFromSessionId 分叉血缘",
   ],
   ["CALL|ch_feishu|bots.receiveMessage|飞书入站消息经 bots.receiveMessage 1 秒合并后开跑会话", "plugins/ch_feishu/Index.js:341",
@@ -270,9 +272,18 @@ export const STATIC_CALL_SHARD_1 = [
   ],
   [
     "CALL|ch_web_api|bots.receiveMessage|委托 bots.receiveMessage 统一收件、1 秒合并并开跑 20 位并发会话",
-    "plugins/ch_web_api/SessionRoutes.js:456",
-    "plugins/ch_web_api/SessionRoutes.js:456    ch_web_api -> bots.receiveMessage        | "
+    "plugins/ch_web_api/SessionRoutes.js:459",
+    "plugins/ch_web_api/SessionRoutes.js:459    ch_web_api -> bots.receiveMessage        | "
       + "说明： 委托 bots.receiveMessage 统一收件、1 秒合并并开跑 20 位并发会话",
+  ],
+  ["CALL|ch_web_api|builtinTools.decideApproval|提交用户对 CLI 命令审核卡片的允许或拒绝裁决", "plugins/ch_web_api/ApprovalRoutes.js:88",
+    "plugins/ch_web_api/ApprovalRoutes.js:88    ch_web_api -> builtinTools.decideApproval | "
+      + "说明： 提交用户对 CLI 命令审核卡片的允许或拒绝裁决"],
+  [
+    "CALL|ch_web_api|builtinTools.listPendingApprovals|读取等待用户确认的 CLI 命令审核卡片列表",
+    "plugins/ch_web_api/ApprovalRoutes.js:55",
+    "plugins/ch_web_api/ApprovalRoutes.js:55    ch_web_api -> builtinTools.listPendingApprovals | "
+      + "说明： 读取等待用户确认的 CLI 命令审核卡片列表",
   ],
   ["CALL|ch_web_api|checklist.addBlock|HTTP 请求向指定工作清单任务追加记录块", "plugins/ch_web_api/ChecklistRoutes.js:296",
     "plugins/ch_web_api/ChecklistRoutes.js:296  ch_web_api -> checklist.addBlock         | "
@@ -406,8 +417,8 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL|ch_web_api|resources.reloadConfig|响应设置抽屉请求重读磁盘 config.yaml", "plugins/ch_web_api/ApiRoutes.js:405",
     "plugins/ch_web_api/ApiRoutes.js:405        ch_web_api -> resources.reloadConfig     | "
       + "说明： 响应设置抽屉请求重读磁盘 config.yaml"],
-  ["CALL|ch_web_api|resources.resolveBotAndModel|解析入站消息目标模型以计算默认次高档思考强度", "plugins/ch_web_api/SessionRoutes.js:439",
-    "plugins/ch_web_api/SessionRoutes.js:439    ch_web_api -> resources.resolveBotAndModel | "
+  ["CALL|ch_web_api|resources.resolveBotAndModel|解析入站消息目标模型以计算默认次高档思考强度", "plugins/ch_web_api/SessionRoutes.js:442",
+    "plugins/ch_web_api/SessionRoutes.js:442    ch_web_api -> resources.resolveBotAndModel | "
       + "说明： 解析入站消息目标模型以计算默认次高档思考强度"],
   [
     "CALL|ch_web_api|resources.resolveBotAndModel|已有会话未绑定模型时按当前机器人与全局默认模型兜底解析",
@@ -478,13 +489,4 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL|ch_web_api|sessions.setTitle|HTTP 接口手动设置或清空会话标题", "plugins/ch_web_api/SessionRoutes.js:174",
     "plugins/ch_web_api/SessionRoutes.js:174    ch_web_api -> sessions.setTitle          | "
       + "说明： HTTP 接口手动设置或清空会话标题  "],
-  [
-    "CALL|ch_web_api|sessionStore.buildSessionMap|委派 session-store 统一合并持久化与内存活跃会话并组装地图图谱",
-    "plugins/ch_web_api/SessionMapRoute.js:55",
-    "plugins/ch_web_api/SessionMapRoute.js:55   ch_web_api -> sessionStore.buildSessionMap | "
-      + "说明： 委派 session-store 统一合并持久化与内存活跃会话并组装地图图谱",
-  ],
-  ["CALL|ch_web_api|sessionStore.getSessionDetail|读取单个会话详情及历史消息轨迹", "plugins/ch_web_api/SessionRoutes.js:101",
-    "plugins/ch_web_api/SessionRoutes.js:101    ch_web_api -> sessionStore.getSessionDetail | "
-      + "说明： 读取单个会话详情及历史消息轨迹   "],
 ];

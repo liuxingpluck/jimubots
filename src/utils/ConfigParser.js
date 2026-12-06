@@ -13,7 +13,7 @@ import * as recordUtils from './RecordUtils.js';
 const MODULE_DIR = path.dirname(url.fileURLToPath(import.meta.url));
 
 /** 无法从构建常量或磁盘 package.json 读取版本号时的安全兜底版本号。 */
-const FALLBACK_APP_VERSION = '0.8.103';
+const FALLBACK_APP_VERSION = '0.8.105';
 
 /** 合法 HTTP 监听主机字符串校验正则（拒绝空白字符、斜杠、查询符、锚点与空字节）。 */
 const SAFE_LISTEN_HOST_RE = /^[^\s/?#\0]+$/u;

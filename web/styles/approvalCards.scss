@@ -1,0 +1,126 @@
+/**
+ * 积木 AI 执行模式切换按钮与 CLI 命令审核卡片样式表（approvalCards.scss）：
+ * 兼容暗黑科技风与护眼豆沙柔绿浅色模式，待审核卡片带温和琥珀呼吸光圈提醒。
+ */
+@use './tokens.scss' as *;
+
+.jb-exec-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--jb-border-strong);
+  background: var(--jb-bg-elevated);
+  color: var(--jb-text-secondary);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+
+  &:hover:not(:disabled) {
+    background: var(--jb-bg-surface-hover);
+    color: var(--jb-text-primary);
+  }
+
+  &[data-mode='approve'] {
+    border-color: var(--jb-cyan-border);
+    background: var(--jb-cyan-soft);
+    color: var(--jb-cyan);
+  }
+
+  &[data-mode='auto'] {
+    border-color: var(--jb-warn-border);
+    background: var(--jb-warn-soft);
+    color: var(--jb-warn);
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+}
+
+@keyframes jbApprovalGlow {
+  0%, 100% {
+    box-shadow: 0 0 0 1px var(--jb-warn-border), 0 6px 20px rgba(0, 0, 0, 0.14);
+  }
+  50% {
+    box-shadow: 0 0 0 3px var(--jb-warn-soft), 0 8px 24px rgba(0, 0, 0, 0.22);
+  }
+}
+
+.jb-approval-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.jb-approval-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--jb-warn-border);
+  background: var(--jb-bg-card);
+  animation: jbApprovalGlow 2.4s ease-in-out infinite;
+
+  &__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  &__badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--jb-warn-border);
+    background: var(--jb-warn-soft);
+    color: var(--jb-warn);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  &__cwd {
+    font-family: $jb-mono-font;
+    font-size: 11.5px;
+    color: var(--jb-text-muted);
+  }
+
+  &__reason {
+    font-size: 12.5px;
+    color: var(--jb-text-secondary);
+    line-height: 1.45;
+  }
+
+  &__cmd {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--jb-border);
+    background: var(--jb-bg-code);
+    color: var(--jb-text-primary);
+    font-family: $jb-mono-font;
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-all;
+    max-height: 140px;
+    overflow-y: auto;
+  }
+
+  &__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+}

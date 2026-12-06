@@ -20,6 +20,7 @@ const SILENT_EXACT_GET_PATHS = new Set([
   '/api/workspaces',
   '/api/checklist/meta',
   '/api/relay/inbox',
+  '/api/approvals',
   '/favicon.ico',
 ]);
 

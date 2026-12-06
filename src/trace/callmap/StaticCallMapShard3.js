@@ -8,6 +8,14 @@
 /** 静态调用键 -> [loc] 或 [loc, 预计算定宽列] 元组数组 */
 /** @type {readonly (readonly [string, string] | readonly [string, string, string])[]} */
 export const STATIC_CALL_SHARD_3 = [
+  ["ENTRY|POST /api/workspaces/:workspaceId/sessions", "plugins/ch_web_api/WorkspaceRoutes.js:300"],
+  ["MOUNT_FB|aobb", "plugins/Index.js:43"],
+  ["MOUNT_FB|bots", "plugins/Index.js:74"],
+  ["MOUNT_FB|builtin-tools", "plugins/Index.js:37"],
+  ["MOUNT_FB|ch_feishu", "plugins/Index.js:165"],
+  ["MOUNT_FB|ch_web_api", "plugins/Index.js:123"],
+  ["MOUNT_FB|checklist", "plugins/Index.js:92"],
+  ["MOUNT_FB|decision", "plugins/Index.js:98"],
   ["MOUNT_FB|model-runner", "plugins/Index.js:67"],
   ["MOUNT_FB|resources", "Main.js:73"],
   ["MOUNT_FB|scheduler", "plugins/Index.js:113"],
@@ -101,10 +109,11 @@ export const STATIC_CALL_SHARD_3 = [
     "plugins/session-store/Index.js:208         session-store.onNewMessage               | "
       + "说明： 会话追加消息时自动通过 Drizzle 持久化到 SQLite",
   ],
+  ["READ_FB|*|resources.config", "plugins/builtin-tools/ShellAttentionHelper.js:41"],
   ["READ_FB|aobb|resources.config", "plugins/aobb/AobbClient.js:22"],
   ["READ_FB|app|resources.config", "plugins/Index.js:143"],
-  ["READ_FB|bots|resources.config", "plugins/bots/ChannelInbox.js:406"],
-  ["READ_FB|builtin-tools|resources.config", "plugins/builtin-tools/ToolSpecs.js:94"],
+  ["READ_FB|bots|resources.config", "plugins/bots/ChannelInbox.js:409"],
+  ["READ_FB|builtin-tools|resources.config", "plugins/builtin-tools/ToolSpecs.js:95"],
   ["READ_FB|ch_feishu|resources.config", "plugins/ch_feishu/Index.js:81"],
   ["READ_FB|ch_web_api|resources.config", "plugins/ch_web_api/HttpAuth.js:113"],
   ["READ_FB|ch_web_api|resources.root", "plugins/ch_web_api/ApiRoutes.js:167"],
@@ -119,23 +128,24 @@ export const STATIC_CALL_SHARD_3 = [
   ["READ_FB|store|resources.root", "plugins/store/Index.js:71"],
   ["READ_FB|workspaces|resources.config", "plugins/workspaces/WorkspaceOps.js:58"],
   ["READ_FB|workspaces|store.db", "plugins/workspaces/Index.js:93"],
+  ["READ|*|resources.config|读取桌面壳 ports.shell 控制口以触发任务栏闪烁提醒", "plugins/builtin-tools/ShellAttentionHelper.js:41"],
   ["READ|aobb|resources.config|读取配置快照解析 AOBB 控制台 HTTP 基础地址", "plugins/aobb/AobbClient.js:22",
     "plugins/aobb/AobbClient.js:22              aobb -> resources.config                 | "
       + "说明： 读取配置快照解析 AOBB 控制台 HTTP 基础地址"],
   ["READ|app|resources.config|初始化：读取 config.yaml 判断是否按配置挂载 ch_feishu 渠道", "plugins/Index.js:143",
     "plugins/Index.js:143                       app -> resources.config                  | "
       + "初始化： 读取 config.yaml 判断是否按配置挂载 ch_feishu 渠道"],
-  ["READ|bots|resources.config|读取配置快照按目标模型解析默认次高思考强度档位", "plugins/bots/ChannelInbox.js:406",
-    "plugins/bots/ChannelInbox.js:406           bots -> resources.config                 | "
+  ["READ|bots|resources.config|读取配置快照按目标模型解析默认次高思考强度档位", "plugins/bots/ChannelInbox.js:409",
+    "plugins/bots/ChannelInbox.js:409           bots -> resources.config                 | "
       + "说明： 读取配置快照按目标模型解析默认次高思考强度档位"],
-  ["READ|bots|resources.config|读取配置快照解析飞书好友私聊、群聊与前缀多路外置中继路由", "plugins/bots/ChannelInbox.js:464",
-    "plugins/bots/ChannelInbox.js:464           bots -> resources.config                 | "
+  ["READ|bots|resources.config|读取配置快照解析飞书好友私聊、群聊与前缀多路外置中继路由", "plugins/bots/ChannelInbox.js:473",
+    "plugins/bots/ChannelInbox.js:473           bots -> resources.config                 | "
       + "说明： 读取配置快照解析飞书好友私聊、群聊与前缀多路外置中继路由"],
   ["READ|bots|resources.config|外置中继会话自动提炼标题时查找默认可用轻量模型", "plugins/bots/SessionTitleHelper.js:102",
     "plugins/bots/SessionTitleHelper.js:102     bots -> resources.config                 | "
       + "说明： 外置中继会话自动提炼标题时查找默认可用轻量模型"],
-  ["READ|builtin-tools|resources.config|读取配置快照按目标模型解析后台 work 子会话次高思考强度", "plugins/builtin-tools/ToolSpecs.js:94",
-    "plugins/builtin-tools/ToolSpecs.js:94      builtin-tools -> resources.config        | "
+  ["READ|builtin-tools|resources.config|读取配置快照按目标模型解析后台 work 子会话次高思考强度", "plugins/builtin-tools/ToolSpecs.js:95",
+    "plugins/builtin-tools/ToolSpecs.js:95      builtin-tools -> resources.config        | "
       + "说明： 读取配置快照按目标模型解析后台 work 子会话次高思考强度"],
   ["READ|ch_feishu|resources.config|初始化：读取 config.yaml 中的 channels.feishu 配置", "plugins/ch_feishu/Index.js:81",
     "plugins/ch_feishu/Index.js:81              ch_feishu -> resources.config            | "
@@ -167,8 +177,8 @@ export const STATIC_CALL_SHARD_3 = [
   ["READ|ch_web_api|resources.config|读取配置快照解析续聊目标模型次高思考强度档位", "plugins/ch_web_api/SessionRouteHelpers.js:537",
     "plugins/ch_web_api/SessionRouteHelpers.js:537 ch_web_api -> resources.config           | "
       + "说明： 读取配置快照解析续聊目标模型次高思考强度档位"],
-  ["READ|ch_web_api|resources.config|读取配置快照解析异步入站目标模型次高思考强度", "plugins/ch_web_api/SessionRoutes.js:435",
-    "plugins/ch_web_api/SessionRoutes.js:435    ch_web_api -> resources.config           | "
+  ["READ|ch_web_api|resources.config|读取配置快照解析异步入站目标模型次高思考强度", "plugins/ch_web_api/SessionRoutes.js:438",
+    "plugins/ch_web_api/SessionRoutes.js:438    ch_web_api -> resources.config           | "
       + "说明： 读取配置快照解析异步入站目标模型次高思考强度"],
   ["READ|ch_web_api|resources.config|读取配置快照校验请求鉴权边界", "plugins/ch_web_api/HttpAuth.js:113",
     "plugins/ch_web_api/HttpAuth.js:113         ch_web_api -> resources.config           | "

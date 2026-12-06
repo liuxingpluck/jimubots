@@ -27,6 +27,7 @@ const RESERVED_META_KEYS = new Set([
   'entryTrace',
   'appId',
   'thinkingEffort',
+  'executionMode',
 ]);
 
 /** 外置中继收件表全仓唯一幂等建表 DDL（每列对齐中文注释并预留 ext_json 扩展列）。 */
@@ -213,6 +214,7 @@ function 解析机器人与模型(input) {
  *   readonly scopeKey: string,
  *   readonly forkFromSessionId: string,
  *   readonly thinkingEffort: import('../../types/Types.ts').ThinkingEffort,
+ *   readonly executionMode: 'auto' | 'approve',
  *   readonly metadata?: Record<string, unknown>,
  * }} input 机器人摘要、渠道上下文与附加元数据。
  * @returns {Record<string, unknown>} 规整后的会话扩展元数据对象。
@@ -238,6 +240,7 @@ function 构造会话元数据(input) {
   meta.currentBotId = input.bot.botId;
   meta.handledBotIds = [input.bot.botId];
   meta.thinkingEffort = input.thinkingEffort;
+  meta.executionMode = input.executionMode;
   if (input.scopeKey.length > 0) {
     meta.scopeKey = input.scopeKey;
   }
@@ -421,6 +424,11 @@ export async function 接收渠道消息(params) {
   //==========================================================
   //  2. 组装安全会话元数据、入口追踪快照与 1 秒合帧分组键
   //==========================================================
+  /** 规范化后的工具执行模式（默认审核确认模式 approve） @type {'auto' | 'approve'} */
+  let executionMode = 'approve';
+  if (input.executionMode === 'auto') {
+    executionMode = 'auto';
+  }
   const meta = 构造会话元数据({
     bot,
     channel,
@@ -428,6 +436,7 @@ export async function 接收渠道消息(params) {
     scopeKey,
     forkFromSessionId,
     thinkingEffort,
+    executionMode,
     metadata: input.metadata,
   });
 

@@ -53,6 +53,8 @@ export interface ChatStoreState extends pollHelper.ChatMutableSlice {
     readonly model?: string;
     /** 可选思考强度档位（未传时自动读取该机器人持久化偏好）。 */
     readonly thinkingEffort?: types.ThinkingEffort;
+    /** 可选 CLI 工具执行模式（approve 审核确认 / auto 自动放行）。 */
+    readonly executionMode?: 'auto' | 'approve';
     /** 发送正文内容。 */
     readonly text: string;
     /** 可选分叉血缘父会话编号。 */
@@ -276,6 +278,7 @@ export const useChatStore = zustand.create<ChatStoreState>((set, get) => {
         botName: input.botName,
         model: optionalModel,
         thinkingEffort: activeEffort,
+        executionMode: input.executionMode,
         text: input.text,
         forkFromSessionId: input.forkFromSessionId,
         store: storeAccess,

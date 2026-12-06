@@ -9,6 +9,7 @@ import * as antdIcons from '@ant-design/icons';
 import * as antd from 'antd';
 import * as react from 'react';
 import * as virtuoso from 'react-virtuoso';
+import type * as approvalApi from '../../core/ApprovalApi.ts';
 import * as chatComposerAttachments from '../../shared/ChatComposerAttachments.tsx';
 import * as thinkingEffortSelect from '../../shared/ThinkingEffortSelect.tsx';
 import * as botStoreMod from '../../stores/BotStore.ts';
@@ -16,12 +17,14 @@ import * as chatStoreMod from '../../stores/ChatStore.ts';
 import * as mapStoreMod from '../../stores/MapStore.ts';
 import * as workspaceJumpHelper from '../../stores/WorkspaceJumpHelper.ts';
 import type * as types from '../../types/Types.ts';
+import * as attentionFlashUtils from '../../utils/AttentionFlashUtils.ts';
 import * as botAttrUtils from '../../utils/BotAttributionUtils.ts';
 import * as sessionMapPane from '../session-map/SessionMapPane.tsx';
 import * as contextBar from './ChatContextBar.tsx';
 import * as welcomeCard from './ChatWelcomeCard.tsx';
 import * as messageBubble from './MessageBubble.tsx';
 import * as quoteHelper from './ReplyQuoteHelper.tsx';
+import * as toolApprovalCards from './ToolApprovalCards.tsx';
 import * as composerVoiceDock from '../voice/ComposerVoiceDock.tsx';
 
 /** 原消息/回复跳转定位后的短暂闪烁高亮持续时间（毫秒）。 */
@@ -78,6 +81,10 @@ export function ChatPane(props: ChatPaneProps): react.JSX.Element {
   const [quotedMsg, setQuotedMsg] = react.useState<types.QuotedMessageRef | null>(null);
   /** 是否显示右下「回到底部」悬浮按钮。 */
   const [showScrollBottom, setShowScrollBottom] = react.useState<boolean>(false);
+  /** 对话 CLI 工具执行模式（approve 审核确认 / auto 自动放行）。 */
+  const [executionMode, setExecutionMode] = react.useState<approvalApi.ExecutionMode>(
+    () => attentionFlashUtils.readExecutionMode(),
+  );
   /** 双向跳转短暂高亮状态（entryId 非空时激活 ~1.8s 闪烁）。 */
   const [jumpHighlight, setJumpHighlight] = react.useState<{
     /** 当前闪烁高亮的流条目主键。 */
@@ -363,6 +370,7 @@ export function ChatPane(props: ChatPaneProps): react.JSX.Element {
       botName,
       model: activeModel,
       thinkingEffort,
+      executionMode,
       text: finalPayloadText,
     });
     if (workspaceView === 'map') {
@@ -516,6 +524,14 @@ export function ChatPane(props: ChatPaneProps): react.JSX.Element {
 
       <footer className="jb-composer-wrap">
         <div className="jb-composer-wrap__inner">
+          <toolApprovalCards.PendingApprovalCardsBar
+            botId={selectedBotId}
+            runningCount={runningCount}
+            onSwitchedToAuto={() => {
+              setExecutionMode('auto');
+              attentionFlashUtils.writeExecutionMode({ mode: 'auto' });
+            }}
+          />
           <chatComposerAttachments.ChatComposerPanel
             draft={draft}
             onChangeDraft={setDraft}
@@ -557,6 +573,14 @@ export function ChatPane(props: ChatPaneProps): react.JSX.Element {
                   defaultLevel={modelSpec.defaultReasoningLevel}
                   disabled={selectedBotId.length === 0}
                   onChange={setThinkingEffort}
+                />
+                <toolApprovalCards.ExecutionModeToggle
+                  mode={executionMode}
+                  disabled={selectedBotId.length === 0}
+                  onChange={({ mode }) => {
+                    setExecutionMode(mode);
+                    attentionFlashUtils.writeExecutionMode({ mode });
+                  }}
                 />
               </>
             }

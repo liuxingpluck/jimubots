@@ -1,11 +1,11 @@
 {
-  "generatedAt": "2026-12-06T20:48:45.134Z",
+  "generatedAt": "2026-12-06T21:35:08.039Z",
   "summary": {
-    "files": 124,
-    "symbols": 851,
-    "busCalls": 295,
-    "staticKeys": 472,
-    "preformattedKeys": 281,
+    "files": 128,
+    "symbols": 869,
+    "busCalls": 298,
+    "staticKeys": 478,
+    "preformattedKeys": 283,
     "prefixKeys": 5,
     "shards": 3,
     "exactCollisions": 0
@@ -513,14 +513,14 @@
     },
     {
       "file": "plugins/bots/ChannelInbox.js",
-      "totalLines": 525,
+      "totalLines": 534,
       "symbols": [
         {
           "name": "注册外置中继数据表",
           "kind": "function",
           "exported": true,
-          "startLine": 66,
-          "endLine": 90,
+          "startLine": 67,
+          "endLine": 91,
           "lineCount": 25,
           "summary": "向 Store 单点幂等登记 relay_messages 收件表与联合索引（仅在 store 插件在线时执行，全仓唯一建表维护点）。"
         },
@@ -528,8 +528,8 @@
           "name": "解析分叉来源编号",
           "kind": "function",
           "exported": false,
-          "startLine": 98,
-          "endLine": 107,
+          "startLine": 99,
+          "endLine": 108,
           "lineCount": 10,
           "summary": "校验并提取可选的 20 位分叉来源会话编号。"
         },
@@ -537,8 +537,8 @@
           "name": "写入外置中继收件",
           "kind": "function",
           "exported": false,
-          "startLine": 123,
-          "endLine": 184,
+          "startLine": 124,
+          "endLine": 185,
           "lineCount": 62,
           "summary": "将外置模式机器人收到的消息落盘至 relay_messages 表，供外置程序通过 GET /api/relay/inbox 拉取。"
         },
@@ -546,8 +546,8 @@
           "name": "解析机器人与模型",
           "kind": "function",
           "exported": false,
-          "startLine": 196,
-          "endLine": 204,
+          "startLine": 197,
+          "endLine": 205,
           "lineCount": 9,
           "summary": "解析目标机器人配置与生效模型标识（委派 resources.resolveBotAndModel 统一兜底链）。"
         },
@@ -555,17 +555,17 @@
           "name": "构造会话元数据",
           "kind": "function",
           "exported": false,
-          "startLine": 220,
-          "endLine": 248,
-          "lineCount": 29,
+          "startLine": 222,
+          "endLine": 251,
+          "lineCount": 30,
           "summary": "构造写入新会话 meta 的安全扩展元数据字典（过滤原型污染键并锁定核心标识字段）。"
         },
         {
           "name": "校验同工作区分叉",
           "kind": "function",
           "exported": false,
-          "startLine": 260,
-          "endLine": 322,
+          "startLine": 263,
+          "endLine": 325,
           "lineCount": 63,
           "summary": "校验同工作区分叉边界：经 sessionStore.getSessionWorkspaceInfo 查询父会话归属，归档或跨区直接抛 409 拒绝。"
         },
@@ -573,8 +573,8 @@
           "name": "计算合并分组键",
           "kind": "function",
           "exported": false,
-          "startLine": 340,
-          "endLine": 366,
+          "startLine": 343,
+          "endLine": 369,
           "lineCount": 27,
           "summary": "生成 1 秒合并分组键（含 channel/botId/scopeKey/sender/model/sessionKind/fork，自定义键强制加前缀命名空间）。"
         },
@@ -582,9 +582,9 @@
           "name": "接收渠道消息",
           "kind": "function",
           "exported": true,
-          "startLine": 381,
-          "endLine": 524,
-          "lineCount": 144,
+          "startLine": 384,
+          "endLine": 533,
+          "lineCount": 150,
           "summary": "统一渠道收件核心流程：校验正文、定位机器人与模型、1 秒窗口合并并创建 20 位并发会话压入 appendMessage 开跑。"
         }
       ],
@@ -592,8 +592,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 67,
-          "endLine": 73,
+          "startLine": 68,
+          "endLine": 74,
           "enclosingFn": "isStoreOnline",
           "from": "bots",
           "target": "resources.isPluginOnline",
@@ -606,8 +606,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 76,
-          "endLine": 89,
+          "startLine": 77,
+          "endLine": 90,
           "enclosingFn": "注册外置中继数据表",
           "from": "bots",
           "target": "store.registerTable",
@@ -620,8 +620,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 128,
-          "endLine": 134,
+          "startLine": 129,
+          "endLine": 135,
           "enclosingFn": "isStoreOnline",
           "from": "bots",
           "target": "resources.isPluginOnline",
@@ -634,8 +634,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 153,
-          "endLine": 176,
+          "startLine": 154,
+          "endLine": 177,
           "enclosingFn": "写入外置中继收件",
           "from": "bots",
           "target": "store.runSql",
@@ -648,8 +648,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 197,
-          "endLine": 203,
+          "startLine": 198,
+          "endLine": 204,
           "enclosingFn": "解析机器人与模型",
           "from": "bots",
           "target": "resources.resolveBotAndModel",
@@ -662,8 +662,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 269,
-          "endLine": 275,
+          "startLine": 272,
+          "endLine": 278,
           "enclosingFn": "isSessionStoreOnline",
           "from": "bots",
           "target": "resources.isPluginOnline",
@@ -676,8 +676,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 277,
-          "endLine": 283,
+          "startLine": 280,
+          "endLine": 286,
           "enclosingFn": "parentInfo",
           "from": "bots",
           "target": "sessionStore.getSessionWorkspaceInfo",
@@ -690,8 +690,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 291,
-          "endLine": 297,
+          "startLine": 294,
+          "endLine": 300,
           "enclosingFn": "memParent",
           "from": "bots",
           "target": "sessions.peek",
@@ -704,8 +704,8 @@
         {
           "kind": "READ",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 406,
-          "endLine": 411,
+          "startLine": 409,
+          "endLine": 414,
           "enclosingFn": "config",
           "from": "bots",
           "target": "resources.config",
@@ -718,8 +718,8 @@
         {
           "kind": "READ",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 464,
-          "endLine": 469,
+          "startLine": 473,
+          "endLine": 478,
           "enclosingFn": "routeConfig",
           "from": "bots",
           "target": "resources.config",
@@ -732,8 +732,8 @@
         {
           "kind": "CALL",
           "file": "plugins/bots/ChannelInbox.js",
-          "startLine": 482,
-          "endLine": 499,
+          "startLine": 491,
+          "endLine": 508,
           "enclosingFn": "session",
           "from": "bots",
           "target": "sessions.create",
@@ -1731,6 +1731,128 @@
       ]
     },
     {
+      "file": "plugins/builtin-tools/CommandApprovalStore.js",
+      "totalLines": 190,
+      "symbols": [
+        {
+          "name": "CommandApprovalStore",
+          "kind": "class",
+          "exported": true,
+          "startLine": 18,
+          "endLine": 189,
+          "lineCount": 172,
+          "summary": "内置工具 CLI 命令审核卡片内存存储与唤醒调度器。"
+        },
+        {
+          "name": "CommandApprovalStore.isSessionAutoApproved",
+          "kind": "method",
+          "exported": true,
+          "startLine": 55,
+          "endLine": 57,
+          "lineCount": 3,
+          "summary": "判断指定会话是否已切换为本会话自动放行模式。"
+        },
+        {
+          "name": "CommandApprovalStore.requestApproval",
+          "kind": "method",
+          "exported": true,
+          "startLine": 73,
+          "endLine": 130,
+          "lineCount": 58,
+          "summary": "登记一条新的 CLI 命令审核卡片，触发桌面任务栏闪烁，并挂起等待用户点击允许或拒绝。"
+        },
+        {
+          "name": "CommandApprovalStore.listPending",
+          "kind": "method",
+          "exported": true,
+          "startLine": 137,
+          "endLine": 151,
+          "lineCount": 15,
+          "summary": "列出当前仍在等待用户拍板的全部 CLI 审核卡片（支持按 botId / sessionId 过滤）。"
+        },
+        {
+          "name": "CommandApprovalStore.decide",
+          "kind": "method",
+          "exported": true,
+          "startLine": 158,
+          "endLine": 176,
+          "lineCount": 19,
+          "summary": "接收前端审核卡片点击结果（允许 / 本会话自动放行 / 拒绝），立即唤醒挂起的命令工具调用。"
+        },
+        {
+          "name": "CommandApprovalStore.disposeAll",
+          "kind": "method",
+          "exported": true,
+          "startLine": 181,
+          "endLine": 188,
+          "lineCount": 8,
+          "summary": "停机卸载时拒绝并清空全部尚未拍板的审核卡片，防止悬空 Promise 阻塞进程退出。"
+        }
+      ],
+      "busCalls": []
+    },
+    {
+      "file": "plugins/builtin-tools/CommandToolOp.js",
+      "totalLines": 271,
+      "symbols": [
+        {
+          "name": "检查高危命令拦截",
+          "kind": "function",
+          "exported": false,
+          "startLine": 38,
+          "endLine": 45,
+          "lineCount": 8,
+          "summary": "硬拦截毁灭性系统命令（即使在自动模式下也绝不放行）。"
+        },
+        {
+          "name": "解析会话执行模式",
+          "kind": "function",
+          "exported": false,
+          "startLine": 52,
+          "endLine": 57,
+          "lineCount": 6,
+          "summary": "解析当前会话生效的执行模式（'auto' 自动执行 / 'approve' 审核卡片确认，默认 'approve'）。"
+        },
+        {
+          "name": "构造Shell启动参数",
+          "kind": "function",
+          "exported": false,
+          "startLine": 64,
+          "endLine": 75,
+          "lineCount": 12,
+          "summary": "按当前操作系统选择非交互 Shell 可执行程序与参数列表。"
+        },
+        {
+          "name": "截断命令输出",
+          "kind": "function",
+          "exported": false,
+          "startLine": 82,
+          "endLine": 86,
+          "lineCount": 5,
+          "summary": "截断过长命令输出并附加截断提示，避免巨型输出撑爆上下文窗口。"
+        },
+        {
+          "name": "运行子进程命令",
+          "kind": "function",
+          "exported": false,
+          "startLine": 103,
+          "endLine": 171,
+          "lineCount": 69,
+          "summary": "在指定工作目录内安全运行单条 Shell 命令并收集退出码、stdout 与 stderr。"
+        },
+        {
+          "name": "执行命令",
+          "kind": "function",
+          "exported": true,
+          "startLine": 186,
+          "endLine": 270,
+          "lineCount": 85,
+          "summary": "内置 run_command 工具主入口：校验命令与工作区目录，按模式决定是否弹审核卡片请求允许，再执行并返回摘要。"
+        }
+      ],
+      "busCalls": []
+    },
+    {
       "file": "plugins/builtin-tools/FileToolOps.js",
       "totalLines": 463,
       "symbols": [
@@ -1874,33 +1996,51 @@
     },
     {
       "file": "plugins/builtin-tools/Index.js",
-      "totalLines": 89,
+      "totalLines": 125,
       "symbols": [
         {
           "name": "BuiltinTools",
           "kind": "class",
           "exported": true,
-          "startLine": 17,
-          "endLine": 88,
-          "lineCount": 72,
+          "startLine": 18,
+          "endLine": 124,
+          "lineCount": 107,
           "summary": "Cordis 内建工具装配插件：显式依赖 tools / resources / sessions 并在构造期注册全部 7 个内建工具。"
         },
         {
           "name": "BuiltinTools.listRegisteredToolNames",
           "kind": "method",
           "exported": true,
-          "startLine": 85,
-          "endLine": 87,
+          "startLine": 101,
+          "endLine": 103,
           "lineCount": 3,
           "summary": "返回本内置插件已登记至 tools 骨架的全部内建工具名称列表副本。"
+        },
+        {
+          "name": "BuiltinTools.listPendingApprovals",
+          "kind": "method",
+          "exported": true,
+          "startLine": 111,
+          "endLine": 113,
+          "lineCount": 3,
+          "summary": "列出当前挂起等待用户确认的 CLI 命令审核卡片（支持按 botId / sessionId 过滤）。"
+        },
+        {
+          "name": "BuiltinTools.decideApproval",
+          "kind": "method",
+          "exported": true,
+          "startLine": 121,
+          "endLine": 123,
+          "lineCount": 3,
+          "summary": "提交用户对单条 CLI 命令审核卡片的允许或拒绝裁决。"
         }
       ],
       "busCalls": [
         {
           "kind": "CALL",
           "file": "plugins/builtin-tools/Index.js",
-          "startLine": 69,
-          "endLine": 75,
+          "startLine": 85,
+          "endLine": 91,
           "enclosingFn": "BuiltinTools.constructor",
           "from": "builtin-tools",
           "target": "tools.register",
@@ -1953,15 +2093,55 @@
       ]
     },
     {
+      "file": "plugins/builtin-tools/ShellAttentionHelper.js",
+      "totalLines": 69,
+      "symbols": [
+        {
+          "name": "解析桌面壳控制端口",
+          "kind": "function",
+          "exported": false,
+          "startLine": 18,
+          "endLine": 31,
+          "lineCount": 14,
+          "summary": "从配置快照或环境变量解析桌面壳本地回环控制端口号（无效或未配置返回 0）。"
+        },
+        {
+          "name": "触发桌面任务栏闪烁",
+          "kind": "function",
+          "exported": true,
+          "startLine": 40,
+          "endLine": 68,
+          "lineCount": 29,
+          "summary": "尽最大努力触发桌面壳任务栏窗口闪烁提醒（用于新消息到达或 CLI 命令待审核提醒）。"
+        }
+      ],
+      "busCalls": [
+        {
+          "kind": "READ",
+          "file": "plugins/builtin-tools/ShellAttentionHelper.js",
+          "startLine": 41,
+          "endLine": 46,
+          "enclosingFn": "config",
+          "from": "*",
+          "target": "resources.config",
+          "reason": "读取桌面壳 ports.shell 控制口以触发任务栏闪烁提醒",
+          "reasonPrefix": "读取桌面壳 ports.shell 控制口以触发任务栏闪烁提醒",
+          "isTemplateReason": false,
+          "exactKey": "READ|*|resources.config|读取桌面壳 ports.shell 控制口以触发任务栏闪烁提醒",
+          "fallbackKey": "READ_FB|*|resources.config"
+        }
+      ]
+    },
+    {
       "file": "plugins/builtin-tools/ToolSpecs.js",
-      "totalLines": 297,
+      "totalLines": 326,
       "symbols": [
         {
           "name": "格式化子会话摘要",
           "kind": "function",
           "exported": false,
-          "startLine": 34,
-          "endLine": 52,
+          "startLine": 35,
+          "endLine": 53,
           "lineCount": 19,
           "summary": "格式化派生工作子会话执行结束后的摘要文本。"
         },
@@ -1969,8 +2149,8 @@
           "name": "执行创建工作会话",
           "kind": "function",
           "exported": false,
-          "startLine": 62,
-          "endLine": 172,
+          "startLine": 63,
+          "endLine": 173,
           "lineCount": 111,
           "summary": "由当前 front 会话一键创建并执行一个完整 kind='work' 20 位并发工作会话。"
         },
@@ -1978,18 +2158,18 @@
           "name": "构造内建工具清单",
           "kind": "function",
           "exported": true,
-          "startLine": 181,
-          "endLine": 296,
-          "lineCount": 116,
-          "summary": "构造全部 7 个内建工具定义（全部归属 owner='builtin-tools'）。"
+          "startLine": 185,
+          "endLine": 325,
+          "lineCount": 141,
+          "summary": "构造全部 8 个内建工具定义（全部归属 owner='builtin-tools'，含受控 CLI 命令执行工具 run_command）。"
         }
       ],
       "busCalls": [
         {
           "kind": "READ",
           "file": "plugins/builtin-tools/ToolSpecs.js",
-          "startLine": 94,
-          "endLine": 99,
+          "startLine": 95,
+          "endLine": 100,
           "enclosingFn": "config",
           "from": "builtin-tools",
           "target": "resources.config",
@@ -2002,8 +2182,8 @@
         {
           "kind": "CALL",
           "file": "plugins/builtin-tools/ToolSpecs.js",
-          "startLine": 127,
-          "endLine": 141,
+          "startLine": 128,
+          "endLine": 142,
           "enclosingFn": "childSession",
           "from": "builtin-tools",
           "target": "sessions.create",
@@ -3021,6 +3201,60 @@
       ]
     },
     {
+      "file": "plugins/ch_web_api/ApprovalRoutes.js",
+      "totalLines": 114,
+      "symbols": [
+        {
+          "name": "解析审核裁决枚举",
+          "kind": "function",
+          "exported": false,
+          "startLine": 18,
+          "endLine": 24,
+          "lineCount": 7,
+          "summary": "解析并校验命令审核裁决枚举值（仅允许 approve / approve_all / deny）。"
+        },
+        {
+          "name": "注册命令审核与闪烁路由",
+          "kind": "function",
+          "exported": true,
+          "startLine": 35,
+          "endLine": 113,
+          "lineCount": 79,
+          "summary": "注册内置 CLI 命令审核卡片查询/拍板路由与桌面任务栏闪烁控制路由。"
+        }
+      ],
+      "busCalls": [
+        {
+          "kind": "CALL",
+          "file": "plugins/ch_web_api/ApprovalRoutes.js",
+          "startLine": 55,
+          "endLine": 61,
+          "enclosingFn": "items",
+          "from": "ch_web_api",
+          "target": "builtinTools.listPendingApprovals",
+          "reason": "读取等待用户确认的 CLI 命令审核卡片列表",
+          "reasonPrefix": "读取等待用户确认的 CLI 命令审核卡片列表",
+          "isTemplateReason": false,
+          "exactKey": "CALL|ch_web_api|builtinTools.listPendingApprovals|读取等待用户确认的 CLI 命令审核卡片列表",
+          "fallbackKey": "CALL_FB|ch_web_api|builtinTools.listPendingApprovals"
+        },
+        {
+          "kind": "CALL",
+          "file": "plugins/ch_web_api/ApprovalRoutes.js",
+          "startLine": 88,
+          "endLine": 94,
+          "enclosingFn": "result",
+          "from": "ch_web_api",
+          "target": "builtinTools.decideApproval",
+          "reason": "提交用户对 CLI 命令审核卡片的允许或拒绝裁决",
+          "reasonPrefix": "提交用户对 CLI 命令审核卡片的允许或拒绝裁决",
+          "isTemplateReason": false,
+          "exactKey": "CALL|ch_web_api|builtinTools.decideApproval|提交用户对 CLI 命令审核卡片的允许或拒绝裁决",
+          "fallbackKey": "CALL_FB|ch_web_api|builtinTools.decideApproval"
+        }
+      ]
+    },
+    {
       "file": "plugins/ch_web_api/AttachmentRoutes.js",
       "totalLines": 598,
       "symbols": [
@@ -3759,23 +3993,23 @@
     },
     {
       "file": "plugins/ch_web_api/Index.js",
-      "totalLines": 280,
+      "totalLines": 285,
       "symbols": [
         {
           "name": "WebApiChannel",
           "kind": "class",
           "exported": true,
-          "startLine": 51,
-          "endLine": 277,
-          "lineCount": 227,
+          "startLine": 52,
+          "endLine": 282,
+          "lineCount": 231,
           "summary": "Cordis HTTP 渠道服务（遵循 ch_ 前缀规范）。"
         },
         {
           "name": "WebApiChannel.startListening",
           "kind": "method",
           "exported": true,
-          "startLine": 259,
-          "endLine": 267,
+          "startLine": 264,
+          "endLine": 272,
           "lineCount": 9,
           "summary": "启动监听：绑定并启动 Fastify TCP 端口监听，兼容 port=0 临时端口并更新实际端口号。"
         },
@@ -3783,8 +4017,8 @@
           "name": "WebApiChannel.getFastifyForTest",
           "kind": "method",
           "exported": true,
-          "startLine": 274,
-          "endLine": 276,
+          "startLine": 279,
+          "endLine": 281,
           "lineCount": 3,
           "summary": "暴露底层 Fastify 实例（仅用于离线自检无端口 inject 测试）。"
         }
@@ -3793,8 +4027,8 @@
         {
           "kind": "CALL",
           "file": "plugins/ch_web_api/Index.js",
-          "startLine": 146,
-          "endLine": 158,
+          "startLine": 147,
+          "endLine": 159,
           "enclosingFn": "WebApiChannel.constructor",
           "from": "ch_web_api",
           "target": "store.registerTable",
@@ -4754,15 +4988,15 @@
     },
     {
       "file": "plugins/ch_web_api/SessionRoutes.js",
-      "totalLines": 595,
+      "totalLines": 582,
       "symbols": [
         {
           "name": "注册会话与对话路由",
           "kind": "function",
           "exported": true,
           "startLine": 35,
-          "endLine": 594,
-          "lineCount": 560,
+          "endLine": 581,
+          "lineCount": 547,
           "summary": "注册机器人统一聊天流、会话查询、详情、消息列表、切片日志、停止以及异步对话提交路由。"
         }
       ],
@@ -4924,8 +5158,8 @@
         {
           "kind": "READ",
           "file": "plugins/ch_web_api/SessionRoutes.js",
-          "startLine": 435,
-          "endLine": 438,
+          "startLine": 438,
+          "endLine": 441,
           "enclosingFn": "config",
           "from": "ch_web_api",
           "target": "resources.config",
@@ -4938,8 +5172,8 @@
         {
           "kind": "CALL",
           "file": "plugins/ch_web_api/SessionRoutes.js",
-          "startLine": 439,
-          "endLine": 443,
+          "startLine": 442,
+          "endLine": 446,
           "enclosingFn": "resolvedTarget",
           "from": "ch_web_api",
           "target": "resources.resolveBotAndModel",
@@ -4952,8 +5186,8 @@
         {
           "kind": "ENTRY",
           "file": "plugins/ch_web_api/SessionRoutes.js",
-          "startLine": 452,
-          "endLine": 452,
+          "startLine": 455,
+          "endLine": 455,
           "enclosingFn": "sourceLocation",
           "from": "entry",
           "target": "POST /api/message/async",
@@ -4966,8 +5200,8 @@
         {
           "kind": "CALL",
           "file": "plugins/ch_web_api/SessionRoutes.js",
-          "startLine": 456,
-          "endLine": 476,
+          "startLine": 459,
+          "endLine": 480,
           "enclosingFn": "注册会话与对话路由",
           "from": "ch_web_api",
           "target": "bots.receiveMessage",
@@ -12278,13 +12512,13 @@
     },
     {
       "file": "types/SessionTypes.ts",
-      "totalLines": 427,
+      "totalLines": 428,
       "symbols": [],
       "busCalls": []
     },
     {
       "file": "types/Types.ts",
-      "totalLines": 587,
+      "totalLines": 634,
       "symbols": [],
       "busCalls": []
     },

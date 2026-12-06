@@ -7,6 +7,7 @@
  */
 import * as recordUtils from '../../utils/RecordUtils.js';
 import * as modelCapabilities from '../ch_web_api/ModelCapabilitiesHelper.js';
+import * as commandToolOp from './CommandToolOp.js';
 import * as fileToolOps from './FileToolOps.js';
 
 /** 前台与工作会话共享的只读及安全写入/编辑类型集合。 */
@@ -172,14 +173,18 @@ async function 执行创建工作会话(params) {
 }
 
 /**
- * 构造全部 7 个内建工具定义（全部归属 owner='builtin-tools'）。
+ * 构造全部 8 个内建工具定义（全部归属 owner='builtin-tools'，含受控 CLI 命令执行工具 run_command）。
  * 调用方：由 src/plugins/builtin-tools/Index.js 的 BuiltinTools.constructor 调用。
  * 建议英文：buildBuiltinToolSpecs
- * @param {{ readonly bus: import('../../Bus.ts').Bus }} deps 总线门面依赖。
+ * @param {{
+ *   readonly bus: import('../../Bus.ts').Bus,
+ *   readonly approvalStore: import('./CommandApprovalStore.js').CommandApprovalStore,
+ * }} deps 总线门面与命令审核状态机依赖。
  * @returns {import('../../types/Types.ts').ToolSpec[]} 内建工具定义列表。
  */
 export function 构造内建工具清单(deps) {
   const bus = deps.bus;
+  const approvalStore = deps.approvalStore;
   return [
     {
       name: 'list_dir',
@@ -291,6 +296,30 @@ export function 构造内建工具清单(deps) {
       requiredParams: ['task'],
       sessionKinds: FRONT_ONLY_SESSION_KINDS,
       run: (input) => 执行创建工作会话({ bus, input }),
+    },
+    {
+      name: 'run_command',
+      owner: 'builtin-tools',
+      description: '在当前会话工作区内受控执行一条 CLI / Bash 命令（审核确认模式下会弹审核卡片请求用户允许；高危系统破坏命令恒拦截）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          command: { type: 'string', description: '待执行的 CLI / Bash 单条命令文本' },
+          cwd: { type: 'string', description: '可选：相对工作区根目录的执行子目录（默认 .）' },
+          reason: { type: 'string', description: '可选：向用户说明为何需要执行此命令（展示在审核卡片上）' },
+          timeoutMs: { type: 'integer', description: '可选：超时上限毫秒数（默认 30000，最大 120000）' },
+        },
+        required: ['command'],
+      },
+      requiredParams: ['command'],
+      sessionKinds: SHARED_FILE_SESSION_KINDS,
+      run: (input) => commandToolOp.执行命令({
+        bus,
+        approvalStore,
+        session: input.session,
+        args: input.args,
+        signal: input.signal,
+      }),
     },
   ];
 }

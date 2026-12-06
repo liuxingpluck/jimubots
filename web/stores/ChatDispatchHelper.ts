@@ -22,6 +22,8 @@ export interface DispatchMessageInput {
   readonly model?: string;
   /** 可选思考强度档位。 */
   readonly thinkingEffort?: types.ThinkingEffort;
+  /** 可选工具执行模式（approve 审核确认 / auto 自动放行）。 */
+  readonly executionMode?: 'auto' | 'approve';
   /** 用户输入的原始消息正文。 */
   readonly text: string;
   /** 可选分叉血缘父会话 20 位编号。 */
@@ -98,6 +100,7 @@ export async function dispatchConcurrentMessage(input: DispatchMessageInput): Pr
       botId: input.botId,
       model: input.model,
       thinkingEffort: input.thinkingEffort,
+      executionMode: input.executionMode,
       forkFromSessionId: forkOpt,
       text: cleanText,
     });
