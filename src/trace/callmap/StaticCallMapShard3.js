@@ -8,6 +8,11 @@
 /** 静态调用键 -> [loc] 或 [loc, 预计算定宽列] 元组数组 */
 /** @type {readonly (readonly [string, string] | readonly [string, string, string])[]} */
 export const STATIC_CALL_SHARD_3 = [
+  ["MOUNT_FB|model-runner", "plugins/Index.js:67"],
+  ["MOUNT_FB|resources", "Main.js:73"],
+  ["MOUNT_FB|scheduler", "plugins/Index.js:113"],
+  ["MOUNT_FB|session-store", "plugins/Index.js:58"],
+  ["MOUNT_FB|sessions", "Main.js:87"],
   ["MOUNT_FB|store", "plugins/Index.js:52"],
   ["MOUNT_FB|tools", "Main.js:80"],
   ["MOUNT_FB|workspaces", "plugins/Index.js:86"],

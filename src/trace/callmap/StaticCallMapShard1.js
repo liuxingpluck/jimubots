@@ -59,7 +59,7 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL_FB|ch_web_api|decision.upsertKnowledgeDoc", "plugins/ch_web_api/KnowledgeApiRoutes.js:135"],
   ["CALL_FB|ch_web_api|decision.upsertThinkingNode", "plugins/ch_web_api/ThinkingGraphRoutes.js:137"],
   ["CALL_FB|ch_web_api|feishu.reconnect", "plugins/ch_web_api/FeishuRoutes.js:67"],
-  ["CALL_FB|ch_web_api|feishu.sendText", "plugins/ch_web_api/RelayHelpers.js:238"],
+  ["CALL_FB|ch_web_api|feishu.sendText", "plugins/ch_web_api/FeishuRoutes.js:125"],
   ["CALL_FB|ch_web_api|feishu.status", "plugins/ch_web_api/FeishuRoutes.js:36"],
   ["CALL_FB|ch_web_api|resources.getRuntimeDir", "plugins/ch_web_api/DevRoutes.js:91"],
   ["CALL_FB|ch_web_api|resources.isPluginOnline", "plugins/ch_web_api/RouteUtils.js:93"],
@@ -370,6 +370,9 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL|ch_web_api|feishu.reconnect|触发指定或全部启用飞书应用重连", "plugins/ch_web_api/FeishuRoutes.js:67",
     "plugins/ch_web_api/FeishuRoutes.js:67      ch_web_api -> feishu.reconnect           | "
       + "说明： 触发指定或全部启用飞书应用重连   "],
+  ["CALL|ch_web_api|feishu.sendText|经 HTTP 控制接口主动向飞书聊天发送分片纯文本消息", "plugins/ch_web_api/FeishuRoutes.js:125",
+    "plugins/ch_web_api/FeishuRoutes.js:125     ch_web_api -> feishu.sendText            | "
+      + "说明： 经 HTTP 控制接口主动向飞书聊天发送分片纯文本消息"],
   ["CALL|ch_web_api|feishu.sendText|外置中继回复向飞书聊天发送文本消息", "plugins/ch_web_api/RelayHelpers.js:238",
     "plugins/ch_web_api/RelayHelpers.js:238     ch_web_api -> feishu.sendText            | "
       + "说明： 外置中继回复向飞书聊天发送文本消息"],
@@ -484,10 +487,4 @@ export const STATIC_CALL_SHARD_1 = [
   ["CALL|ch_web_api|sessionStore.getSessionDetail|读取单个会话详情及历史消息轨迹", "plugins/ch_web_api/SessionRoutes.js:101",
     "plugins/ch_web_api/SessionRoutes.js:101    ch_web_api -> sessionStore.getSessionDetail | "
       + "说明： 读取单个会话详情及历史消息轨迹   "],
-  [
-    "CALL|ch_web_api|sessionStore.getSessionDetail|读取会话持久化详情用于审计文档或历史动态渲染",
-    "plugins/ch_web_api/SessionRouteHelpers.js:570",
-    "plugins/ch_web_api/SessionRouteHelpers.js:570 ch_web_api -> sessionStore.getSessionDetail | "
-      + "说明： 读取会话持久化详情用于审计文档或历史动态渲染",
-  ],
 ];

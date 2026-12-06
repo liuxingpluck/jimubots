@@ -9,6 +9,12 @@
 /** @type {readonly (readonly [string, string] | readonly [string, string, string])[]} */
 export const STATIC_CALL_SHARD_2 = [
   [
+    "CALL|ch_web_api|sessionStore.getSessionDetail|读取会话持久化详情用于审计文档或历史动态渲染",
+    "plugins/ch_web_api/SessionRouteHelpers.js:570",
+    "plugins/ch_web_api/SessionRouteHelpers.js:570 ch_web_api -> sessionStore.getSessionDetail | "
+      + "说明： 读取会话持久化详情用于审计文档或历史动态渲染",
+  ],
+  [
     "CALL|ch_web_api|sessionStore.getSessionDetail|汇总 PATCH /api/sessions/:id 更新后的归档与标题快照",
     "plugins/ch_web_api/SessionRoutes.js:192",
     "plugins/ch_web_api/SessionRoutes.js:192    ch_web_api -> sessionStore.getSessionDetail | "
@@ -503,9 +509,4 @@ export const STATIC_CALL_SHARD_2 = [
   ["MOUNT_FB|ch_web_api", "plugins/Index.js:123"],
   ["MOUNT_FB|checklist", "plugins/Index.js:92"],
   ["MOUNT_FB|decision", "plugins/Index.js:98"],
-  ["MOUNT_FB|model-runner", "plugins/Index.js:67"],
-  ["MOUNT_FB|resources", "Main.js:73"],
-  ["MOUNT_FB|scheduler", "plugins/Index.js:113"],
-  ["MOUNT_FB|session-store", "plugins/Index.js:58"],
-  ["MOUNT_FB|sessions", "Main.js:87"],
 ];

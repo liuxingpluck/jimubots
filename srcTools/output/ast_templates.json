@@ -1,11 +1,11 @@
 {
-  "generatedAt": "2026-12-06T19:31:32.113Z",
+  "generatedAt": "2026-12-06T20:42:52.170Z",
   "summary": {
     "files": 123,
     "symbols": 847,
-    "busCalls": 293,
-    "staticKeys": 470,
-    "preformattedKeys": 279,
+    "busCalls": 294,
+    "staticKeys": 471,
+    "preformattedKeys": 280,
     "prefixKeys": 5,
     "shards": 3,
     "exactCollisions": 0
@@ -3500,15 +3500,15 @@
     },
     {
       "file": "plugins/ch_web_api/FeishuRoutes.js",
-      "totalLines": 81,
+      "totalLines": 139,
       "symbols": [
         {
           "name": "注册飞书控制路由",
           "kind": "function",
           "exported": true,
           "startLine": 19,
-          "endLine": 80,
-          "lineCount": 62,
+          "endLine": 138,
+          "lineCount": 120,
           "summary": "注册飞书只读状态查询与手动重连控制路由（GET /api/feishu/status 与 POST /api/feishu/reconnect）。"
         }
       ],
@@ -3540,6 +3540,20 @@
           "isTemplateReason": false,
           "exactKey": "CALL|ch_web_api|feishu.reconnect|触发指定或全部启用飞书应用重连",
           "fallbackKey": "CALL_FB|ch_web_api|feishu.reconnect"
+        },
+        {
+          "kind": "CALL",
+          "file": "plugins/ch_web_api/FeishuRoutes.js",
+          "startLine": 125,
+          "endLine": 131,
+          "enclosingFn": "result",
+          "from": "ch_web_api",
+          "target": "feishu.sendText",
+          "reason": "经 HTTP 控制接口主动向飞书聊天发送分片纯文本消息",
+          "reasonPrefix": "经 HTTP 控制接口主动向飞书聊天发送分片纯文本消息",
+          "isTemplateReason": false,
+          "exactKey": "CALL|ch_web_api|feishu.sendText|经 HTTP 控制接口主动向飞书聊天发送分片纯文本消息",
+          "fallbackKey": "CALL_FB|ch_web_api|feishu.sendText"
         }
       ]
     },
