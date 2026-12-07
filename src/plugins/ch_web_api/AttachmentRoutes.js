@@ -11,6 +11,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as tracer from '../../trace/Tracer.ts';
+import * as channelPathUtils from '../../utils/ChannelPathUtils.js';
 import * as pathGuard from '../../utils/PathGuard.js';
 import * as recordUtils from '../../utils/RecordUtils.js';
 import * as httpAuth from './HttpAuth.js';
@@ -247,94 +248,80 @@ async function 原子落盘附件(input) {
 }
 
 /**
- * 校验附件 ID 格式并解析其归属的 attachments 根目录、日期目录与元数据文件路径。
- * 建议英文：resolveAttachmentPaths
- * @param {{ readonly bus: import('../../Bus.ts').Bus, readonly rawId: string }} input 总线门面与附件 ID。
- * @returns {{
- *   readonly id: string,
- *   readonly dayDir: string,
- *   readonly metaPath: string,
- *   readonly attachmentsRoot: string,
- * }} 校验并解析后的安全磁盘路径集合。
+ * 校验附件 ID 格式并解析其在 channels/ch_bot_<bot>_master/YYYY-MM-DD/attachments/ 的安全边界路径。
+ * @param {{ readonly bus: import('../../Bus.ts').Bus, readonly rawId: string, readonly botId?: string }} input
  */
 function 校验附件路径边界(input) {
   const match = ATTACHMENT_ID_RE.exec(input.rawId);
   if (match === null) {
     throw routeUtils.createRouteError({ statusCode: 400, message: '非法的附件编号' });
   }
-
-  const datePart = match[1];                                                   // 从附件 ID 抽取的 8 位日期目录名
+  const dp = match[1];
+  const dayFolder = `${dp.slice(0, 4)}-${dp.slice(4, 6)}-${dp.slice(6, 8)}`;
+  const safeBot = channelPathUtils.sanitizeChannelSegment(input.botId || 'default') || 'default';
   const attachmentsRoot = input.bus.CallFn({
     from: 'ch_web_api',
     plugin: 'resources',
     fn: 'getRuntimeDir',
-    args: ['attachments'],
-    reason: '定位托管附件存储根目录',
+    args: ['channels'],
+    reason: '定位 channels 统一附件托管根目录',
   });
-  const dayDir = path.resolve(attachmentsRoot, datePart);
+  const dayDir = path.resolve(attachmentsRoot, `ch_bot_${safeBot}_master`, dayFolder, 'attachments');
   const metaPath = path.resolve(dayDir, `${input.rawId}.meta.json`);
   if (!pathGuard.严格位于目录内({ rootPath: attachmentsRoot, targetPath: metaPath, allowRoot: false })) {
     throw routeUtils.createRouteError({ statusCode: 400, message: '非法的附件编号' });
   }
-
-  return { id: input.rawId, dayDir, metaPath, attachmentsRoot };
+  return { id: input.rawId, dayFolder, dayDir, metaPath, attachmentsRoot };
 }
 
 /**
- * 在磁盘查找并加载指定附件的元数据 JSON 与实体文件路径（确保真实路径严格位于 attachments 根目录内）。
- * 建议英文：findStoredAttachment
- * @param {{
- *   readonly id: string,
- *   readonly dayDir: string,
- *   readonly metaPath: string,
- *   readonly attachmentsRoot: string,
- * }} input 已校验的附件 ID 与磁盘目录集合。
- * @returns {Promise<{
- *   readonly fileName: string,
- *   readonly mimeType: string,
- *   readonly entityPath: string,
- * } | undefined>} 安全实体路径与展示元信息，缺失时返回 undefined。
+ * 在 channels/ch_bot_*\/<YYYY-MM-DD>/attachments/ 中查找并加载附件元数据与安全实体路径。
+ * @param {{ readonly id: string, readonly dayFolder: string, readonly dayDir: string, readonly metaPath: string, readonly attachmentsRoot: string }} input
  */
 async function 查找落盘附件(input) {
-  /** 解析后的元数据原始文本 @type {string} */
-  let rawMetaText;
+  let activeDayDir = input.dayDir;
+  let rawMetaText = '';
   try {
     rawMetaText = await fs.readFile(input.metaPath, 'utf8');
   } catch {
-    return undefined;
-  }
-
-  const metaObj = recordUtils.toPlainObject(JSON.parse(rawMetaText));          // 解析后的附件元数据对象
-  let fileName = recordUtils.readStringField({ record: metaObj, keys: ['fileName'] });
-  if (fileName.length === 0) {
-    fileName = 'attachment.bin';
-  }
-  let mimeType = recordUtils.readStringField({ record: metaObj, keys: ['mimeType'] });
-  if (mimeType.length === 0) {
-    mimeType = 'application/octet-stream';
-  }
-
-  //==========================================================
-  //  1. 优先按文件名推导扩展名直接定位实体文件，缺失时扫描当日目录兜底
-  //==========================================================
-  const preferredPath = path.resolve(input.dayDir, `${input.id}${解析存储扩展名(fileName)}`);
-  let entityPath = '';                                                         // 命中的实体文件绝对路径
-  try {
-    if ((await fs.stat(preferredPath)).isFile()) {
-      entityPath = preferredPath;
+    try {
+      const chEntries = await fs.readdir(input.attachmentsRoot, { withFileTypes: true });
+      for (const ch of chEntries) {
+        if (!ch.isDirectory() || (!ch.name.startsWith('ch_bot_') && !ch.name.startsWith('ws_'))) continue;
+        const candDayDir = path.resolve(input.attachmentsRoot, ch.name, input.dayFolder, 'attachments');
+        const candMeta = path.resolve(candDayDir, `${input.id}.meta.json`);
+        try {
+          rawMetaText = await fs.readFile(candMeta, 'utf8');
+          activeDayDir = candDayDir;
+          break;
+        } catch {
+          // 继续检查下一个渠道目录
+        }
+      }
+    } catch {
+      return undefined;
     }
-  } catch {
-    // 预期扩展名路径缺失时继续扫描同日目录以兼容其它扩展名落盘。
+    if (rawMetaText.length === 0) return undefined;
   }
 
+  const metaObj = recordUtils.toPlainObject(JSON.parse(rawMetaText));
+  const fileName = recordUtils.readStringField({ record: metaObj, keys: ['fileName'] }) || 'attachment.bin';
+  const mimeType = recordUtils.readStringField({ record: metaObj, keys: ['mimeType'] }) || 'application/octet-stream';
+  const preferredPath = path.resolve(activeDayDir, `${input.id}${解析存储扩展名(fileName)}`);
+  let entityPath = '';
+  try {
+    if ((await fs.stat(preferredPath)).isFile()) entityPath = preferredPath;
+  } catch {
+    // 扫描当日附件目录兜底
+  }
   if (entityPath.length === 0) {
     try {
-      const entries = await fs.readdir(input.dayDir, { withFileTypes: true });
+      const entries = await fs.readdir(activeDayDir, { withFileTypes: true });
       const metaBaseName = `${input.id}.meta.json`;
       const prefix = `${input.id}.`;
       for (const entry of entries) {
         if (entry.isFile() && entry.name.startsWith(prefix) && entry.name !== metaBaseName) {
-          entityPath = path.resolve(input.dayDir, entry.name);
+          entityPath = path.resolve(activeDayDir, entry.name);
           break;
         }
       }
@@ -344,16 +331,13 @@ async function 查找落盘附件(input) {
   }
   if (entityPath.length === 0) return undefined;
 
-  //==========================================================
-  //  2. 使用 realpath 复核实体文件绝未通过符号链接逃逸出托管根目录
-  //==========================================================
   try {
     const realRoot = await fs.realpath(input.attachmentsRoot);
     const realEntity = await fs.realpath(entityPath);
     if (!pathGuard.严格位于目录内({ rootPath: realRoot, targetPath: realEntity, allowRoot: false })) {
       return undefined;
     }
-    return { fileName, mimeType, entityPath: realEntity };
+    return { fileName, mimeType, entityPath: realEntity, metaPath: path.resolve(activeDayDir, `${input.id}.meta.json`) };
   } catch {
     return undefined;
   }
@@ -477,10 +461,11 @@ export function 注册附件托管路由(deps) {
         buffer: parsedPayload.buffer,
       });
 
+      const rawBotId = routeUtils.readOptionalBodyString({ body, keys: ['botId'], label: 'botId' });
       const createdAt = Date.now();                                            // 上传成功毫秒时间戳
       const dateStr = tracer.FormatDateStamp({ date: new Date(createdAt) });
       const id = `att_${dateStr}_${crypto.randomBytes(6).toString('hex')}`;    // 严格防穿越附件唯一编号
-      const paths = 校验附件路径边界({ bus, rawId: id });
+      const paths = 校验附件路径边界({ bus, rawId: id, botId: rawBotId });
       const entityPath = path.resolve(paths.dayDir, `${id}${storageExt}`);
       if (!pathGuard.严格位于目录内({ rootPath: paths.attachmentsRoot, targetPath: entityPath, allowRoot: false })) {
         throw routeUtils.createRouteError({ statusCode: 400, message: '非法的附件存储路径' });
@@ -560,17 +545,23 @@ export function 注册附件托管路由(deps) {
       httpAuth.assertSessionRequestAuthorized({ bus, req });
       const rawId = recordUtils.readStringField({ record: recordUtils.toPlainObject(req.params), keys: ['id'] });
       const paths = 校验附件路径边界({ bus, rawId });
+      const found = await 查找落盘附件(paths);
+      if (found === undefined) {
+        await reply.code(404).send({ ok: false, error: 'attachment_not_found' });
+        return;
+      }
+      const targetDayDir = path.dirname(found.metaPath);
 
       /** 待物理清理的同名附件前缀文件列表 @type {string[]} */
       const targetsToDelete = [];
       try {
-        const entries = await fs.readdir(paths.dayDir, { withFileTypes: true });
+        const entries = await fs.readdir(targetDayDir, { withFileTypes: true });
         const prefix = `${paths.id}.`;
         for (const entry of entries) {
           if (!entry.isFile() || !entry.name.startsWith(prefix)) {
             continue;
           }
-          const fullFile = path.resolve(paths.dayDir, entry.name);
+          const fullFile = path.resolve(targetDayDir, entry.name);
           if (pathGuard.严格位于目录内({ rootPath: paths.attachmentsRoot, targetPath: fullFile, allowRoot: false })) {
             targetsToDelete.push(fullFile);
           }

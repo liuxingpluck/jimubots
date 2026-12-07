@@ -35,30 +35,30 @@ export async function 检查聊天归档(input) {
   const errors = input.errors;
   const probe = await botsProbes.创建探针应用({ prefix: 'jimu-chat-archive-', withWeb: true });
   try {
-    const botsRoot = path.join(probe.tempDir, 'bots');
+    const channelsRoot = path.join(probe.tempDir, 'channels');
     const webSession = botsProbes.创建会话({ app: probe.app, botId: 'demo-bot', channel: 'http' });
     const total = 30;
     for (let index = 0; index < total; index += 1) {
       webSession.send(`归档并发第${String(index)}条`);
     }
     const cliSession = botsProbes.创建会话({ app: probe.app, botId: 'cli-only-bot', channel: 'cli' });
-    cliSession.send('CLI 消息统一归档到 Bot 目录');
+    cliSession.send('CLI 消息统一归档到 channels 目录');
     const evilSession = botsProbes.创建会话({ app: probe.app, botId: '../evil', channel: 'http' });
     evilSession.send('恶意路径不应落盘');
 
     const nowMs = Date.now();
     const archiveFile = botChatArchive.resolveArchivePath({
-      rootDir: botsRoot,
+      rootDir: channelsRoot,
       botId: 'demo-bot',
       timestamp: nowMs,
     });
     const cliArchiveFile = botChatArchive.resolveArchivePath({
-      rootDir: botsRoot,
+      rootDir: channelsRoot,
       botId: 'cli-only-bot',
       timestamp: nowMs,
     });
-    if (!/[\\/]bots[\\/]demo-bot[\\/]chats[\\/]\d{4}-\d{2}-\d{2}\.md$/u.test(archiveFile)) {
-      errors.push(`[归档路径违例] 应为 bots/demo-bot/chats/YYYY-MM-DD.md，实际：${archiveFile}`);
+    if (!/[\\/]channels[\\/]ch_bot_demo-bot_master[\\/]\d{4}-\d{2}-\d{2}[\\/]chat\.md$/u.test(archiveFile)) {
+      errors.push(`[归档路径违例] 应为 channels/ch_bot_demo-bot_master/YYYY-MM-DD/chat.md，实际：${archiveFile}`);
     }
     const allWritten = await botsProbes.等待条件({
       timeoutMs: 3000,
@@ -70,8 +70,8 @@ export async function 检查聊天归档(input) {
     }
     if (fs.existsSync(archiveFile)) {
       const text = fs.readFileSync(archiveFile, 'utf8');
-      if (!text.startsWith('# demo-bot · ')) {
-        errors.push('[归档格式违例] 首行应为「# <botId> · YYYY-MM-DD 聊天记录」');
+      if (!text.startsWith('# ch_bot_demo-bot_master · ')) {
+        errors.push('[归档格式违例] 首行应为「# ch_bot_demo-bot_master · YYYY-MM-DD 聊天记录」');
       }
       let lastPos = -1;
       for (let index = 0; index < total; index += 1) {
@@ -86,11 +86,11 @@ export async function 检查聊天归档(input) {
     if (fs.existsSync(path.join(probe.tempDir, 'channels', 'web'))) {
       errors.push('[冗余目录残留] 不应再生成旧 channels/web/ 归档目录');
     }
-    if (fs.existsSync(path.join(probe.tempDir, 'evil')) || fs.existsSync(path.join(botsRoot, 'evil'))) {
-      errors.push('[路径穿越] 恶意 botId ../evil 逃出了 bots/ 根目录');
+    if (fs.existsSync(path.join(probe.tempDir, 'evil')) || fs.existsSync(path.join(channelsRoot, 'evil'))) {
+      errors.push('[路径穿越] 恶意 botId ../evil 逃出了 channels/ 根目录');
     }
     for (const botId of ['..', '../evil', 'a/b', 'a\\b', 'C:', 'x\u0000y', '']) {
-      if (botChatArchive.resolveArchivePath({ rootDir: botsRoot, botId, timestamp: nowMs }).length > 0) {
+      if (botChatArchive.resolveArchivePath({ rootDir: channelsRoot, botId, timestamp: nowMs }).length > 0) {
         errors.push(`[路径穿越] 恶意 botId ${JSON.stringify(botId)} 未被拒绝`);
       }
     }

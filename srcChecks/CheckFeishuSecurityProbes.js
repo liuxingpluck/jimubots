@@ -220,10 +220,7 @@ async function 检查流式落盘与跨群引用(input) {
       client: fakeClient, bus: probe.app.bus, botId: 'demo-bot', parsed: parsedMedia, secrets: [SECRET_VAL],
     });
     const mediaRel = String(recordUtils.toPlainObject(okRes.attachments[0]).relPath);
-    const botsDir = probe.app.bus.CallFn({
-      from: 'check', plugin: 'resources', fn: 'getRuntimeDir', args: ['bots'], reason: '定位媒体目录',
-    });
-    const savedFile = path.join(botsDir, 'demo-bot', mediaRel);
+    const savedFile = path.join(probe.tempDir, mediaRel);
     if (!fs.existsSync(savedFile) || !fs.readFileSync(savedFile).equals(pngBytes)) {
       errors.push('[流式落盘文件内容不匹配]');
     }

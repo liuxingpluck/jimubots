@@ -10,6 +10,7 @@ import * as recordUtils from '../../utils/RecordUtils.js';
 import * as tracer from '../../trace/Tracer.ts';
 import * as clientRuntime from './ClientRuntime.js';
 import * as feishuConfig from './Config.js';
+import * as channelPathUtils from '../../utils/ChannelPathUtils.js';
 import * as dedupeStore from './DedupeStore.js';
 import * as feishuMedia from './Media.js';
 import * as messageParser from './MessageParser.js';
@@ -308,6 +309,18 @@ export class ChFeishu extends cordis.Service {
       //==========================================================
       //  3. 流式下载附件媒体并拼装最终入站对话正文
       //==========================================================
+      const liveAppCfg = this.bus.ReadVal({
+        from: 'ch_feishu',
+        plugin: 'resources',
+        key: 'config',
+        reason: '解析飞书入站发送者人头归档标签（master / friend）',
+      });
+      const personTag = channelPathUtils.resolvePersonTag({
+        config: liveAppCfg,
+        sender: parsed.senderOpenId,
+        chatId: parsed.chatId,
+        isOwner: parsed.isOwner,
+      });
       const resolved = await feishuMedia.resolveInboundContent({
         client: entry.client,
         bus: this.bus,
@@ -315,6 +328,7 @@ export class ChFeishu extends cordis.Service {
         parsed,
         botOpenId: entry.botOpenId,
         botName,
+        personTag,
         secrets,
       });
       if (resolved.text.length === 0) return;
@@ -335,6 +349,7 @@ export class ChFeishu extends cordis.Service {
         parentId: parsed.parentId,
         senderOpenId: parsed.senderOpenId,
         isOwner: parsed.isOwner,
+        personTag,
         attachments: resolved.attachments,
       };
       const sourceLocation = tracer.ResolveEntryLocation('FEISHU im.message.receive_v1');

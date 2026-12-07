@@ -78,10 +78,10 @@ async function 检查同步创建与安全文件清单(input) {
   assertNoHostPathLeak({ label: 'GET /api/workspaces', text: listRes.body, tempDir, errors });
 
   const wsRoot = app.bus.CallFn({
-    from: 'check', plugin: 'resources', fn: 'getRuntimeDir', args: ['workspaces'], reason: '自检：确认目录落盘',
+    from: 'check', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'], reason: '自检：确认目录落盘',
   });
-  if (!fs.existsSync(path.join(wsRoot, 'proj-alpha')) || !fs.existsSync(path.join(wsRoot, 'default'))) {
-    errors.push('[工作区目录缺失] 启动后未在 <dataDir>/workspaces 创建 default 与 proj-alpha 目录');
+  if (!fs.existsSync(path.join(wsRoot, 'ws_proj-alpha')) || !fs.existsSync(path.join(wsRoot, 'ws_default'))) {
+    errors.push('[工作区目录缺失] 启动后未在 <dataDir>/channels 创建 ws_default 与 ws_proj-alpha 目录');
   }
 
   for (const evilId of ['../escape', 'a/b', 'a\\b', 'CON', '.git', 'bad ws', '']) {
@@ -103,7 +103,7 @@ async function 检查同步创建与安全文件清单(input) {
   const dupRes = await fastify.inject({ method: 'POST', url: '/api/workspaces', payload: { id: 'team-lab' } });
   if (dupRes.statusCode !== 409) errors.push(`[重复创建未拦] 预期 409，实际=${String(dupRes.statusCode)}`);
 
-  const alphaDir = path.join(wsRoot, 'proj-alpha');
+  const alphaDir = path.join(wsRoot, 'ws_proj-alpha');
   fs.mkdirSync(path.join(alphaDir, 'src'), { recursive: true });
   fs.mkdirSync(path.join(alphaDir, '.git'), { recursive: true });
   fs.mkdirSync(path.join(alphaDir, '.ssh'), { recursive: true });
@@ -297,7 +297,7 @@ async function 检查AI工作区工具(input) {
   //  2. 通过 tools.execute 实测建区（显式 ID / 自动生成 ID / 非法拦截）与落盘
   //==========================================================
   const wsRoot = app.bus.CallFn({
-    from: 'check', plugin: 'resources', fn: 'getRuntimeDir', args: ['workspaces'], reason: '自检：定位工作区磁盘根目录',
+    from: 'check', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'], reason: '自检：定位 channels 统一根目录',
   });
   const frontSess = botsProbes.创建会话({ app, botId: 'demo-bot', channel: 'cli' });
   const workSess = app.bus.CallFn({
@@ -329,7 +329,7 @@ async function 检查AI工作区工具(input) {
     const explicitOk = !createExplicit.isError && explicitJson.ok === true
       && explicitWs.id === 'ai-lab' && explicitWs.name === 'AI实验区'
       && explicitWs.rootRelPath === 'ai-lab' && explicitWs.description === 'AI自建工作区验证';
-    if (!explicitOk || !fs.existsSync(path.join(wsRoot, 'ai-lab'))) {
+    if (!explicitOk || !fs.existsSync(path.join(wsRoot, 'ws_ai-lab'))) {
       errors.push(`[create_workspace 显式建区失败] text=${createExplicit.text}`);
     }
 
@@ -345,7 +345,7 @@ async function 检查AI工作区工具(input) {
     assertNoHostPathLeak({ label: 'tool create_workspace(auto)', text: createAuto.text, tempDir, errors });
     const autoJson = recordUtils.toPlainObject(JSON.parse(createAuto.text));
     const autoWs = recordUtils.toPlainObject(autoJson.workspace);
-    if (createAuto.isError || autoWs.id !== 'auto-work-lab' || !fs.existsSync(path.join(wsRoot, 'auto-work-lab'))) {
+    if (createAuto.isError || autoWs.id !== 'auto-work-lab' || !fs.existsSync(path.join(wsRoot, 'ws_auto-work-lab'))) {
       errors.push(`[create_workspace 自动生成ID失败] text=${createAuto.text}`);
     }
 
@@ -362,7 +362,7 @@ async function 检查AI工作区工具(input) {
     const cnJson = recordUtils.toPlainObject(JSON.parse(createCn.text));
     const cnWs = recordUtils.toPlainObject(cnJson.workspace);
     const cnId = recordUtils.readStringField({ record: cnWs, keys: ['id'] });
-    if (createCn.isError || !cnId.startsWith('ws-') || !fs.existsSync(path.join(wsRoot, cnId))) {
+    if (createCn.isError || !cnId.startsWith('ws-') || !fs.existsSync(path.join(wsRoot, `ws_${cnId}`))) {
       errors.push(`[create_workspace 中文自动ID失败] text=${createCn.text}`);
     }
 

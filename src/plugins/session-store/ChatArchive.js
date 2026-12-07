@@ -1,25 +1,27 @@
 // @ts-check
 /**
- * 积木 AI 机器人按天可读聊天记录归档（归属 session-store 插件目录）：
- * 与渠道解耦，随 bot_messages 持久化按本地自然日串行追加写入 <dataDir>/bots/<botId>/chats/YYYY-MM-DD.md。
+ * 积木 AI 全渠道统一按天可读聊天记录归档（归属 session-store 插件目录）：
+ * 全部聊天记录平铺归档至 <dataDir>/channels/<平铺目录>/YYYY-MM-DD/chat.md（定时与工作区按单场会话命名），
+ * 与同日 attachments/ 平行存放，彻底取代旧版分散的 bots/<botId>/chats/ 目录。
  */
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import * as tracer from '../../trace/Tracer.ts';
+import * as channelPathUtils from '../../utils/ChannelPathUtils.js';
 import * as recordUtils from '../../utils/RecordUtils.js';
+
+export const resolvePersonTag = channelPathUtils.resolvePersonTag;
+export const resolveChannelDirName = channelPathUtils.resolveChannelDirName;
 
 /** 单条工具结果写入归档的最大字符数。 */
 const MAX_TOOL_TEXT_CHARS = 2000;
-
-/** 机器人 ID 白名单：只允许 Unicode 字母、数字、下划线与连字符，长度 1~64（拒绝点/斜杠/冒号/空字符）。 */
-const SAFE_BOT_ID_RE = /^[\p{L}\p{N}_-]{1,64}$/u;
 
 /** 消息角色对应的中文标题。 */
 const ROLE_TITLES = { user: '用户', assistant: '助手', toolResult: '工具结果' };
 
 /**
- * 格式化本地日期。
+ * 格式化本地日期（YYYY-MM-DD）。
  * @param {{ readonly date: Date }} input 时间对象。
  * @returns {string} 本地 YYYY-MM-DD 日期字符串。
  */
@@ -27,30 +29,53 @@ function formatLocalDate(input) {
   return tracer.FormatDateStamp({ date: input.date, separator: '-' });
 }
 
+const sanitizeChannelSegment = channelPathUtils.sanitizeChannelSegment;
+
 /**
- * 解析归档路径：白名单校验 botId，再用 path.resolve 前缀二次确认未逃出 bots 根目录。
+ * 解析统一归档文件路径：平铺落在 <channelsRoot>/<dirName>/YYYY-MM-DD/<fileName>.md，严格拦截路径穿越。
  * 调用方：由本文件 BotChatArchive.archiveMessage 及 CheckP0Probes.js 调用。
- * @param {{ readonly rootDir: string, readonly botId: string, readonly timestamp: number }} input 根目录、机器人与时间。
- * @returns {string} 归档文件绝对路径（<rootDir>/<botId>/chats/YYYY-MM-DD.md）；botId 非法或越界时返回空串。
+ * @param {{
+ *   readonly rootDir: string,
+ *   readonly botId: string,
+ *   readonly timestamp: number,
+ *   readonly channel?: string,
+ *   readonly personTag?: string,
+ *   readonly workspaceId?: string,
+ *   readonly sessionId?: string,
+ *   readonly silent?: boolean,
+ * }} input 根目录、机器人、时间与可选渠道/人头信息。
+ * @returns {string} 归档文件绝对路径；非法或越界时返回空串。
  */
 export function resolveArchivePath(input) {
-  if (!SAFE_BOT_ID_RE.test(input.botId)) return '';
+  const dirName = resolveChannelDirName(input);
+  if (dirName.length === 0) return '';
 
   const rootDir = path.resolve(input.rootDir);
   const dayText = formatLocalDate({ date: new Date(input.timestamp) });
-  const filePath = path.resolve(rootDir, input.botId, 'chats', `${dayText}.md`);
-  if (!filePath.startsWith(`${rootDir}${path.sep}`)) return '';
+  const ch = typeof input.channel === 'string' ? input.channel.trim().toLowerCase() : 'web';
+  const safeSid = typeof input.sessionId === 'string' && recordUtils.SAFE_SESSION_ID_RE.test(input.sessionId)
+    ? input.sessionId
+    : '';
+  let fileName = 'chat.md';
+  if ((input.silent === true || ch === 'scheduler') && safeSid.length > 0) {
+    fileName = `sc_${safeSid}.md`;
+  } else if (ch === 'workspace' && safeSid.length > 0) {
+    const safeBot = sanitizeChannelSegment(input.botId) || 'bot';
+    fileName = `bot_${safeBot}_${safeSid}.md`;
+  }
 
+  const filePath = path.resolve(rootDir, dirName, dayText, fileName);
+  if (!filePath.startsWith(`${rootDir}${path.sep}`)) return '';
   return filePath;
 }
 
 /**
- * 构造指向人类可读会话详细审计 Markdown 的安全相对链接（防恶意 botId / sessionId 逃逸）。
+ * 构造指向人类可读会话详细审计 Markdown 的安全相对链接（深度同为 3 层：channels/<dir>/<day>/file.md）。
  * @param {{ readonly botId?: string, readonly sessionId: string, readonly timestamp: number }} input 参数。
  * @returns {string} 相对归档文件的 `.md` 路径，不安全或缺失时返回空串。
  */
 function buildReadableDocLink(input) {
-  if (typeof input.botId !== 'string' || !SAFE_BOT_ID_RE.test(input.botId)) return '';
+  if (typeof input.botId !== 'string' || sanitizeChannelSegment(input.botId).length === 0) return '';
   if (!recordUtils.SAFE_SESSION_ID_RE.test(input.sessionId)) return '';
 
   let dayText = formatLocalDate({ date: new Date(input.timestamp) });
@@ -75,16 +100,11 @@ function buildReadableDocLink(input) {
 export function formatArchiveBlock(input) {
   const message = input.message;
   const clock = tracer.FormatClockMs(new Date(message.timestamp)).slice(0, 8);
-  /**
-   * 排版中的 Markdown 段落行列表。
-   * @type {string[]}
-   */
+  /** @type {string[]} */
   const lines = [];
   if (message.role === 'toolResult') {
-    let callId = '';
-    if (message.toolCallId !== undefined) callId = message.toolCallId;
-    let resultLabel = '成功';
-    if (message.isError === true) resultLabel = '失败';
+    const callId = message.toolCallId !== undefined ? message.toolCallId : '';
+    const resultLabel = message.isError === true ? '失败' : '成功';
     lines.push(`### ${clock} · 工具结果 · ${callId} · ${resultLabel}`, '');
     lines.push('````text', message.text.slice(0, MAX_TOOL_TEXT_CHARS), '````', '');
     return lines.join('\n');
@@ -111,61 +131,37 @@ export function formatArchiveBlock(input) {
 }
 
 /**
- * 机器人聊天按天归档器：按目标文件维护 Promise 串行链，统一服务全部渠道。
+ * 全渠道按天聊天归档器：按目标文件维护 Promise 串行链，统一落盘至 <dataDir>/channels/。
  * 调用方：由 src/plugins/session-store/Index.js 的 SessionStore.constructor 实例化及 CheckP0Probes.js 测试。
  */
 export class BotChatArchive {
   /**
-   * 构造机器人按天归档器。
-   * 调用方：由 src/plugins/session-store/Index.js 与离线归档探针调用。
-   * @param {{ readonly rootDir: string }} deps 机器人归档根目录（<dataDir>/bots）。
+   * 构造统一聊天按天归档器。
+   * @param {{ readonly rootDir: string }} deps 渠道归档根目录（<dataDir>/channels）。
    */
   constructor(deps) {
-    /**
-     * 机器人按天聊天归档根目录绝对路径（`<dataDir>/bots`）。
-     * @private
-     * @readonly
-     * @type {string}
-     */
     this.rootDir = deps.rootDir;
-    /**
-     * 按目标归档文件路径维护的串行写入 Promise 链尾映射表。
-     * @private
-     * @readonly
-     * @type {Map<string, Promise<void>>}
-     */
+    /** @type {Map<string, Promise<void>>} */
     this.writeTails = new Map();
-    /**
-     * 已确保存在并创建完成的归档子目录路径缓存集合。
-     * @private
-     * @readonly
-     * @type {Set<string>}
-     */
+    /** @type {Set<string>} */
     this.ensuredDirs = new Set();
-    /**
-     * 已初始化并写过首行标题的每日归档文件路径缓存集合。
-     * @private
-     * @readonly
-     * @type {Set<string>}
-     */
+    /** @type {Set<string>} */
     this.ensuredFiles = new Set();
-    /**
-     * 归档器是否已关闭标记（置 true 后拒收后续追加消息）。
-     * @private
-     * @type {boolean}
-     */
     this.closed = false;
   }
 
   /**
-   * 归档一条消息：校验 botId 安全性并加入目标天文件串行追加链。
-   * 调用方：由 src/plugins/session-store/WriteHelper.js（writeSessionAndMessage / writeBotStreamMessage）调用。
+   * 归档一条消息：按渠道与人头解析平铺路径并加入串行追加链。
+   * 调用方：由 src/plugins/session-store/WriteHelper.js 调用。
    * @param {{
    *   readonly botId: string,
    *   readonly sessionId: string,
    *   readonly channel: string,
    *   readonly message: import('../../types/Types.ts').SessionMessage,
-   * }} input 机器人编号、会话编号、渠道与消息。
+   *   readonly personTag?: string,
+   *   readonly workspaceId?: string,
+   *   readonly silent?: boolean,
+   * }} input 归档入参。
    */
   archiveMessage(input) {
     if (this.closed) return;
@@ -174,9 +170,14 @@ export class BotChatArchive {
       rootDir: this.rootDir,
       botId: input.botId,
       timestamp: input.message.timestamp,
+      channel: input.channel,
+      personTag: input.personTag,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      silent: input.silent,
     });
     if (filePath.length === 0) {
-      console.error(`[session-store] 拒绝归档：机器人 ID 不安全 ${JSON.stringify(input.botId)}`);
+      console.error(`[session-store] 拒绝归档：目录标识不安全 ${JSON.stringify(input.botId)}`);
       return;
     }
 
@@ -186,34 +187,26 @@ export class BotChatArchive {
       channel: input.channel,
       message: input.message,
     });
-    this.appendInOrder({ filePath, botId: input.botId, text });
+    const label = resolveChannelDirName(input) || input.botId;
+    this.appendInOrder({ filePath, label, text });
   }
 
-  /**
-   * 等待当前全部在途写盘任务完成（供读取前对齐）。
-   * 调用方：由本类 close 及 CheckP0Probes.js 归档探针调用。
-   * @returns {Promise<void>} 全部写入完成承诺。
-   */
+  /** 等待当前全部在途写盘任务完成。 */
   async flush() {
     while (this.writeTails.size > 0) {
       await Promise.allSettled([...this.writeTails.values()]);
     }
   }
 
-  /**
-   * 关闭归档器：拒收新消息并等待在途写盘结束。
-   * 调用方：由 src/plugins/session-store/Index.js 的 ctx.effect 停机卸载回调调用。
-   * @returns {Promise<void>} 全部写完承诺。
-   */
+  /** 关闭归档器并等待在途写盘结束。 */
   async close() {
     this.closed = true;
     await this.flush();
   }
 
   /**
-   * 串行追加：同文件严格顺序写入，写完释放链尾。
    * @private
-   * @param {{ readonly filePath: string, readonly botId: string, readonly text: string }} input 目标文件、机器人与段落。
+   * @param {{ readonly filePath: string, readonly label: string, readonly text: string }} input
    */
   appendInOrder(input) {
     let prev = this.writeTails.get(input.filePath);
@@ -231,10 +224,8 @@ export class BotChatArchive {
   }
 
   /**
-   * 追加到文件：缓存已建目录与标题状态，新文件先写标题行。
    * @private
-   * @param {{ readonly filePath: string, readonly botId: string, readonly text: string }} input 目标文件、机器人与段落。
-   * @returns {Promise<void>} 写盘完成承诺。
+   * @param {{ readonly filePath: string, readonly label: string, readonly text: string }} input
    */
   async appendToFile(input) {
     const dirPath = path.dirname(input.filePath);
@@ -242,12 +233,11 @@ export class BotChatArchive {
       await fsp.mkdir(dirPath, { recursive: true });
       this.ensuredDirs.add(dirPath);
     }
-
     let header = '';
     if (!this.ensuredFiles.has(input.filePath)) {
       if (!fs.existsSync(input.filePath)) {
-        const dayText = path.basename(input.filePath, '.md');
-        header = `# ${input.botId} · ${dayText} 聊天记录\n\n`;
+        const dayText = path.basename(dirPath);
+        header = `# ${input.label} · ${dayText} 聊天记录\n\n`;
       }
       this.ensuredFiles.add(input.filePath);
     }

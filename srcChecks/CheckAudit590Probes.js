@@ -20,11 +20,11 @@ async function 检查访客工作区与敏感写拦截(input) {
   const probe = await botsProbes.创建探针应用({ prefix: 'jimu-audit-ws-', withWeb: false });
   const sig = new AbortController().signal;
   try {
-    const workspacesRoot = probe.app.bus.CallFn({
-      from: 'check', plugin: 'resources', fn: 'getRuntimeDir', args: ['workspaces'],
-      reason: '自检：解析工作区根目录并写入测试文件',
+    const channelsRoot = probe.app.bus.CallFn({
+      from: 'check', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'],
+      reason: '自检：解析 channels 根目录并写入测试文件',
     });
-    const wsDir = path.join(workspacesRoot, 'default');
+    const wsDir = path.join(channelsRoot, 'ws_default');
     fs.mkdirSync(wsDir, { recursive: true });
     fs.writeFileSync(path.join(wsDir, 'owner-secret.txt'), 'secret-line', 'utf8');
 

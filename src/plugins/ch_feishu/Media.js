@@ -127,6 +127,7 @@ export async function fetchQuotedParentSummary(input) {
  *   readonly parsed: import('./MessageParser.js').ParsedFeishuInbound,
  *   readonly botOpenId?: string,
  *   readonly botName?: string,
+ *   readonly personTag?: string,
  *   readonly secrets?: readonly string[],
  * }} input 飞书客户端、总线、机器人与入站消息解析快照。
  * @returns {Promise<{ readonly text: string, readonly attachments: Array<Record<string, unknown>> }>} 正文与附件清单。
@@ -151,15 +152,17 @@ export async function resolveInboundContent(input) {
    */
   const mediaNotes = [];
   const safeBotId = sanitizeSegment({ rawText: input.botId, fallback: 'default', maxLen: 64 });
-  const dateStr = tracer.FormatDateStamp();                                    // 当天日期目录名
+  const safePerson = sanitizeSegment({ rawText: input.personTag || (input.parsed.isOwner ? 'master' : 'friend_guest'), fallback: 'master', maxLen: 64 });
+  const dayDirStr = tracer.FormatDateStamp({ separator: '-' });                // 当天自然日目录名 YYYY-MM-DD
+  const channelDirName = `ch_feishu_${safeBotId}_${safePerson}`;
 
   //==========================================================
-  //  2. 下载附件到相对日期目录
+  //  2. 下载附件到 channels/ch_feishu_<名>_<人头>/YYYY-MM-DD/attachments/
   //==========================================================
   if (input.parsed.mediaRefs.length > 0 && input.client !== undefined) {
     const mediaDir = input.bus.CallFn({
       from: 'ch_feishu', plugin: 'resources', fn: 'getRuntimeDir',
-      args: [`bots/${safeBotId}/media/${dateStr}`], reason: '确保飞书入站媒体落盘目录存在',
+      args: [`channels/${channelDirName}/${dayDirStr}/attachments`], reason: '确保飞书入站媒体落盘目录存在',
     });
     const msgPrefix = sanitizeSegment({ rawText: input.parsed.messageId, fallback: 'msg', maxLen: 48 });
     for (let idx = 0; idx < input.parsed.mediaRefs.length; idx += 1) {
@@ -175,7 +178,7 @@ export async function resolveInboundContent(input) {
         const safeName = sanitizeSegment({ rawText: ref.fileName || fallbackName, fallback: fallbackName, maxLen: 96 });
         const diskName = `${msgPrefix}_${safeName}`;
         fs.renameSync(tempPath, path.resolve(mediaDir, diskName));
-        const relPath = `media/${dateStr}/${diskName}`;                        // 不露宿主机路径的相对定位
+        const relPath = `channels/${channelDirName}/${dayDirStr}/attachments/${diskName}`;
         attachments.push({
           kind: ref.kind, fileKey: ref.fileKey, fileName: diskName,
           mimeType: loaded.contentType || 'application/octet-stream', sizeBytes: loaded.totalBytes, relPath,

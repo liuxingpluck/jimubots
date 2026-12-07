@@ -35,18 +35,18 @@ export function 解析会话工作区根目录(input) {
   const safeWsName = wsSegments[0];                                            // 单段安全工作区目录名
 
   //==========================================================
-  //  2. 经 resources 定位工作区总根目录并确保目标工作区存在
+  //  2. 经 resources 定位 channels/ 总根目录并映射到 ws_<工作区>
   //==========================================================
-  const workspacesDir = input.bus.CallFn({
+  const channelsDir = input.bus.CallFn({
     from: 'builtin-tools',
     plugin: 'resources',
     fn: 'getRuntimeDir',
-    args: ['workspaces'],
-    reason: '内建文件工具获取工作区总根目录路径',
+    args: ['channels'],
+    reason: '内建文件工具获取渠道统一根目录路径',
   });
-  const realWorkspacesRoot = fs.realpathSync.native(workspacesDir);            // 工作区总根目录真实路径
-  const wsCandidate = path.resolve(realWorkspacesRoot, safeWsName);            // 目标工作区候选路径
-  if (!pathGuard.严格位于目录内({ rootPath: realWorkspacesRoot, targetPath: wsCandidate, allowRoot: false })) {
+  const realChannelsRoot = fs.realpathSync.native(channelsDir);                // channels 总根目录真实路径
+  const wsCandidate = path.resolve(realChannelsRoot, `ws_${safeWsName}`);      // 目标工作区候选路径 channels/ws_<id>
+  if (!pathGuard.严格位于目录内({ rootPath: realChannelsRoot, targetPath: wsCandidate, allowRoot: false })) {
     throw new Error(`工作区目录越界：${safeWsName}`);
   }
   fs.mkdirSync(wsCandidate, { recursive: true });

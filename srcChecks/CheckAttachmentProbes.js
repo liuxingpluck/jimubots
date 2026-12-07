@@ -125,8 +125,9 @@ async function 检查上传读取与处置头(input) {
   assertNoHostPathLeak({ label: 'POST /api/attachments (png)', text: pngRes.body, tempDir, errors });
 
   const datePart = pngId.slice(4, 12);
-  const diskEntityPath = path.join(tempDir, 'attachments', datePart, `${pngId}.png`);
-  const diskMetaPath = path.join(tempDir, 'attachments', datePart, `${pngId}.meta.json`);
+  const dayFolder = `${datePart.slice(0, 4)}-${datePart.slice(4, 6)}-${datePart.slice(6, 8)}`;
+  const diskEntityPath = path.join(tempDir, 'channels', 'ch_bot_default_master', dayFolder, 'attachments', `${pngId}.png`);
+  const diskMetaPath = path.join(tempDir, 'channels', 'ch_bot_default_master', dayFolder, 'attachments', `${pngId}.meta.json`);
   if (!fs.existsSync(diskEntityPath) || !fs.existsSync(diskMetaPath)) {
     errors.push(`[附件落盘缺失] 未找到 ${diskEntityPath} 或 .meta.json`);
   }
@@ -246,7 +247,9 @@ async function 检查上传读取与处置头(input) {
   }
   if (binId.length > 0) {
     allIds.push(binId);
-    const binDiskPath = path.join(tempDir, 'attachments', binId.slice(4, 12), `${binId}.bin`);
+    const binDp = binId.slice(4, 12);
+    const binDay = `${binDp.slice(0, 4)}-${binDp.slice(4, 6)}-${binDp.slice(6, 8)}`;
+    const binDiskPath = path.join(tempDir, 'channels', 'ch_bot_default_master', binDay, 'attachments', `${binId}.bin`);
     if (!fs.existsSync(binDiskPath)) {
       errors.push(`[无扩展名 .bin 落盘缺失] ${binDiskPath}`);
     }
@@ -464,7 +467,9 @@ async function 检查边界鉴权脱敏与删除(input) {
   if (afterDelGet.statusCode !== 404) {
     errors.push(`[删除后仍可读] GET ${pngId} 预期 404，实际=${String(afterDelGet.statusCode)}`);
   }
-  const dayDir = path.join(tempDir, 'attachments', pngId.slice(4, 12));
+  const delDp = pngId.slice(4, 12);
+  const delDay = `${delDp.slice(0, 4)}-${delDp.slice(4, 6)}-${delDp.slice(6, 8)}`;
+  const dayDir = path.join(tempDir, 'channels', 'ch_bot_default_master', delDay, 'attachments');
   if (fs.existsSync(path.join(dayDir, `${pngId}.png`)) || fs.existsSync(path.join(dayDir, `${pngId}.meta.json`))) {
     errors.push(`[DELETE 后磁盘文件未删净] ${pngId}`);
   }

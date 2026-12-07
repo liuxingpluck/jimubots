@@ -389,13 +389,14 @@ export function triggerScheduledJobNow(params) {
     triggerAt = Math.trunc(params.nowMs);
   }
 
-  /** 写入后台 work 会话 meta 的全链路溯源元数据字典 @type {Record<string, unknown>} */
+  /** 写入后台 work 会话 meta 的全链路溯源元数据字典（默认后台静默归档到 channels/sc_<bot>/，不刷前端聊天窗） @type {Record<string, unknown>} */
   const sessionMeta = {
     botId: resolved.botId,
     botName: resolved.botName,
     workspace: workspaceId,
     workspaceId,
     channel: 'scheduler',
+    silent: true,
     originBotId: resolved.botId,
     currentBotId: resolved.botId,
     handledBotIds: [resolved.botId],
@@ -503,6 +504,19 @@ export function scanDueScheduledJobs(params) {
     const isDue = row.lastRunAt === null || nowMs - row.lastRunAt >= dueMs;
     if (!isDue) {
       continue;
+    }
+    // 防重入保护：若上次同规则触发的后台会话仍在运行，本轮直接跳过，避免高频任务叠罗汉。
+    if (typeof row.lastSessionId === 'string' && row.lastSessionId.length > 0) {
+      const runningSess = params.bus.CallFn({
+        from: 'scheduler',
+        plugin: 'sessions',
+        fn: 'peek',
+        args: [row.lastSessionId],
+        reason: `定时任务 ${row.id} 防重入检测上次会话运行状态`,
+      });
+      if (runningSess !== undefined && runningSess.row.state === 'running') {
+        continue;
+      }
     }
     try {
       const result = triggerScheduledJobNow({

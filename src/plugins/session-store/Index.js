@@ -156,20 +156,20 @@ export class SessionStore extends cordis.Service {
     //==========================================================
     //  3. 初始化按天归档器、读取共享 Drizzle 实例并完成一次性历史回填
     //==========================================================
-    const botsRootDir = this.bus.CallFn({
+    const channelsRootDir = this.bus.CallFn({
       from: 'session-store',
       plugin: 'resources',
       fn: 'getRuntimeDir',
-      args: ['bots'],
-      reason: '初始化：确保机器人按天聊天归档根目录 bots 存在',
+      args: ['channels'],
+      reason: '初始化：确保全渠道平铺聊天归档根目录 channels 存在',
     });
     /**
-     * 按天将全渠道对话归档至 Markdown 文件的归档器。
+     * 按天将全渠道对话归档至 channels/ Markdown 文件的归档器。
      * @private
      * @readonly
      * @type {botChatArchive.BotChatArchive}
      */
-    this.chatArchive = new botChatArchive.BotChatArchive({ rootDir: botsRootDir });
+    this.chatArchive = new botChatArchive.BotChatArchive({ rootDir: channelsRootDir });
 
     /**
      * 共享 Drizzle SQLite ORM 实例。
@@ -216,9 +216,16 @@ export class SessionStore extends cordis.Service {
           sessionId,
           taskFn: () => {
             const nextSeq = this.分配下条序号({ sessionId });
+            const appCfg = this.bus.ReadVal({
+              from: 'session-store',
+              plugin: 'resources',
+              key: 'config',
+              reason: '按配置解析聊天归档人头标识（master / friend）',
+            });
             writeHelper.writeSessionAndMessage({
               db: this.db,
               chatArchive: this.chatArchive,
+              config: appCfg,
               session: payload.session,
               message: payload.message,
               seq: nextSeq,

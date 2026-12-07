@@ -55,22 +55,22 @@ export function assertSafeWorkspaceId(rawId) {
  * @returns {string} 工作区总根目录真实路径。
  */
 function resolveWorkspacesRealRoot(input) {
-  const workspacesRoot = input.bus.CallFn({
+  const channelsRoot = input.bus.CallFn({
     from: 'workspaces',
     plugin: 'resources',
     fn: 'getRuntimeDir',
-    args: ['workspaces'],
-    reason: '获取并确保工作区总根目录存在',
+    args: ['channels'],
+    reason: '获取并确保 channels 统一根目录存在（工作区统一归入 channels/ws_<id>）',
   });
   try {
-    return fs.realpathSync.native(workspacesRoot);
+    return fs.realpathSync.native(channelsRoot);
   } catch {
     throw createWorkspaceError({ statusCode: 500, message: '工作区根目录访问失败，请检查目录权限' });
   }
 }
 
 /**
- * 解析并校验 `<dataDir>/workspaces/<safeId>` 真实磁盘目录（按需创建，绝不向外返回此绝对路径）。
+ * 解析并校验 `<dataDir>/channels/ws_<safeId>` 真实磁盘目录（按需创建，绝不向外返回此绝对路径）。
  * 调用方：由 WorkspaceOps.js（createIfMissing: true）与 WorkspaceFileOps.js（createIfMissing: false）调用。
  * @param {{
  *   readonly bus: import('../../Bus.ts').Bus,
@@ -85,8 +85,8 @@ export function resolveWorkspaceDiskDir(input) {
   //  1. 校验安全标识与目录边界，探测现有磁盘节点类型
   //==========================================================
   const safeId = assertSafeWorkspaceId(input.safeId);                          // 校验后的安全工作区短标识
-  const realRoot = resolveWorkspacesRealRoot({ bus: input.bus });              // 工作区总根目录真实路径
-  const candidateDir = path.resolve(realRoot, safeId);                         // 候选工作区磁盘目录路径
+  const realRoot = resolveWorkspacesRealRoot({ bus: input.bus });              // channels 总根目录真实路径
+  const candidateDir = path.resolve(realRoot, `ws_${safeId}`);                 // 候选工作区磁盘目录 channels/ws_<id>
   if (!pathGuard.严格位于目录内({ rootPath: realRoot, targetPath: candidateDir, allowRoot: false })) {
     throw createWorkspaceError({ statusCode: 400, message: `工作区目录越界：${safeId}` });
   }

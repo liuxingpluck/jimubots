@@ -9,6 +9,7 @@ import * as recordUtils from '../../utils/RecordUtils.js';
 import * as modelCapabilities from '../ch_web_api/ModelCapabilitiesHelper.js';
 import * as commandToolOp from './CommandToolOp.js';
 import * as fileToolOps from './FileToolOps.js';
+import * as memoryCompanionOps from './MemoryCompanionOps.js';
 
 /** 前台与工作会话共享的只读及安全写入/编辑类型集合。 */
 const SHARED_FILE_SESSION_KINDS = ['front', 'work'];
@@ -321,5 +322,6 @@ export function 构造内建工具清单(deps) {
         signal: input.signal,
       }),
     },
+    ...memoryCompanionOps.构造记忆与陪伴工具清单({ bus }),
   ];
 }

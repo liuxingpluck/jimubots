@@ -327,10 +327,10 @@ async function 检查端到端与Web路由(input) {
       errors.push(`[连发合并或尾条回复失败] replies=${String(state.replies.length)}`);
     }
     const p0 = capturedPrompts[0] || '';
-    const badMedia = !p0.includes('[附件已保存: media/') || p0.includes(tempDir) || !p0.includes('看图');
+    const badMedia = !p0.includes('[附件已保存: channels/') || p0.includes(tempDir) || !p0.includes('看图');
     if (!p0.includes('【回复的消息：引用原话】') || badMedia) errors.push(`[引用/路径异常] ${p0}`);
-    const savedMatch = /\[附件已保存: (media\/[^\]]+)\]/u.exec(p0);
-    if (savedMatch === null || !fs.existsSync(path.join(tempDir, 'bots', 'demo-bot', savedMatch[1]))) {
+    const savedMatch = /\[附件已保存: (channels\/[^\]]+)\]/u.exec(p0);
+    if (savedMatch === null || !fs.existsSync(path.join(tempDir, savedMatch[1]))) {
       errors.push(`[飞书媒体文件未真实落盘] prompt=${p0}`);
     }
     state.failNextReply = true;

@@ -5,7 +5,11 @@
  * 2. 向 tools 登记 listRunningSessions / stopSession / append_to_session 三个会话操控工具；
  * 3. 对外提供 receiveMessage 统一渠道收件入口与 1 秒连发合并，合并后只开跑一个 20 位 ID 会话并发直跑。
  */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import * as cordis from 'cordis';
+import * as channelPathUtils from '../../utils/ChannelPathUtils.js';
+import * as pathGuard from '../../utils/PathGuard.js';
 import * as recordUtils from '../../utils/RecordUtils.js';
 import * as channelInbox from './ChannelInbox.js';
 import * as harnessPrompt from './HarnessPrompt.js';
@@ -308,6 +312,44 @@ export class Bots extends cordis.Service {
       request.system.push(sectionText);
     }
     const segments = [...resolvedPrompts.segments];                  // 本轮完整注入提示词分段记录数组
+
+    // 按人头只读注入 <dataDir>/memory/<person>/INDEX.md（限 4KB，与固定系统 prompts/ 严格隔离）
+    try {
+      const appCfg = this.bus.ReadVal({
+        from: 'bots', plugin: 'resources', key: 'config', reason: '按配置解析当前对话人头以读取 memory/<person>/INDEX.md',
+      });
+      const meta = session.row.meta;
+      const personTag = channelPathUtils.resolvePersonTag({
+        config: appCfg,
+        sender: typeof meta.sender === 'string' ? meta.sender : '',
+        chatId: typeof meta.chatId === 'string' ? meta.chatId : '',
+        isOwner: meta.isOwner === true,
+        personTag: typeof meta.personTag === 'string' ? meta.personTag : '',
+      });
+      const memRoot = this.bus.CallFn({
+        from: 'bots', plugin: 'resources', fn: 'getRuntimeDir', args: ['memory'], reason: '定位按人头隔离的 memory 目录',
+      });
+      const idxPath = path.resolve(memRoot, personTag, 'INDEX.md');
+      if (pathGuard.严格位于目录内({ rootPath: memRoot, targetPath: idxPath, allowRoot: false })) {
+        const stat = pathGuard.安全读取链接状态({ targetPath: idxPath });
+        if (stat !== undefined && !stat.isSymbolicLink() && stat.isFile()) {
+          const rawMem = fs.readFileSync(idxPath, 'utf8').trim();
+          if (rawMem.length > 0) {
+            const clipped = rawMem.length > 4000 ? `${rawMem.slice(0, 4000)}\n…（完整记忆请用 memory_read 查看）` : rawMem;
+            const memBlock = `## 当前对象长期记忆索引（memory/${personTag}/INDEX.md）\n\n${clipped}`;
+            request.system.push(memBlock);
+            segments.push({
+              order: segments.length + 1,
+              name: 'person_memory',
+              path: `memory/${personTag}/INDEX.md`,
+              chars: memBlock.length,
+            });
+          }
+        }
+      }
+    } catch {
+      // 记忆目录未初始化或缺失时不阻塞正常对话。
+    }
 
     //==========================================================
     //  2. 按需追加同机器人运行中会话感知段并回写结构化提示词轨迹清单

@@ -177,7 +177,7 @@ export async function checkReadableMarkdownAndArchiveLink(input) {
     await app.bus.CallFn({
       from: 'check', plugin: 'sessionStore', fn: 'flushSnapshot', args: [], reason: '对齐归档写盘',
     });
-    const chatArchivePath = path.join(tempDir, 'bots', 'demo-bot', 'chats', `${dayText}.md`);
+    const chatArchivePath = path.join(tempDir, 'channels', 'ch_bot_demo-bot_master', dayText, 'chat.md');
     const archiveText = fs.readFileSync(chatArchivePath, 'utf8');
     if (!archiveText.includes(`../../../logs/sessions/${dayText}/demo-bot_${sid}.md`)) {
       errors.push(`[聊天归档缺少审计详情链接] path=${chatArchivePath}`);

@@ -326,16 +326,16 @@ async function 检查边界安全与路径脱敏(input) {
   }
 
   const wsRoot = app.bus.CallFn({
-    from: 'check', plugin: 'resources', fn: 'getRuntimeDir', args: ['workspaces'], reason: '自检：定位工作区根目录',
+    from: 'check', plugin: 'resources', fn: 'getRuntimeDir', args: ['channels'], reason: '自检：定位 channels 统一根目录',
   });
-  const raceDir = path.join(wsRoot, 'race-ws');
+  const raceDir = path.join(wsRoot, 'ws_race-ws');
   fs.rmSync(raceDir, { recursive: true, force: true });
   const deletedFilesRes = await fastify.inject({ method: 'GET', url: '/api/workspaces/race-ws/files' });
   if (deletedFilesRes.statusCode !== 200 || fs.existsSync(raceDir)) {
     errors.push('[只读/files副作用] 缺失目录时不应隐式 mkdirSync 重建目录');
   }
 
-  const alphaDir = path.join(wsRoot, 'ws-alpha');
+  const alphaDir = path.join(wsRoot, 'ws_ws-alpha');
   fs.mkdirSync(path.join(alphaDir, 'Node_Modules'), { recursive: true });
   fs.writeFileSync(path.join(alphaDir, '.TMP-JIMU-upper.txt'), 'tmp', 'utf8');
   fs.writeFileSync(path.join(alphaDir, 'visible.txt'), 'ok', 'utf8');
@@ -369,7 +369,7 @@ async function 检查边界安全与路径脱敏(input) {
   const origReaddir = fs.promises.readdir;
   fs.promises.readdir = async () => {
     const err = /** @type {Error & { code?: string }} */ (
-      new Error(`EACCES: permission denied, scandir '${path.join(tempDir, 'workspaces', 'ws-alpha')}'`)
+      new Error(`EACCES: permission denied, scandir '${path.join(tempDir, 'channels', 'ws_ws-alpha')}'`)
     );
     err.code = 'EACCES';
     throw err;

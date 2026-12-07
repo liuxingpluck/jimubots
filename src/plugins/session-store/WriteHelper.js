@@ -9,6 +9,7 @@
  */
 import * as drizzle from 'drizzle-orm';
 import * as recordUtils from '../../utils/RecordUtils.js';
+import * as botChatArchive from './ChatArchive.js';
 import * as extWriteHelper from './SessionExtWriteHelper.js';
 import * as sessionSchema from './Schema.js';
 
@@ -123,10 +124,11 @@ export function saveSessionRow(input) {
  * @param {{
  *   readonly db: import('drizzle-orm/bun-sqlite').BunSQLiteDatabase,
  *   readonly chatArchive: import('./ChatArchive.js').BotChatArchive,
+ *   readonly config?: import('../../types/Types.ts').ConfigSnapshot,
  *   readonly session: import('../../types/Types.ts').SessionInstance,
  *   readonly message: import('../../types/Types.ts').SessionMessage,
  *   readonly seq: number,
- * }} input Drizzle 实例、归档器、会话实例、新增消息与递增序号。
+ * }} input Drizzle 实例、归档器、可选配置、会话实例、新增消息与递增序号。
  * @returns {void} 无返回值。
  */
 export function writeSessionAndMessage(input) {
@@ -167,37 +169,55 @@ export function writeSessionAndMessage(input) {
     .run();
 
   //==========================================================
-  //  2. 双写 bot_messages 连续聊天流并触发按天 Markdown 归档
+  //  2. 双写 bot_messages 连续聊天流并触发 channels/ 按天归档（定时静默会话不刷聊天流）
   //==========================================================
   const meta = input.session.row.meta;
   const botId = sessionSchema.读取扩展文本({ meta, key: 'botId', fallback: 'default' });
   const rawChannel = sessionSchema.读取扩展文本({ meta, key: 'channel', fallback: 'web' });
   const channel = sessionSchema.normalizeBotChannel(rawChannel);               // 规整后的来源渠道标识
+  const isSilent = meta.silent === true || rawChannel === 'scheduler';         // 定时静默后台会话标记
+  const workspaceId = input.session.getWorkspaceId();                          // 归属工作区编号
+  const metaSender = sessionSchema.读取扩展文本({ meta, key: 'sender', fallback: '' });
+  const metaChatId = sessionSchema.读取扩展文本({ meta, key: 'chatId', fallback: '' });
+  const explicitPersonTag = sessionSchema.读取扩展文本({ meta, key: 'personTag', fallback: '' });
+  const isOwnerFlag = meta.isOwner === true;
   let sender = String(message.role);                                           // 聊天流展示发言人标识
   if (message.role === 'user') {
-    sender = sessionSchema.读取扩展文本({ meta, key: 'sender', fallback: 'user' });
+    sender = metaSender.length > 0 ? metaSender : 'user';
   }
-  const extJson = sessionSchema.buildMessageExtJson(message);                  // 序列化工具调用扩展列 JSON
+  const personTag = botChatArchive.resolvePersonTag({
+    config: input.config,
+    sender: metaSender,
+    chatId: metaChatId,
+    isOwner: isOwnerFlag,
+    personTag: explicitPersonTag,
+  });
 
-  input.db
-    .insert(sessionSchema.botMessagesTable)
-    .values({
-      id: messageId,
-      botId,
-      sessionId: input.session.row.id,
-      sender,
-      role: message.role,
-      channel,
-      content: message.text,
-      createdAt: message.timestamp,
-      extJson,
-    })
-    .run();
+  if (!isSilent) {
+    const extJson = sessionSchema.buildMessageExtJson(message);                // 序列化工具调用扩展列 JSON
+    input.db
+      .insert(sessionSchema.botMessagesTable)
+      .values({
+        id: messageId,
+        botId,
+        sessionId: input.session.row.id,
+        sender,
+        role: message.role,
+        channel,
+        content: message.text,
+        createdAt: message.timestamp,
+        extJson,
+      })
+      .run();
+  }
 
   input.chatArchive.archiveMessage({
     botId,
     sessionId: input.session.row.id,
-    channel,
+    channel: isSilent ? 'scheduler' : rawChannel,
+    personTag,
+    workspaceId,
+    silent: isSilent,
     message,
   });
 }

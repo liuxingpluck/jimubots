@@ -17,15 +17,15 @@ async function 检查工具清单与隔离(input) {
   const allTools = input.app.bus.CallFn({
     from: 'check', plugin: 'tools', fn: 'listAll', args: [], reason: '自检：核验全部已注册工具清单',
   });
-  if (allTools.length !== 29) {
-    errors.push(`[工具总数异常] 预期 29 个已注册工具，实际=${String(allTools.length)}`);
+  if (allTools.length !== 34) {
+    errors.push(`[工具总数异常] 预期 34 个已注册工具，实际=${String(allTools.length)}`);
   }
   const builtinNames = input.app.bus.CallFn({
     from: 'check', plugin: 'builtinTools', fn: 'listRegisteredToolNames', args: [],
     reason: '自检：核验 builtin-tools 插件独立注册的全部 8 个内建工具',
   });
-  if (builtinNames.length !== 8 || !builtinNames.includes('run_command')) {
-    errors.push(`[builtin-tools 数量异常] 预期 8 个内建工具（含 run_command），实际=${String(builtinNames.length)}`);
+  if (builtinNames.length !== 13 || !builtinNames.includes('run_command') || !builtinNames.includes('memory_read') || !builtinNames.includes('push_message')) {
+    errors.push(`[builtin-tools 数量异常] 预期 13 个内建工具（含 run_command 与记忆陪伴工具），实际=${String(builtinNames.length)}`);
   }
   for (const builtinName of builtinNames) {
     const owned = allTools.find((item) => item.name === builtinName && item.owner === 'builtin-tools');
@@ -398,7 +398,7 @@ async function 检查新增HTTP接口(input) {
 
   const toolsRes = await input.fastify.inject({ method: 'GET', url: '/api/tools' });
   const toolsJson = recordUtils.toPlainObject(JSON.parse(toolsRes.body));
-  if (toolsRes.statusCode !== 200 || !Array.isArray(toolsJson.tools) || toolsJson.tools.length !== 29) {
+  if (toolsRes.statusCode !== 200 || !Array.isArray(toolsJson.tools) || toolsJson.tools.length !== 34) {
     errors.push(`[GET /api/tools 异常] status=${String(toolsRes.statusCode)} body=${toolsRes.body}`);
   }
   const apprRes = await input.fastify.inject({ method: 'GET', url: '/api/approvals' });
